@@ -4,6 +4,7 @@ part of 'outbox_dao.dart';
 
 // ignore_for_file: type=lint
 mixin _$OutboxDaoMixin on DatabaseAccessor<JagaDatabase> {
+  $SessionMetasTable get sessionMetas => attachedDatabase.sessionMetas;
   $OutboxEventsTable get outboxEvents => attachedDatabase.outboxEvents;
   $EventReceiptsTable get eventReceipts => attachedDatabase.eventReceipts;
   $LocalOverlaysTable get localOverlays => attachedDatabase.localOverlays;
@@ -16,13 +17,17 @@ mixin _$OutboxDaoMixin on DatabaseAccessor<JagaDatabase> {
   $ScopedTasksTable get scopedTasks => attachedDatabase.scopedTasks;
   $ScopedHelpRequestsTable get scopedHelpRequests =>
       attachedDatabase.scopedHelpRequests;
+  $TrustRostersTable get trustRosters => attachedDatabase.trustRosters;
   $SyncMetasTable get syncMetas => attachedDatabase.syncMetas;
+  $InboxItemsTable get inboxItems => attachedDatabase.inboxItems;
   OutboxDaoManager get managers => OutboxDaoManager(this);
 }
 
 class OutboxDaoManager {
   final _$OutboxDaoMixin _db;
   OutboxDaoManager(this._db);
+  $$SessionMetasTableTableManager get sessionMetas =>
+      $$SessionMetasTableTableManager(_db.attachedDatabase, _db.sessionMetas);
   $$OutboxEventsTableTableManager get outboxEvents =>
       $$OutboxEventsTableTableManager(_db.attachedDatabase, _db.outboxEvents);
   $$EventReceiptsTableTableManager get eventReceipts =>
@@ -53,6 +58,10 @@ class OutboxDaoManager {
         _db.attachedDatabase,
         _db.scopedHelpRequests,
       );
+  $$TrustRostersTableTableManager get trustRosters =>
+      $$TrustRostersTableTableManager(_db.attachedDatabase, _db.trustRosters);
   $$SyncMetasTableTableManager get syncMetas =>
       $$SyncMetasTableTableManager(_db.attachedDatabase, _db.syncMetas);
+  $$InboxItemsTableTableManager get inboxItems =>
+      $$InboxItemsTableTableManager(_db.attachedDatabase, _db.inboxItems);
 }

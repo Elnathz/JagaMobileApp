@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -5,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:uuid/uuid.dart';
 
 import '../crypto/jaga2_codec.dart';
+import '../errors/app_failure.dart';
 
 /// Abstraction over OS secure storage (Android Keystore / iOS Keychain) so
 /// private seeds and session tokens are never stored in SQLite or logs.
@@ -68,49 +70,96 @@ class DeviceKeyMaterial {
       Jaga2Codec.encodeBase64UrlNoPad(publicKeyBytes);
 }
 
-/// Manages per-installation Ed25519 device keys in OS secure storage.
+/// Manages per-installation Ed25519 device keys in OS secure storage as a single
+/// atomic JSON record with single-flight locking across load/rotate calls.
 class DeviceKeyManager {
   DeviceKeyManager(this._store);
 
-  static const _seedStorageKey = 'jaga.device.ed25519.seed.v1';
-  static const _keyIdStorageKey = 'jaga.device.ed25519.key_id.v1';
+  static const _recordStorageKey = 'jaga.device.ed25519.record.v1';
   static const _uuid = Uuid();
   static final Ed25519 _ed25519 = Ed25519();
 
   final SecretKeyStore _store;
+  Future<DeviceKeyMaterial>? _inFlight;
+
+  Future<DeviceKeyMaterial> _runSingleFlight(
+    Future<DeviceKeyMaterial> Function() op,
+  ) {
+    final active = _inFlight;
+    if (active != null) {
+      return active.then((_) => op(), onError: (_) => op());
+    }
+    late final Future<DeviceKeyMaterial> created;
+    created = op().whenComplete(() {
+      if (identical(_inFlight, created)) {
+        _inFlight = null;
+      }
+    });
+    _inFlight = created;
+    return created;
+  }
 
   /// Loads the existing per-install Ed25519 keypair or generates a new one once.
-  Future<DeviceKeyMaterial> loadOrCreate() async {
-    final existingSeedB64 = await _store.read(_seedStorageKey);
-    final existingKeyId = await _store.read(_keyIdStorageKey);
+  Future<DeviceKeyMaterial> loadOrCreate() {
+    final active = _inFlight;
+    if (active != null) return active;
 
-    if (existingSeedB64 != null && existingKeyId != null) {
-      final seedBytes = Jaga2Codec.decodeBase64UrlNoPad(existingSeedB64);
+    late final Future<DeviceKeyMaterial> created;
+    created = _loadOrCreateInternal().whenComplete(() {
+      if (identical(_inFlight, created)) {
+        _inFlight = null;
+      }
+    });
+    _inFlight = created;
+    return created;
+  }
+
+  Future<DeviceKeyMaterial> _loadOrCreateInternal() async {
+    final raw = await _store.read(_recordStorageKey);
+    if (raw != null) {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        throw AppFailure.storageFailure(
+          userMessage: 'Catatan kunci perangkat tidak valid.',
+        );
+      }
+      final keyId = decoded['key_id'];
+      final seedB64 = decoded['seed_b64'];
+      if (keyId is! String ||
+          keyId.isEmpty ||
+          seedB64 is! String ||
+          seedB64.isEmpty) {
+        throw AppFailure.storageFailure(
+          userMessage: 'Catatan kunci perangkat tidak lengkap.',
+        );
+      }
+      final seedBytes = Jaga2Codec.decodeBase64UrlNoPad(seedB64);
       final keyPair = await _ed25519.newKeyPairFromSeed(seedBytes);
       final pubKey = await keyPair.extractPublicKey();
       return DeviceKeyMaterial(
-        keyId: existingKeyId,
+        keyId: keyId,
         publicKeyBytes: Uint8List.fromList(pubKey.bytes),
         keyPair: keyPair,
       );
     }
-
-    return rotate();
+    return _rotateInternal();
   }
 
-  /// Generates a brand-new Ed25519 keypair and fresh UUID `key_id`.
-  /// Never reuses an old `key_id` for a new public key (TDD §7).
-  Future<DeviceKeyMaterial> rotate() async {
+  /// Generates a brand-new Ed25519 keypair and fresh UUID `key_id` written
+  /// atomically as one secure-storage record. Never reuses an old `key_id`.
+  Future<DeviceKeyMaterial> rotate() => _runSingleFlight(_rotateInternal);
+
+  Future<DeviceKeyMaterial> _rotateInternal() async {
     final keyPair = await _ed25519.newKeyPair();
     final seedBytes = await keyPair.extractPrivateKeyBytes();
     final pubKey = await keyPair.extractPublicKey();
     final keyId = _uuid.v4();
 
-    await _store.write(
-      _seedStorageKey,
-      Jaga2Codec.encodeBase64UrlNoPad(seedBytes),
-    );
-    await _store.write(_keyIdStorageKey, keyId);
+    final record = jsonEncode(<String, String>{
+      'key_id': keyId,
+      'seed_b64': Jaga2Codec.encodeBase64UrlNoPad(seedBytes),
+    });
+    await _store.write(_recordStorageKey, record);
 
     return DeviceKeyMaterial(
       keyId: keyId,

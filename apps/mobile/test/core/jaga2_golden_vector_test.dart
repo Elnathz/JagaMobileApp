@@ -1,56 +1,69 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/core/core.dart';
 
+class _FailingWriteSecretStore implements SecretKeyStore {
+  final InMemorySecretStore inner = InMemorySecretStore();
+  bool failNextWrite = false;
+
+  @override
+  Future<String?> read(String key) => inner.read(key);
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (failNextWrite) {
+      failNextWrite = false;
+      throw AppFailure.storageFailure(userMessage: 'simulated write failure');
+    }
+    return inner.write(key, value);
+  }
+
+  @override
+  Future<void> delete(String key) => inner.delete(key);
+}
+
 /// WBS 1.09 — Cross-language Dart <-> Rust JAGA2 Ed25519 golden vector tests.
-/// Exact expected values match `contracts/examples/jaga2-golden.json` from
-/// Iqbal's commit `0053b54` (PR #1).
+/// Directly reads `contracts/examples/jaga2-golden.json` from disk so Dart and
+/// Rust assert against the exact same golden artifact.
 void main() {
   // TEST_ONLY_NOT_REAL_SECRET — 32 bytes of 0x11 matching Rust golden_jaga2.rs
   final testSeed = Uint8List.fromList(List<int>.filled(32, 0x11));
 
-  const expectedPublicKeyB64 = '0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc';
-  const expectedSha256Hex =
-      '965e1b04f11d2dbbd0f0f9ab8d1d9a32868032871a0aa9a5472d650450588071';
-  const expectedBodyB64 =
-      'eyJhY3Rvcl9pZCI6IjEwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAxMSIsImNvbW11bml0eV9pZCI6IjEwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImN5Y2xlX2lkIjoiMTAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDQxIiwiZGV2aWNlX2lkIjoiMTAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDYxIiwiZXZlbnRfaWQiOiIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAxMDEiLCJleHBlY3RlZF92ZXJzaW9uIjpudWxsLCJqb3VybmFsX2lkIjpudWxsLCJrZXlfaWQiOiIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwNzEiLCJsZWFzZV9pZCI6IjEwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDA4MSIsIm1vZGUiOiJvcGVyYXRpb25hbCIsIm9jY3VycmVkX2F0IjoiMjAyNi0xMi0xMVQwMzoxMDowMFoiLCJvcGVyYXRpb25faWQiOm51bGwsInBheWxvYWQiOnsiY2hhbm5lbCI6InZpc2l0IiwiY29uZmlybWF0aW9uX21ldGhvZCI6ImFzc2lzdGVkIiwidGFza19pZCI6IjEwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDA5MSJ9LCJyZXBvcnRfdmVyc2lvbl9pZCI6IjEwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAzMSIsInNjaGVtYV92ZXJzaW9uIjoyLCJzdWJqZWN0X2lkIjoiMTAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDUxIiwic3ViamVjdF9raW5kIjoiaG91c2Vob2xkIiwidHlwZSI6IkFDS19SRUNFSVZFRCJ9';
-  const expectedSignatureB64 =
-      'uSRI-F7ZFaZFj7La0Koh-ZW5Ta4ieqf5hNZ5dV5JoAl-01GrqHa-ZWtH0FcCPTqjjQG5fLfX4mW-g303_YTNBg';
-  const expectedQr = 'JAGA2:$expectedBodyB64.$expectedSignatureB64';
-
-  // Intentionally unsorted keys to prove JCS canonicalization produces exact Rust bytes.
-  final unsortedGoldenBody = <String, dynamic>{
-    'type': 'ACK_RECEIVED',
-    'schema_version': 2,
-    'subject_kind': 'household',
-    'subject_id': '10000000-0000-4000-8000-000000000051',
-    'report_version_id': '10000000-0000-4000-8000-000000000031',
-    'payload': <String, dynamic>{
-      'task_id': '10000000-0000-4000-8000-000000000091',
-      'confirmation_method': 'assisted',
-      'channel': 'visit',
-    },
-    'operation_id': null,
-    'occurred_at': '2026-12-11T03:10:00Z',
-    'mode': 'operational',
-    'lease_id': '10000000-0000-4000-8000-000000000081',
-    'key_id': '10000000-0000-4000-8000-000000000071',
-    'journal_id': null,
-    'expected_version': null,
-    'event_id': '10000000-0000-4000-8000-000000000101',
-    'device_id': '10000000-0000-4000-8000-000000000061',
-    'cycle_id': '10000000-0000-4000-8000-000000000041',
-    'community_id': '10000000-0000-4000-8000-000000000001',
-    'actor_id': '10000000-0000-4000-8000-000000000011',
-  };
+  File resolveGoldenFile() {
+    for (final candidate in <String>[
+      '../../contracts/examples/jaga2-golden.json',
+      'contracts/examples/jaga2-golden.json',
+    ]) {
+      final f = File(candidate);
+      if (f.existsSync()) return f;
+    }
+    fail('Could not locate contracts/examples/jaga2-golden.json');
+  }
 
   group('WBS 1.09 JAGA2 Dart <-> Rust golden vector', () {
     test(
-      'produces byte-identical JCS, SHA-256, Ed25519 signature, and QR string as Rust',
+      'matches contracts/examples/jaga2-golden.json byte-for-byte in JCS, SHA-256, Ed25519 signature, and QR',
       () async {
+        final goldenDoc =
+            jsonDecode(resolveGoldenFile().readAsStringSync())
+                as Map<String, dynamic>;
+        final expectedPublicKeyB64 = goldenDoc['public_key_b64'] as String;
+        final expectedBodyB64 = goldenDoc['body_b64'] as String;
+        final expectedSignatureB64 = goldenDoc['signature_b64'] as String;
+        final expectedSha256Hex = goldenDoc['body_sha256_hex'] as String;
+        final expectedQr = goldenDoc['qr_string'] as String;
+        final goldenBody = goldenDoc['canonical_body'] as Map<String, dynamic>;
+
+        // Build an intentionally unsorted copy to prove JcsCanonicalizer sorts keys identically to Rust.
+        final unsortedBody = <String, dynamic>{
+          for (final key in goldenBody.keys.toList().reversed)
+            key: goldenBody[key],
+        };
+
         final keyPair = await Ed25519().newKeyPairFromSeed(testSeed);
         final pubKey = await keyPair.extractPublicKey();
         expect(
@@ -59,7 +72,7 @@ void main() {
         );
 
         final canonicalBytes = JcsCanonicalizer.canonicalizeToBytes(
-          unsortedGoldenBody,
+          unsortedBody,
         );
         expect(
           Jaga2Codec.encodeBase64UrlNoPad(canonicalBytes),
@@ -93,9 +106,16 @@ void main() {
     );
 
     test(
-      'rejects 1-byte tamper, cross-domain lease reuse, JAGA1 prefix, empty body, and duplicate JSON keys',
+      'rejects 1-byte tamper, cross-domain lease reuse, JAGA1 prefix, empty/oversized body, bad sig length, and duplicate JSON keys',
       () async {
-        final pubBytes = Jaga2Codec.decodeBase64UrlNoPad(expectedPublicKeyB64);
+        final goldenDoc =
+            jsonDecode(resolveGoldenFile().readAsStringSync())
+                as Map<String, dynamic>;
+        final pubBytes = Jaga2Codec.decodeBase64UrlNoPad(
+          goldenDoc['public_key_b64'] as String,
+        );
+        final expectedSignatureB64 = goldenDoc['signature_b64'] as String;
+        final expectedQr = goldenDoc['qr_string'] as String;
         final decoded = Jaga2Codec.decodeQr(expectedQr);
 
         // 1-byte tamper fails verification
@@ -141,6 +161,18 @@ void main() {
           ),
         );
 
+        // Wrong signature length rejected
+        expect(
+          () => Jaga2Codec.decodeQr('JAGA2:e30.AAAA'),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'SIGNATURE_INVALID',
+            ),
+          ),
+        );
+
         // Duplicate JSON keys rejected before parsing
         final dupJson = utf8.encode('{"a":1,"a":2}');
         expect(
@@ -170,19 +202,36 @@ void main() {
     );
 
     test(
-      'DeviceKeyManager persists keypair once and issues new key_id on rotation',
+      'DeviceKeyManager uses single-flight atomic record and preserves old key on failed rotation',
       () async {
-        final store = InMemorySecretStore();
+        final store = _FailingWriteSecretStore();
         final manager = DeviceKeyManager(store);
 
-        final first = await manager.loadOrCreate();
-        final second = await manager.loadOrCreate();
-        expect(second.keyId, first.keyId);
-        expect(second.publicKeyBase64Url, first.publicKeyBase64Url);
+        // Concurrent loadOrCreate calls share one single-flight keypair generation
+        final results = await Future.wait([
+          manager.loadOrCreate(),
+          manager.loadOrCreate(),
+          manager.loadOrCreate(),
+        ]);
+        expect(results[1].keyId, results[0].keyId);
+        expect(results[1].publicKeyBase64Url, results[0].publicKeyBase64Url);
+        expect(results[2].keyId, results[0].keyId);
 
+        // Failed rotation must leave prior valid single record intact
+        store.failNextWrite = true;
+        await expectLater(manager.rotate(), throwsA(isA<AppFailure>()));
+
+        final recovered = await manager.loadOrCreate();
+        expect(recovered.keyId, results[0].keyId);
+        expect(recovered.publicKeyBase64Url, results[0].publicKeyBase64Url);
+
+        // Successful rotation issues fresh key_id & public key
         final rotated = await manager.rotate();
-        expect(rotated.keyId, isNot(first.keyId));
-        expect(rotated.publicKeyBase64Url, isNot(first.publicKeyBase64Url));
+        expect(rotated.keyId, isNot(results[0].keyId));
+        expect(
+          rotated.publicKeyBase64Url,
+          isNot(results[0].publicKeyBase64Url),
+        );
       },
     );
   });

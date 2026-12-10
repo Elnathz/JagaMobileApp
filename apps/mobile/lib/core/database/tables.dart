@@ -109,7 +109,7 @@ class ScopedCycles extends Table {
   DateTimeColumn get openedAtUtc => dateTime().nullable()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, id};
+  Set<Column<Object>> get primaryKey => {accountId, mode, id};
 }
 
 class ScopedOperations extends Table {
@@ -128,13 +128,14 @@ class ScopedOperations extends Table {
   DateTimeColumn get issuedAtUtc => dateTime().nullable()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, id};
+  Set<Column<Object>> get primaryKey => {accountId, mode, id};
 }
 
 class ScopedHouseholds extends Table {
   TextColumn get id => text()();
   TextColumn get accountId => text()();
   TextColumn get communityId => text()();
+  TextColumn get mode => text()();
   TextColumn get areaId => text()();
   TextColumn get areaLabel => text()();
   TextColumn get localCode => text()();
@@ -144,13 +145,14 @@ class ScopedHouseholds extends Table {
   IntColumn get version => integer()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, id};
+  Set<Column<Object>> get primaryKey => {accountId, mode, id};
 }
 
 class ScopedResidents extends Table {
   TextColumn get id => text()();
   TextColumn get accountId => text()();
   TextColumn get communityId => text()();
+  TextColumn get mode => text()();
   TextColumn get householdId => text()();
   TextColumn get areaId => text()();
   TextColumn get areaLabel => text()();
@@ -164,13 +166,14 @@ class ScopedResidents extends Table {
   IntColumn get version => integer()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, id};
+  Set<Column<Object>> get primaryKey => {accountId, mode, id};
 }
 
 class ScopedTasks extends Table {
   TextColumn get id => text()();
   TextColumn get accountId => text()();
   TextColumn get communityId => text()();
+  TextColumn get mode => text()();
   TextColumn get kind => text()();
   TextColumn get subjectKind => text()();
   TextColumn get subjectId => text()();
@@ -180,13 +183,14 @@ class ScopedTasks extends Table {
   IntColumn get version => integer()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, id};
+  Set<Column<Object>> get primaryKey => {accountId, mode, id};
 }
 
 class ScopedHelpRequests extends Table {
   TextColumn get id => text()();
   TextColumn get accountId => text()();
   TextColumn get communityId => text()();
+  TextColumn get mode => text()();
   TextColumn get subjectKind => text()();
   TextColumn get subjectId => text()();
   TextColumn get subjectLabel => text()();
@@ -195,7 +199,7 @@ class ScopedHelpRequests extends Table {
   IntColumn get version => integer()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, id};
+  Set<Column<Object>> get primaryKey => {accountId, mode, id};
 }
 
 /// Immutable durable outbox storing exact JAGA2 canonical bytes & Ed25519 signatures.
@@ -248,17 +252,20 @@ class EventReceipts extends Table {
 class LocalOverlays extends Table {
   TextColumn get eventId => text()();
   TextColumn get accountId => text()();
+  TextColumn get mode => text()();
   TextColumn get entityKind => text()();
   TextColumn get entityId => text()();
   TextColumn get projectedStatus => text()();
+  BoolColumn get awaitingPull => boolean().withDefault(const Constant(false))();
   DateTimeColumn get createdAtUtc => dateTime()();
 
   @override
   Set<Column<Object>> get primaryKey => {eventId};
 }
 
-/// Server-signed trust roster for offline JAGA2 QR verification.
+/// Server-signed trust roster for offline JAGA2 QR verification, isolated per account.
 class TrustRosters extends Table {
+  TextColumn get accountId => text()();
   TextColumn get keyId => text()();
   TextColumn get communityId => text()();
   TextColumn get deviceId => text()();
@@ -269,13 +276,14 @@ class TrustRosters extends Table {
   IntColumn get rosterVersion => integer()();
 
   @override
-  Set<Column<Object>> get primaryKey => {keyId};
+  Set<Column<Object>> get primaryKey => {accountId, keyId};
 }
 
-/// Sync cursor & clock continuity anchor per account.
+/// Sync cursor & clock continuity anchor per account and mode.
 class SyncMetas extends Table {
   TextColumn get accountId => text()();
   TextColumn get communityId => text()();
+  TextColumn get mode => text().withDefault(const Constant('operational'))();
   IntColumn get scopeEpoch => integer().withDefault(const Constant(0))();
   TextColumn get cursor => text().nullable()();
   DateTimeColumn get lastPushSuccessUtc => dateTime().nullable()();
@@ -284,13 +292,14 @@ class SyncMetas extends Table {
   IntColumn get monotonicAnchorMs => integer().nullable()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId};
+  Set<Column<Object>> get primaryKey => {accountId, mode};
 }
 
 /// Durable inbox items with local read flag (reading never implies ACK).
 class InboxItems extends Table {
   TextColumn get itemId => text()();
   TextColumn get accountId => text()();
+  TextColumn get mode => text().withDefault(const Constant('operational'))();
   TextColumn get kind => text()();
   TextColumn get title => text()();
   TextColumn get body => text()();
@@ -298,5 +307,5 @@ class InboxItems extends Table {
   DateTimeColumn get readAtUtc => dateTime().nullable()();
 
   @override
-  Set<Column<Object>> get primaryKey => {accountId, itemId};
+  Set<Column<Object>> get primaryKey => {accountId, mode, itemId};
 }

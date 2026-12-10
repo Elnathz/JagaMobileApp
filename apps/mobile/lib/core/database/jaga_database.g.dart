@@ -3919,7 +3919,7 @@ class $ScopedCyclesTable extends ScopedCycles
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, id};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, id};
   @override
   ScopedCycle map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -4631,7 +4631,7 @@ class $ScopedOperationsTable extends ScopedOperations
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, id};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, id};
   @override
   ScopedOperation map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -5157,6 +5157,15 @@ class $ScopedHouseholdsTable extends ScopedHouseholds
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
   static const VerificationMeta _areaIdMeta = const VerificationMeta('areaId');
   @override
   late final GeneratedColumn<String> areaId = GeneratedColumn<String>(
@@ -5230,6 +5239,7 @@ class $ScopedHouseholdsTable extends ScopedHouseholds
     id,
     accountId,
     communityId,
+    mode,
     areaId,
     areaLabel,
     localCode,
@@ -5272,6 +5282,14 @@ class $ScopedHouseholdsTable extends ScopedHouseholds
       );
     } else if (isInserting) {
       context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
     }
     if (data.containsKey('area_id')) {
       context.handle(
@@ -5329,7 +5347,7 @@ class $ScopedHouseholdsTable extends ScopedHouseholds
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, id};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, id};
   @override
   ScopedHousehold map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -5345,6 +5363,10 @@ class $ScopedHouseholdsTable extends ScopedHouseholds
       communityId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
       )!,
       areaId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -5383,6 +5405,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
   final String id;
   final String accountId;
   final String communityId;
+  final String mode;
   final String areaId;
   final String areaLabel;
   final String localCode;
@@ -5393,6 +5416,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
     required this.id,
     required this.accountId,
     required this.communityId,
+    required this.mode,
     required this.areaId,
     required this.areaLabel,
     required this.localCode,
@@ -5406,6 +5430,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
     map['id'] = Variable<String>(id);
     map['account_id'] = Variable<String>(accountId);
     map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
     map['area_id'] = Variable<String>(areaId);
     map['area_label'] = Variable<String>(areaLabel);
     map['local_code'] = Variable<String>(localCode);
@@ -5422,6 +5447,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
       id: Value(id),
       accountId: Value(accountId),
       communityId: Value(communityId),
+      mode: Value(mode),
       areaId: Value(areaId),
       areaLabel: Value(areaLabel),
       localCode: Value(localCode),
@@ -5440,6 +5466,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
       id: serializer.fromJson<String>(json['id']),
       accountId: serializer.fromJson<String>(json['accountId']),
       communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
       areaId: serializer.fromJson<String>(json['areaId']),
       areaLabel: serializer.fromJson<String>(json['areaLabel']),
       localCode: serializer.fromJson<String>(json['localCode']),
@@ -5457,6 +5484,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
       'id': serializer.toJson<String>(id),
       'accountId': serializer.toJson<String>(accountId),
       'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
       'areaId': serializer.toJson<String>(areaId),
       'areaLabel': serializer.toJson<String>(areaLabel),
       'localCode': serializer.toJson<String>(localCode),
@@ -5472,6 +5500,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
     String? id,
     String? accountId,
     String? communityId,
+    String? mode,
     String? areaId,
     String? areaLabel,
     String? localCode,
@@ -5482,6 +5511,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
     id: id ?? this.id,
     accountId: accountId ?? this.accountId,
     communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
     areaId: areaId ?? this.areaId,
     areaLabel: areaLabel ?? this.areaLabel,
     localCode: localCode ?? this.localCode,
@@ -5497,6 +5527,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
       communityId: data.communityId.present
           ? data.communityId.value
           : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       areaId: data.areaId.present ? data.areaId.value : this.areaId,
       areaLabel: data.areaLabel.present ? data.areaLabel.value : this.areaLabel,
       localCode: data.localCode.present ? data.localCode.value : this.localCode,
@@ -5516,6 +5547,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('areaId: $areaId, ')
           ..write('areaLabel: $areaLabel, ')
           ..write('localCode: $localCode, ')
@@ -5531,6 +5563,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
     id,
     accountId,
     communityId,
+    mode,
     areaId,
     areaLabel,
     localCode,
@@ -5545,6 +5578,7 @@ class ScopedHousehold extends DataClass implements Insertable<ScopedHousehold> {
           other.id == this.id &&
           other.accountId == this.accountId &&
           other.communityId == this.communityId &&
+          other.mode == this.mode &&
           other.areaId == this.areaId &&
           other.areaLabel == this.areaLabel &&
           other.localCode == this.localCode &&
@@ -5557,6 +5591,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
   final Value<String> id;
   final Value<String> accountId;
   final Value<String> communityId;
+  final Value<String> mode;
   final Value<String> areaId;
   final Value<String> areaLabel;
   final Value<String> localCode;
@@ -5568,6 +5603,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
     this.id = const Value.absent(),
     this.accountId = const Value.absent(),
     this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.areaId = const Value.absent(),
     this.areaLabel = const Value.absent(),
     this.localCode = const Value.absent(),
@@ -5580,6 +5616,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
     required String id,
     required String accountId,
     required String communityId,
+    required String mode,
     required String areaId,
     required String areaLabel,
     required String localCode,
@@ -5590,6 +5627,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
   }) : id = Value(id),
        accountId = Value(accountId),
        communityId = Value(communityId),
+       mode = Value(mode),
        areaId = Value(areaId),
        areaLabel = Value(areaLabel),
        localCode = Value(localCode),
@@ -5599,6 +5637,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
     Expression<String>? id,
     Expression<String>? accountId,
     Expression<String>? communityId,
+    Expression<String>? mode,
     Expression<String>? areaId,
     Expression<String>? areaLabel,
     Expression<String>? localCode,
@@ -5611,6 +5650,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
       if (id != null) 'id': id,
       if (accountId != null) 'account_id': accountId,
       if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
       if (areaId != null) 'area_id': areaId,
       if (areaLabel != null) 'area_label': areaLabel,
       if (localCode != null) 'local_code': localCode,
@@ -5626,6 +5666,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
     Value<String>? id,
     Value<String>? accountId,
     Value<String>? communityId,
+    Value<String>? mode,
     Value<String>? areaId,
     Value<String>? areaLabel,
     Value<String>? localCode,
@@ -5638,6 +5679,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
       id: id ?? this.id,
       accountId: accountId ?? this.accountId,
       communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
       areaId: areaId ?? this.areaId,
       areaLabel: areaLabel ?? this.areaLabel,
       localCode: localCode ?? this.localCode,
@@ -5660,6 +5702,9 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
     }
     if (communityId.present) {
       map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
     }
     if (areaId.present) {
       map['area_id'] = Variable<String>(areaId.value);
@@ -5693,6 +5738,7 @@ class ScopedHouseholdsCompanion extends UpdateCompanion<ScopedHousehold> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('areaId: $areaId, ')
           ..write('areaLabel: $areaLabel, ')
           ..write('localCode: $localCode, ')
@@ -5737,6 +5783,15 @@ class $ScopedResidentsTable extends ScopedResidents
   @override
   late final GeneratedColumn<String> communityId = GeneratedColumn<String>(
     'community_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
     aliasedName,
     false,
     type: DriftSqlType.string,
@@ -5871,6 +5926,7 @@ class $ScopedResidentsTable extends ScopedResidents
     id,
     accountId,
     communityId,
+    mode,
     householdId,
     areaId,
     areaLabel,
@@ -5918,6 +5974,14 @@ class $ScopedResidentsTable extends ScopedResidents
       );
     } else if (isInserting) {
       context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
     }
     if (data.containsKey('household_id')) {
       context.handle(
@@ -6024,7 +6088,7 @@ class $ScopedResidentsTable extends ScopedResidents
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, id};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, id};
   @override
   ScopedResident map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -6040,6 +6104,10 @@ class $ScopedResidentsTable extends ScopedResidents
       communityId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
       )!,
       householdId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -6098,6 +6166,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
   final String id;
   final String accountId;
   final String communityId;
+  final String mode;
   final String householdId;
   final String areaId;
   final String areaLabel;
@@ -6113,6 +6182,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
     required this.id,
     required this.accountId,
     required this.communityId,
+    required this.mode,
     required this.householdId,
     required this.areaId,
     required this.areaLabel,
@@ -6131,6 +6201,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
     map['id'] = Variable<String>(id);
     map['account_id'] = Variable<String>(accountId);
     map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
     map['household_id'] = Variable<String>(householdId);
     map['area_id'] = Variable<String>(areaId);
     map['area_label'] = Variable<String>(areaLabel);
@@ -6154,6 +6225,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
       id: Value(id),
       accountId: Value(accountId),
       communityId: Value(communityId),
+      mode: Value(mode),
       householdId: Value(householdId),
       areaId: Value(areaId),
       areaLabel: Value(areaLabel),
@@ -6181,6 +6253,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
       id: serializer.fromJson<String>(json['id']),
       accountId: serializer.fromJson<String>(json['accountId']),
       communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
       householdId: serializer.fromJson<String>(json['householdId']),
       areaId: serializer.fromJson<String>(json['areaId']),
       areaLabel: serializer.fromJson<String>(json['areaLabel']),
@@ -6201,6 +6274,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
       'id': serializer.toJson<String>(id),
       'accountId': serializer.toJson<String>(accountId),
       'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
       'householdId': serializer.toJson<String>(householdId),
       'areaId': serializer.toJson<String>(areaId),
       'areaLabel': serializer.toJson<String>(areaLabel),
@@ -6219,6 +6293,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
     String? id,
     String? accountId,
     String? communityId,
+    String? mode,
     String? householdId,
     String? areaId,
     String? areaLabel,
@@ -6234,6 +6309,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
     id: id ?? this.id,
     accountId: accountId ?? this.accountId,
     communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
     householdId: householdId ?? this.householdId,
     areaId: areaId ?? this.areaId,
     areaLabel: areaLabel ?? this.areaLabel,
@@ -6255,6 +6331,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
       communityId: data.communityId.present
           ? data.communityId.value
           : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       householdId: data.householdId.present
           ? data.householdId.value
           : this.householdId,
@@ -6289,6 +6366,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('householdId: $householdId, ')
           ..write('areaId: $areaId, ')
           ..write('areaLabel: $areaLabel, ')
@@ -6309,6 +6387,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
     id,
     accountId,
     communityId,
+    mode,
     householdId,
     areaId,
     areaLabel,
@@ -6328,6 +6407,7 @@ class ScopedResident extends DataClass implements Insertable<ScopedResident> {
           other.id == this.id &&
           other.accountId == this.accountId &&
           other.communityId == this.communityId &&
+          other.mode == this.mode &&
           other.householdId == this.householdId &&
           other.areaId == this.areaId &&
           other.areaLabel == this.areaLabel &&
@@ -6345,6 +6425,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
   final Value<String> id;
   final Value<String> accountId;
   final Value<String> communityId;
+  final Value<String> mode;
   final Value<String> householdId;
   final Value<String> areaId;
   final Value<String> areaLabel;
@@ -6361,6 +6442,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
     this.id = const Value.absent(),
     this.accountId = const Value.absent(),
     this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.householdId = const Value.absent(),
     this.areaId = const Value.absent(),
     this.areaLabel = const Value.absent(),
@@ -6378,6 +6460,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
     required String id,
     required String accountId,
     required String communityId,
+    required String mode,
     required String householdId,
     required String areaId,
     required String areaLabel,
@@ -6393,6 +6476,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
   }) : id = Value(id),
        accountId = Value(accountId),
        communityId = Value(communityId),
+       mode = Value(mode),
        householdId = Value(householdId),
        areaId = Value(areaId),
        areaLabel = Value(areaLabel),
@@ -6404,6 +6488,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
     Expression<String>? id,
     Expression<String>? accountId,
     Expression<String>? communityId,
+    Expression<String>? mode,
     Expression<String>? householdId,
     Expression<String>? areaId,
     Expression<String>? areaLabel,
@@ -6421,6 +6506,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
       if (id != null) 'id': id,
       if (accountId != null) 'account_id': accountId,
       if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
       if (householdId != null) 'household_id': householdId,
       if (areaId != null) 'area_id': areaId,
       if (areaLabel != null) 'area_label': areaLabel,
@@ -6440,6 +6526,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
     Value<String>? id,
     Value<String>? accountId,
     Value<String>? communityId,
+    Value<String>? mode,
     Value<String>? householdId,
     Value<String>? areaId,
     Value<String>? areaLabel,
@@ -6457,6 +6544,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
       id: id ?? this.id,
       accountId: accountId ?? this.accountId,
       communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
       householdId: householdId ?? this.householdId,
       areaId: areaId ?? this.areaId,
       areaLabel: areaLabel ?? this.areaLabel,
@@ -6483,6 +6571,9 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
     }
     if (communityId.present) {
       map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
     }
     if (householdId.present) {
       map['household_id'] = Variable<String>(householdId.value);
@@ -6529,6 +6620,7 @@ class ScopedResidentsCompanion extends UpdateCompanion<ScopedResident> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('householdId: $householdId, ')
           ..write('areaId: $areaId, ')
           ..write('areaLabel: $areaLabel, ')
@@ -6578,6 +6670,15 @@ class $ScopedTasksTable extends ScopedTasks
   @override
   late final GeneratedColumn<String> communityId = GeneratedColumn<String>(
     'community_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
     aliasedName,
     false,
     type: DriftSqlType.string,
@@ -6661,6 +6762,7 @@ class $ScopedTasksTable extends ScopedTasks
     id,
     accountId,
     communityId,
+    mode,
     kind,
     subjectKind,
     subjectId,
@@ -6704,6 +6806,14 @@ class $ScopedTasksTable extends ScopedTasks
       );
     } else if (isInserting) {
       context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
     }
     if (data.containsKey('kind')) {
       context.handle(
@@ -6769,7 +6879,7 @@ class $ScopedTasksTable extends ScopedTasks
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, id};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, id};
   @override
   ScopedTask map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -6785,6 +6895,10 @@ class $ScopedTasksTable extends ScopedTasks
       communityId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
       )!,
       kind: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -6827,6 +6941,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
   final String id;
   final String accountId;
   final String communityId;
+  final String mode;
   final String kind;
   final String subjectKind;
   final String subjectId;
@@ -6838,6 +6953,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
     required this.id,
     required this.accountId,
     required this.communityId,
+    required this.mode,
     required this.kind,
     required this.subjectKind,
     required this.subjectId,
@@ -6852,6 +6968,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
     map['id'] = Variable<String>(id);
     map['account_id'] = Variable<String>(accountId);
     map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
     map['kind'] = Variable<String>(kind);
     map['subject_kind'] = Variable<String>(subjectKind);
     map['subject_id'] = Variable<String>(subjectId);
@@ -6869,6 +6986,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
       id: Value(id),
       accountId: Value(accountId),
       communityId: Value(communityId),
+      mode: Value(mode),
       kind: Value(kind),
       subjectKind: Value(subjectKind),
       subjectId: Value(subjectId),
@@ -6890,6 +7008,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
       id: serializer.fromJson<String>(json['id']),
       accountId: serializer.fromJson<String>(json['accountId']),
       communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
       kind: serializer.fromJson<String>(json['kind']),
       subjectKind: serializer.fromJson<String>(json['subjectKind']),
       subjectId: serializer.fromJson<String>(json['subjectId']),
@@ -6906,6 +7025,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
       'id': serializer.toJson<String>(id),
       'accountId': serializer.toJson<String>(accountId),
       'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
       'kind': serializer.toJson<String>(kind),
       'subjectKind': serializer.toJson<String>(subjectKind),
       'subjectId': serializer.toJson<String>(subjectId),
@@ -6920,6 +7040,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
     String? id,
     String? accountId,
     String? communityId,
+    String? mode,
     String? kind,
     String? subjectKind,
     String? subjectId,
@@ -6931,6 +7052,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
     id: id ?? this.id,
     accountId: accountId ?? this.accountId,
     communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
     kind: kind ?? this.kind,
     subjectKind: subjectKind ?? this.subjectKind,
     subjectId: subjectId ?? this.subjectId,
@@ -6946,6 +7068,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
       communityId: data.communityId.present
           ? data.communityId.value
           : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       kind: data.kind.present ? data.kind.value : this.kind,
       subjectKind: data.subjectKind.present
           ? data.subjectKind.value
@@ -6966,6 +7089,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('kind: $kind, ')
           ..write('subjectKind: $subjectKind, ')
           ..write('subjectId: $subjectId, ')
@@ -6982,6 +7106,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
     id,
     accountId,
     communityId,
+    mode,
     kind,
     subjectKind,
     subjectId,
@@ -6997,6 +7122,7 @@ class ScopedTask extends DataClass implements Insertable<ScopedTask> {
           other.id == this.id &&
           other.accountId == this.accountId &&
           other.communityId == this.communityId &&
+          other.mode == this.mode &&
           other.kind == this.kind &&
           other.subjectKind == this.subjectKind &&
           other.subjectId == this.subjectId &&
@@ -7010,6 +7136,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
   final Value<String> id;
   final Value<String> accountId;
   final Value<String> communityId;
+  final Value<String> mode;
   final Value<String> kind;
   final Value<String> subjectKind;
   final Value<String> subjectId;
@@ -7022,6 +7149,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
     this.id = const Value.absent(),
     this.accountId = const Value.absent(),
     this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.kind = const Value.absent(),
     this.subjectKind = const Value.absent(),
     this.subjectId = const Value.absent(),
@@ -7035,6 +7163,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
     required String id,
     required String accountId,
     required String communityId,
+    required String mode,
     required String kind,
     required String subjectKind,
     required String subjectId,
@@ -7046,6 +7175,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
   }) : id = Value(id),
        accountId = Value(accountId),
        communityId = Value(communityId),
+       mode = Value(mode),
        kind = Value(kind),
        subjectKind = Value(subjectKind),
        subjectId = Value(subjectId),
@@ -7056,6 +7186,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
     Expression<String>? id,
     Expression<String>? accountId,
     Expression<String>? communityId,
+    Expression<String>? mode,
     Expression<String>? kind,
     Expression<String>? subjectKind,
     Expression<String>? subjectId,
@@ -7069,6 +7200,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
       if (id != null) 'id': id,
       if (accountId != null) 'account_id': accountId,
       if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
       if (kind != null) 'kind': kind,
       if (subjectKind != null) 'subject_kind': subjectKind,
       if (subjectId != null) 'subject_id': subjectId,
@@ -7084,6 +7216,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
     Value<String>? id,
     Value<String>? accountId,
     Value<String>? communityId,
+    Value<String>? mode,
     Value<String>? kind,
     Value<String>? subjectKind,
     Value<String>? subjectId,
@@ -7097,6 +7230,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
       id: id ?? this.id,
       accountId: accountId ?? this.accountId,
       communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
       kind: kind ?? this.kind,
       subjectKind: subjectKind ?? this.subjectKind,
       subjectId: subjectId ?? this.subjectId,
@@ -7119,6 +7253,9 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
     }
     if (communityId.present) {
       map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
     }
     if (kind.present) {
       map['kind'] = Variable<String>(kind.value);
@@ -7153,6 +7290,7 @@ class ScopedTasksCompanion extends UpdateCompanion<ScopedTask> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('kind: $kind, ')
           ..write('subjectKind: $subjectKind, ')
           ..write('subjectId: $subjectId, ')
@@ -7198,6 +7336,15 @@ class $ScopedHelpRequestsTable extends ScopedHelpRequests
   @override
   late final GeneratedColumn<String> communityId = GeneratedColumn<String>(
     'community_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
     aliasedName,
     false,
     type: DriftSqlType.string,
@@ -7272,6 +7419,7 @@ class $ScopedHelpRequestsTable extends ScopedHelpRequests
     id,
     accountId,
     communityId,
+    mode,
     subjectKind,
     subjectId,
     subjectLabel,
@@ -7314,6 +7462,14 @@ class $ScopedHelpRequestsTable extends ScopedHelpRequests
       );
     } else if (isInserting) {
       context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
     }
     if (data.containsKey('subject_kind')) {
       context.handle(
@@ -7373,7 +7529,7 @@ class $ScopedHelpRequestsTable extends ScopedHelpRequests
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, id};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, id};
   @override
   ScopedHelpRequest map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -7389,6 +7545,10 @@ class $ScopedHelpRequestsTable extends ScopedHelpRequests
       communityId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
       )!,
       subjectKind: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -7428,6 +7588,7 @@ class ScopedHelpRequest extends DataClass
   final String id;
   final String accountId;
   final String communityId;
+  final String mode;
   final String subjectKind;
   final String subjectId;
   final String subjectLabel;
@@ -7438,6 +7599,7 @@ class ScopedHelpRequest extends DataClass
     required this.id,
     required this.accountId,
     required this.communityId,
+    required this.mode,
     required this.subjectKind,
     required this.subjectId,
     required this.subjectLabel,
@@ -7451,6 +7613,7 @@ class ScopedHelpRequest extends DataClass
     map['id'] = Variable<String>(id);
     map['account_id'] = Variable<String>(accountId);
     map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
     map['subject_kind'] = Variable<String>(subjectKind);
     map['subject_id'] = Variable<String>(subjectId);
     map['subject_label'] = Variable<String>(subjectLabel);
@@ -7465,6 +7628,7 @@ class ScopedHelpRequest extends DataClass
       id: Value(id),
       accountId: Value(accountId),
       communityId: Value(communityId),
+      mode: Value(mode),
       subjectKind: Value(subjectKind),
       subjectId: Value(subjectId),
       subjectLabel: Value(subjectLabel),
@@ -7483,6 +7647,7 @@ class ScopedHelpRequest extends DataClass
       id: serializer.fromJson<String>(json['id']),
       accountId: serializer.fromJson<String>(json['accountId']),
       communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
       subjectKind: serializer.fromJson<String>(json['subjectKind']),
       subjectId: serializer.fromJson<String>(json['subjectId']),
       subjectLabel: serializer.fromJson<String>(json['subjectLabel']),
@@ -7498,6 +7663,7 @@ class ScopedHelpRequest extends DataClass
       'id': serializer.toJson<String>(id),
       'accountId': serializer.toJson<String>(accountId),
       'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
       'subjectKind': serializer.toJson<String>(subjectKind),
       'subjectId': serializer.toJson<String>(subjectId),
       'subjectLabel': serializer.toJson<String>(subjectLabel),
@@ -7511,6 +7677,7 @@ class ScopedHelpRequest extends DataClass
     String? id,
     String? accountId,
     String? communityId,
+    String? mode,
     String? subjectKind,
     String? subjectId,
     String? subjectLabel,
@@ -7521,6 +7688,7 @@ class ScopedHelpRequest extends DataClass
     id: id ?? this.id,
     accountId: accountId ?? this.accountId,
     communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
     subjectKind: subjectKind ?? this.subjectKind,
     subjectId: subjectId ?? this.subjectId,
     subjectLabel: subjectLabel ?? this.subjectLabel,
@@ -7535,6 +7703,7 @@ class ScopedHelpRequest extends DataClass
       communityId: data.communityId.present
           ? data.communityId.value
           : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       subjectKind: data.subjectKind.present
           ? data.subjectKind.value
           : this.subjectKind,
@@ -7554,6 +7723,7 @@ class ScopedHelpRequest extends DataClass
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('subjectKind: $subjectKind, ')
           ..write('subjectId: $subjectId, ')
           ..write('subjectLabel: $subjectLabel, ')
@@ -7569,6 +7739,7 @@ class ScopedHelpRequest extends DataClass
     id,
     accountId,
     communityId,
+    mode,
     subjectKind,
     subjectId,
     subjectLabel,
@@ -7583,6 +7754,7 @@ class ScopedHelpRequest extends DataClass
           other.id == this.id &&
           other.accountId == this.accountId &&
           other.communityId == this.communityId &&
+          other.mode == this.mode &&
           other.subjectKind == this.subjectKind &&
           other.subjectId == this.subjectId &&
           other.subjectLabel == this.subjectLabel &&
@@ -7595,6 +7767,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
   final Value<String> id;
   final Value<String> accountId;
   final Value<String> communityId;
+  final Value<String> mode;
   final Value<String> subjectKind;
   final Value<String> subjectId;
   final Value<String> subjectLabel;
@@ -7606,6 +7779,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
     this.id = const Value.absent(),
     this.accountId = const Value.absent(),
     this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.subjectKind = const Value.absent(),
     this.subjectId = const Value.absent(),
     this.subjectLabel = const Value.absent(),
@@ -7618,6 +7792,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
     required String id,
     required String accountId,
     required String communityId,
+    required String mode,
     required String subjectKind,
     required String subjectId,
     required String subjectLabel,
@@ -7628,6 +7803,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
   }) : id = Value(id),
        accountId = Value(accountId),
        communityId = Value(communityId),
+       mode = Value(mode),
        subjectKind = Value(subjectKind),
        subjectId = Value(subjectId),
        subjectLabel = Value(subjectLabel),
@@ -7638,6 +7814,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
     Expression<String>? id,
     Expression<String>? accountId,
     Expression<String>? communityId,
+    Expression<String>? mode,
     Expression<String>? subjectKind,
     Expression<String>? subjectId,
     Expression<String>? subjectLabel,
@@ -7650,6 +7827,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
       if (id != null) 'id': id,
       if (accountId != null) 'account_id': accountId,
       if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
       if (subjectKind != null) 'subject_kind': subjectKind,
       if (subjectId != null) 'subject_id': subjectId,
       if (subjectLabel != null) 'subject_label': subjectLabel,
@@ -7664,6 +7842,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
     Value<String>? id,
     Value<String>? accountId,
     Value<String>? communityId,
+    Value<String>? mode,
     Value<String>? subjectKind,
     Value<String>? subjectId,
     Value<String>? subjectLabel,
@@ -7676,6 +7855,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
       id: id ?? this.id,
       accountId: accountId ?? this.accountId,
       communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
       subjectKind: subjectKind ?? this.subjectKind,
       subjectId: subjectId ?? this.subjectId,
       subjectLabel: subjectLabel ?? this.subjectLabel,
@@ -7697,6 +7877,9 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
     }
     if (communityId.present) {
       map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
     }
     if (subjectKind.present) {
       map['subject_kind'] = Variable<String>(subjectKind.value);
@@ -7728,6 +7911,7 @@ class ScopedHelpRequestsCompanion extends UpdateCompanion<ScopedHelpRequest> {
           ..write('id: $id, ')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('subjectKind: $subjectKind, ')
           ..write('subjectId: $subjectId, ')
           ..write('subjectLabel: $subjectLabel, ')
@@ -9564,6 +9748,15 @@ class $LocalOverlaysTable extends LocalOverlays
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
   static const VerificationMeta _entityKindMeta = const VerificationMeta(
     'entityKind',
   );
@@ -9597,6 +9790,21 @@ class $LocalOverlaysTable extends LocalOverlays
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _awaitingPullMeta = const VerificationMeta(
+    'awaitingPull',
+  );
+  @override
+  late final GeneratedColumn<bool> awaitingPull = GeneratedColumn<bool>(
+    'awaiting_pull',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("awaiting_pull" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _createdAtUtcMeta = const VerificationMeta(
     'createdAtUtc',
   );
@@ -9612,9 +9820,11 @@ class $LocalOverlaysTable extends LocalOverlays
   List<GeneratedColumn> get $columns => [
     eventId,
     accountId,
+    mode,
     entityKind,
     entityId,
     projectedStatus,
+    awaitingPull,
     createdAtUtc,
   ];
   @override
@@ -9645,6 +9855,14 @@ class $LocalOverlaysTable extends LocalOverlays
     } else if (isInserting) {
       context.missing(_accountIdMeta);
     }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
+    }
     if (data.containsKey('entity_kind')) {
       context.handle(
         _entityKindMeta,
@@ -9671,6 +9889,15 @@ class $LocalOverlaysTable extends LocalOverlays
       );
     } else if (isInserting) {
       context.missing(_projectedStatusMeta);
+    }
+    if (data.containsKey('awaiting_pull')) {
+      context.handle(
+        _awaitingPullMeta,
+        awaitingPull.isAcceptableOrUnknown(
+          data['awaiting_pull']!,
+          _awaitingPullMeta,
+        ),
+      );
     }
     if (data.containsKey('created_at_utc')) {
       context.handle(
@@ -9700,6 +9927,10 @@ class $LocalOverlaysTable extends LocalOverlays
         DriftSqlType.string,
         data['${effectivePrefix}account_id'],
       )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
+      )!,
       entityKind: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}entity_kind'],
@@ -9711,6 +9942,10 @@ class $LocalOverlaysTable extends LocalOverlays
       projectedStatus: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}projected_status'],
+      )!,
+      awaitingPull: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}awaiting_pull'],
       )!,
       createdAtUtc: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
@@ -9728,16 +9963,20 @@ class $LocalOverlaysTable extends LocalOverlays
 class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
   final String eventId;
   final String accountId;
+  final String mode;
   final String entityKind;
   final String entityId;
   final String projectedStatus;
+  final bool awaitingPull;
   final DateTime createdAtUtc;
   const LocalOverlay({
     required this.eventId,
     required this.accountId,
+    required this.mode,
     required this.entityKind,
     required this.entityId,
     required this.projectedStatus,
+    required this.awaitingPull,
     required this.createdAtUtc,
   });
   @override
@@ -9745,9 +9984,11 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
     final map = <String, Expression>{};
     map['event_id'] = Variable<String>(eventId);
     map['account_id'] = Variable<String>(accountId);
+    map['mode'] = Variable<String>(mode);
     map['entity_kind'] = Variable<String>(entityKind);
     map['entity_id'] = Variable<String>(entityId);
     map['projected_status'] = Variable<String>(projectedStatus);
+    map['awaiting_pull'] = Variable<bool>(awaitingPull);
     map['created_at_utc'] = Variable<DateTime>(createdAtUtc);
     return map;
   }
@@ -9756,9 +9997,11 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
     return LocalOverlaysCompanion(
       eventId: Value(eventId),
       accountId: Value(accountId),
+      mode: Value(mode),
       entityKind: Value(entityKind),
       entityId: Value(entityId),
       projectedStatus: Value(projectedStatus),
+      awaitingPull: Value(awaitingPull),
       createdAtUtc: Value(createdAtUtc),
     );
   }
@@ -9771,9 +10014,11 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
     return LocalOverlay(
       eventId: serializer.fromJson<String>(json['eventId']),
       accountId: serializer.fromJson<String>(json['accountId']),
+      mode: serializer.fromJson<String>(json['mode']),
       entityKind: serializer.fromJson<String>(json['entityKind']),
       entityId: serializer.fromJson<String>(json['entityId']),
       projectedStatus: serializer.fromJson<String>(json['projectedStatus']),
+      awaitingPull: serializer.fromJson<bool>(json['awaitingPull']),
       createdAtUtc: serializer.fromJson<DateTime>(json['createdAtUtc']),
     );
   }
@@ -9783,9 +10028,11 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
     return <String, dynamic>{
       'eventId': serializer.toJson<String>(eventId),
       'accountId': serializer.toJson<String>(accountId),
+      'mode': serializer.toJson<String>(mode),
       'entityKind': serializer.toJson<String>(entityKind),
       'entityId': serializer.toJson<String>(entityId),
       'projectedStatus': serializer.toJson<String>(projectedStatus),
+      'awaitingPull': serializer.toJson<bool>(awaitingPull),
       'createdAtUtc': serializer.toJson<DateTime>(createdAtUtc),
     };
   }
@@ -9793,22 +10040,27 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
   LocalOverlay copyWith({
     String? eventId,
     String? accountId,
+    String? mode,
     String? entityKind,
     String? entityId,
     String? projectedStatus,
+    bool? awaitingPull,
     DateTime? createdAtUtc,
   }) => LocalOverlay(
     eventId: eventId ?? this.eventId,
     accountId: accountId ?? this.accountId,
+    mode: mode ?? this.mode,
     entityKind: entityKind ?? this.entityKind,
     entityId: entityId ?? this.entityId,
     projectedStatus: projectedStatus ?? this.projectedStatus,
+    awaitingPull: awaitingPull ?? this.awaitingPull,
     createdAtUtc: createdAtUtc ?? this.createdAtUtc,
   );
   LocalOverlay copyWithCompanion(LocalOverlaysCompanion data) {
     return LocalOverlay(
       eventId: data.eventId.present ? data.eventId.value : this.eventId,
       accountId: data.accountId.present ? data.accountId.value : this.accountId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       entityKind: data.entityKind.present
           ? data.entityKind.value
           : this.entityKind,
@@ -9816,6 +10068,9 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
       projectedStatus: data.projectedStatus.present
           ? data.projectedStatus.value
           : this.projectedStatus,
+      awaitingPull: data.awaitingPull.present
+          ? data.awaitingPull.value
+          : this.awaitingPull,
       createdAtUtc: data.createdAtUtc.present
           ? data.createdAtUtc.value
           : this.createdAtUtc,
@@ -9827,9 +10082,11 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
     return (StringBuffer('LocalOverlay(')
           ..write('eventId: $eventId, ')
           ..write('accountId: $accountId, ')
+          ..write('mode: $mode, ')
           ..write('entityKind: $entityKind, ')
           ..write('entityId: $entityId, ')
           ..write('projectedStatus: $projectedStatus, ')
+          ..write('awaitingPull: $awaitingPull, ')
           ..write('createdAtUtc: $createdAtUtc')
           ..write(')'))
         .toString();
@@ -9839,9 +10096,11 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
   int get hashCode => Object.hash(
     eventId,
     accountId,
+    mode,
     entityKind,
     entityId,
     projectedStatus,
+    awaitingPull,
     createdAtUtc,
   );
   @override
@@ -9850,39 +10109,48 @@ class LocalOverlay extends DataClass implements Insertable<LocalOverlay> {
       (other is LocalOverlay &&
           other.eventId == this.eventId &&
           other.accountId == this.accountId &&
+          other.mode == this.mode &&
           other.entityKind == this.entityKind &&
           other.entityId == this.entityId &&
           other.projectedStatus == this.projectedStatus &&
+          other.awaitingPull == this.awaitingPull &&
           other.createdAtUtc == this.createdAtUtc);
 }
 
 class LocalOverlaysCompanion extends UpdateCompanion<LocalOverlay> {
   final Value<String> eventId;
   final Value<String> accountId;
+  final Value<String> mode;
   final Value<String> entityKind;
   final Value<String> entityId;
   final Value<String> projectedStatus;
+  final Value<bool> awaitingPull;
   final Value<DateTime> createdAtUtc;
   final Value<int> rowid;
   const LocalOverlaysCompanion({
     this.eventId = const Value.absent(),
     this.accountId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.entityKind = const Value.absent(),
     this.entityId = const Value.absent(),
     this.projectedStatus = const Value.absent(),
+    this.awaitingPull = const Value.absent(),
     this.createdAtUtc = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   LocalOverlaysCompanion.insert({
     required String eventId,
     required String accountId,
+    required String mode,
     required String entityKind,
     required String entityId,
     required String projectedStatus,
+    this.awaitingPull = const Value.absent(),
     required DateTime createdAtUtc,
     this.rowid = const Value.absent(),
   }) : eventId = Value(eventId),
        accountId = Value(accountId),
+       mode = Value(mode),
        entityKind = Value(entityKind),
        entityId = Value(entityId),
        projectedStatus = Value(projectedStatus),
@@ -9890,18 +10158,22 @@ class LocalOverlaysCompanion extends UpdateCompanion<LocalOverlay> {
   static Insertable<LocalOverlay> custom({
     Expression<String>? eventId,
     Expression<String>? accountId,
+    Expression<String>? mode,
     Expression<String>? entityKind,
     Expression<String>? entityId,
     Expression<String>? projectedStatus,
+    Expression<bool>? awaitingPull,
     Expression<DateTime>? createdAtUtc,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
       if (eventId != null) 'event_id': eventId,
       if (accountId != null) 'account_id': accountId,
+      if (mode != null) 'mode': mode,
       if (entityKind != null) 'entity_kind': entityKind,
       if (entityId != null) 'entity_id': entityId,
       if (projectedStatus != null) 'projected_status': projectedStatus,
+      if (awaitingPull != null) 'awaiting_pull': awaitingPull,
       if (createdAtUtc != null) 'created_at_utc': createdAtUtc,
       if (rowid != null) 'rowid': rowid,
     });
@@ -9910,18 +10182,22 @@ class LocalOverlaysCompanion extends UpdateCompanion<LocalOverlay> {
   LocalOverlaysCompanion copyWith({
     Value<String>? eventId,
     Value<String>? accountId,
+    Value<String>? mode,
     Value<String>? entityKind,
     Value<String>? entityId,
     Value<String>? projectedStatus,
+    Value<bool>? awaitingPull,
     Value<DateTime>? createdAtUtc,
     Value<int>? rowid,
   }) {
     return LocalOverlaysCompanion(
       eventId: eventId ?? this.eventId,
       accountId: accountId ?? this.accountId,
+      mode: mode ?? this.mode,
       entityKind: entityKind ?? this.entityKind,
       entityId: entityId ?? this.entityId,
       projectedStatus: projectedStatus ?? this.projectedStatus,
+      awaitingPull: awaitingPull ?? this.awaitingPull,
       createdAtUtc: createdAtUtc ?? this.createdAtUtc,
       rowid: rowid ?? this.rowid,
     );
@@ -9936,6 +10212,9 @@ class LocalOverlaysCompanion extends UpdateCompanion<LocalOverlay> {
     if (accountId.present) {
       map['account_id'] = Variable<String>(accountId.value);
     }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
+    }
     if (entityKind.present) {
       map['entity_kind'] = Variable<String>(entityKind.value);
     }
@@ -9944,6 +10223,9 @@ class LocalOverlaysCompanion extends UpdateCompanion<LocalOverlay> {
     }
     if (projectedStatus.present) {
       map['projected_status'] = Variable<String>(projectedStatus.value);
+    }
+    if (awaitingPull.present) {
+      map['awaiting_pull'] = Variable<bool>(awaitingPull.value);
     }
     if (createdAtUtc.present) {
       map['created_at_utc'] = Variable<DateTime>(createdAtUtc.value);
@@ -9959,9 +10241,11 @@ class LocalOverlaysCompanion extends UpdateCompanion<LocalOverlay> {
     return (StringBuffer('LocalOverlaysCompanion(')
           ..write('eventId: $eventId, ')
           ..write('accountId: $accountId, ')
+          ..write('mode: $mode, ')
           ..write('entityKind: $entityKind, ')
           ..write('entityId: $entityId, ')
           ..write('projectedStatus: $projectedStatus, ')
+          ..write('awaitingPull: $awaitingPull, ')
           ..write('createdAtUtc: $createdAtUtc, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -9975,6 +10259,17 @@ class $TrustRostersTable extends TrustRosters
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $TrustRostersTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _accountIdMeta = const VerificationMeta(
+    'accountId',
+  );
+  @override
+  late final GeneratedColumn<String> accountId = GeneratedColumn<String>(
+    'account_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
   static const VerificationMeta _keyIdMeta = const VerificationMeta('keyId');
   @override
   late final GeneratedColumn<String> keyId = GeneratedColumn<String>(
@@ -10062,6 +10357,7 @@ class $TrustRostersTable extends TrustRosters
   );
   @override
   List<GeneratedColumn> get $columns => [
+    accountId,
     keyId,
     communityId,
     deviceId,
@@ -10083,6 +10379,14 @@ class $TrustRostersTable extends TrustRosters
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('account_id')) {
+      context.handle(
+        _accountIdMeta,
+        accountId.isAcceptableOrUnknown(data['account_id']!, _accountIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_accountIdMeta);
+    }
     if (data.containsKey('key_id')) {
       context.handle(
         _keyIdMeta,
@@ -10163,11 +10467,15 @@ class $TrustRostersTable extends TrustRosters
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {keyId};
+  Set<GeneratedColumn> get $primaryKey => {accountId, keyId};
   @override
   TrustRoster map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return TrustRoster(
+      accountId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}account_id'],
+      )!,
       keyId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}key_id'],
@@ -10210,6 +10518,7 @@ class $TrustRostersTable extends TrustRosters
 }
 
 class TrustRoster extends DataClass implements Insertable<TrustRoster> {
+  final String accountId;
   final String keyId;
   final String communityId;
   final String deviceId;
@@ -10219,6 +10528,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   final DateTime leaseExpiresAtUtc;
   final int rosterVersion;
   const TrustRoster({
+    required this.accountId,
     required this.keyId,
     required this.communityId,
     required this.deviceId,
@@ -10231,6 +10541,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['account_id'] = Variable<String>(accountId);
     map['key_id'] = Variable<String>(keyId);
     map['community_id'] = Variable<String>(communityId);
     map['device_id'] = Variable<String>(deviceId);
@@ -10244,6 +10555,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
 
   TrustRostersCompanion toCompanion(bool nullToAbsent) {
     return TrustRostersCompanion(
+      accountId: Value(accountId),
       keyId: Value(keyId),
       communityId: Value(communityId),
       deviceId: Value(deviceId),
@@ -10261,6 +10573,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return TrustRoster(
+      accountId: serializer.fromJson<String>(json['accountId']),
       keyId: serializer.fromJson<String>(json['keyId']),
       communityId: serializer.fromJson<String>(json['communityId']),
       deviceId: serializer.fromJson<String>(json['deviceId']),
@@ -10277,6 +10590,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'accountId': serializer.toJson<String>(accountId),
       'keyId': serializer.toJson<String>(keyId),
       'communityId': serializer.toJson<String>(communityId),
       'deviceId': serializer.toJson<String>(deviceId),
@@ -10289,6 +10603,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   }
 
   TrustRoster copyWith({
+    String? accountId,
     String? keyId,
     String? communityId,
     String? deviceId,
@@ -10298,6 +10613,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
     DateTime? leaseExpiresAtUtc,
     int? rosterVersion,
   }) => TrustRoster(
+    accountId: accountId ?? this.accountId,
     keyId: keyId ?? this.keyId,
     communityId: communityId ?? this.communityId,
     deviceId: deviceId ?? this.deviceId,
@@ -10309,6 +10625,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   );
   TrustRoster copyWithCompanion(TrustRostersCompanion data) {
     return TrustRoster(
+      accountId: data.accountId.present ? data.accountId.value : this.accountId,
       keyId: data.keyId.present ? data.keyId.value : this.keyId,
       communityId: data.communityId.present
           ? data.communityId.value
@@ -10331,6 +10648,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   @override
   String toString() {
     return (StringBuffer('TrustRoster(')
+          ..write('accountId: $accountId, ')
           ..write('keyId: $keyId, ')
           ..write('communityId: $communityId, ')
           ..write('deviceId: $deviceId, ')
@@ -10345,6 +10663,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
 
   @override
   int get hashCode => Object.hash(
+    accountId,
     keyId,
     communityId,
     deviceId,
@@ -10358,6 +10677,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is TrustRoster &&
+          other.accountId == this.accountId &&
           other.keyId == this.keyId &&
           other.communityId == this.communityId &&
           other.deviceId == this.deviceId &&
@@ -10369,6 +10689,7 @@ class TrustRoster extends DataClass implements Insertable<TrustRoster> {
 }
 
 class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
+  final Value<String> accountId;
   final Value<String> keyId;
   final Value<String> communityId;
   final Value<String> deviceId;
@@ -10379,6 +10700,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
   final Value<int> rosterVersion;
   final Value<int> rowid;
   const TrustRostersCompanion({
+    this.accountId = const Value.absent(),
     this.keyId = const Value.absent(),
     this.communityId = const Value.absent(),
     this.deviceId = const Value.absent(),
@@ -10390,6 +10712,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
     this.rowid = const Value.absent(),
   });
   TrustRostersCompanion.insert({
+    required String accountId,
     required String keyId,
     required String communityId,
     required String deviceId,
@@ -10399,7 +10722,8 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
     required DateTime leaseExpiresAtUtc,
     required int rosterVersion,
     this.rowid = const Value.absent(),
-  }) : keyId = Value(keyId),
+  }) : accountId = Value(accountId),
+       keyId = Value(keyId),
        communityId = Value(communityId),
        deviceId = Value(deviceId),
        actorId = Value(actorId),
@@ -10408,6 +10732,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
        leaseExpiresAtUtc = Value(leaseExpiresAtUtc),
        rosterVersion = Value(rosterVersion);
   static Insertable<TrustRoster> custom({
+    Expression<String>? accountId,
     Expression<String>? keyId,
     Expression<String>? communityId,
     Expression<String>? deviceId,
@@ -10419,6 +10744,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (accountId != null) 'account_id': accountId,
       if (keyId != null) 'key_id': keyId,
       if (communityId != null) 'community_id': communityId,
       if (deviceId != null) 'device_id': deviceId,
@@ -10432,6 +10758,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
   }
 
   TrustRostersCompanion copyWith({
+    Value<String>? accountId,
     Value<String>? keyId,
     Value<String>? communityId,
     Value<String>? deviceId,
@@ -10443,6 +10770,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
     Value<int>? rowid,
   }) {
     return TrustRostersCompanion(
+      accountId: accountId ?? this.accountId,
       keyId: keyId ?? this.keyId,
       communityId: communityId ?? this.communityId,
       deviceId: deviceId ?? this.deviceId,
@@ -10458,6 +10786,9 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (accountId.present) {
+      map['account_id'] = Variable<String>(accountId.value);
+    }
     if (keyId.present) {
       map['key_id'] = Variable<String>(keyId.value);
     }
@@ -10491,6 +10822,7 @@ class TrustRostersCompanion extends UpdateCompanion<TrustRoster> {
   @override
   String toString() {
     return (StringBuffer('TrustRostersCompanion(')
+          ..write('accountId: $accountId, ')
           ..write('keyId: $keyId, ')
           ..write('communityId: $communityId, ')
           ..write('deviceId: $deviceId, ')
@@ -10532,6 +10864,16 @@ class $SyncMetasTable extends SyncMetas
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('operational'),
   );
   static const VerificationMeta _scopeEpochMeta = const VerificationMeta(
     'scopeEpoch',
@@ -10602,6 +10944,7 @@ class $SyncMetasTable extends SyncMetas
   List<GeneratedColumn> get $columns => [
     accountId,
     communityId,
+    mode,
     scopeEpoch,
     cursor,
     lastPushSuccessUtc,
@@ -10639,6 +10982,12 @@ class $SyncMetasTable extends SyncMetas
       );
     } else if (isInserting) {
       context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
     }
     if (data.containsKey('scope_epoch')) {
       context.handle(
@@ -10692,7 +11041,7 @@ class $SyncMetasTable extends SyncMetas
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode};
   @override
   SyncMeta map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -10704,6 +11053,10 @@ class $SyncMetasTable extends SyncMetas
       communityId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
       )!,
       scopeEpoch: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -10741,6 +11094,7 @@ class $SyncMetasTable extends SyncMetas
 class SyncMeta extends DataClass implements Insertable<SyncMeta> {
   final String accountId;
   final String communityId;
+  final String mode;
   final int scopeEpoch;
   final String? cursor;
   final DateTime? lastPushSuccessUtc;
@@ -10750,6 +11104,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
   const SyncMeta({
     required this.accountId,
     required this.communityId,
+    required this.mode,
     required this.scopeEpoch,
     this.cursor,
     this.lastPushSuccessUtc,
@@ -10762,6 +11117,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
     final map = <String, Expression>{};
     map['account_id'] = Variable<String>(accountId);
     map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
     map['scope_epoch'] = Variable<int>(scopeEpoch);
     if (!nullToAbsent || cursor != null) {
       map['cursor'] = Variable<String>(cursor);
@@ -10785,6 +11141,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
     return SyncMetasCompanion(
       accountId: Value(accountId),
       communityId: Value(communityId),
+      mode: Value(mode),
       scopeEpoch: Value(scopeEpoch),
       cursor: cursor == null && nullToAbsent
           ? const Value.absent()
@@ -10812,6 +11169,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
     return SyncMeta(
       accountId: serializer.fromJson<String>(json['accountId']),
       communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
       scopeEpoch: serializer.fromJson<int>(json['scopeEpoch']),
       cursor: serializer.fromJson<String?>(json['cursor']),
       lastPushSuccessUtc: serializer.fromJson<DateTime?>(
@@ -10832,6 +11190,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
     return <String, dynamic>{
       'accountId': serializer.toJson<String>(accountId),
       'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
       'scopeEpoch': serializer.toJson<int>(scopeEpoch),
       'cursor': serializer.toJson<String?>(cursor),
       'lastPushSuccessUtc': serializer.toJson<DateTime?>(lastPushSuccessUtc),
@@ -10844,6 +11203,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
   SyncMeta copyWith({
     String? accountId,
     String? communityId,
+    String? mode,
     int? scopeEpoch,
     Value<String?> cursor = const Value.absent(),
     Value<DateTime?> lastPushSuccessUtc = const Value.absent(),
@@ -10853,6 +11213,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
   }) => SyncMeta(
     accountId: accountId ?? this.accountId,
     communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
     scopeEpoch: scopeEpoch ?? this.scopeEpoch,
     cursor: cursor.present ? cursor.value : this.cursor,
     lastPushSuccessUtc: lastPushSuccessUtc.present
@@ -10874,6 +11235,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
       communityId: data.communityId.present
           ? data.communityId.value
           : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       scopeEpoch: data.scopeEpoch.present
           ? data.scopeEpoch.value
           : this.scopeEpoch,
@@ -10898,6 +11260,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
     return (StringBuffer('SyncMeta(')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('scopeEpoch: $scopeEpoch, ')
           ..write('cursor: $cursor, ')
           ..write('lastPushSuccessUtc: $lastPushSuccessUtc, ')
@@ -10912,6 +11275,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
   int get hashCode => Object.hash(
     accountId,
     communityId,
+    mode,
     scopeEpoch,
     cursor,
     lastPushSuccessUtc,
@@ -10925,6 +11289,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
       (other is SyncMeta &&
           other.accountId == this.accountId &&
           other.communityId == this.communityId &&
+          other.mode == this.mode &&
           other.scopeEpoch == this.scopeEpoch &&
           other.cursor == this.cursor &&
           other.lastPushSuccessUtc == this.lastPushSuccessUtc &&
@@ -10936,6 +11301,7 @@ class SyncMeta extends DataClass implements Insertable<SyncMeta> {
 class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
   final Value<String> accountId;
   final Value<String> communityId;
+  final Value<String> mode;
   final Value<int> scopeEpoch;
   final Value<String?> cursor;
   final Value<DateTime?> lastPushSuccessUtc;
@@ -10946,6 +11312,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
   const SyncMetasCompanion({
     this.accountId = const Value.absent(),
     this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.scopeEpoch = const Value.absent(),
     this.cursor = const Value.absent(),
     this.lastPushSuccessUtc = const Value.absent(),
@@ -10957,6 +11324,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
   SyncMetasCompanion.insert({
     required String accountId,
     required String communityId,
+    this.mode = const Value.absent(),
     this.scopeEpoch = const Value.absent(),
     this.cursor = const Value.absent(),
     this.lastPushSuccessUtc = const Value.absent(),
@@ -10969,6 +11337,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
   static Insertable<SyncMeta> custom({
     Expression<String>? accountId,
     Expression<String>? communityId,
+    Expression<String>? mode,
     Expression<int>? scopeEpoch,
     Expression<String>? cursor,
     Expression<DateTime>? lastPushSuccessUtc,
@@ -10980,6 +11349,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
     return RawValuesInsertable({
       if (accountId != null) 'account_id': accountId,
       if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
       if (scopeEpoch != null) 'scope_epoch': scopeEpoch,
       if (cursor != null) 'cursor': cursor,
       if (lastPushSuccessUtc != null)
@@ -10996,6 +11366,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
   SyncMetasCompanion copyWith({
     Value<String>? accountId,
     Value<String>? communityId,
+    Value<String>? mode,
     Value<int>? scopeEpoch,
     Value<String?>? cursor,
     Value<DateTime?>? lastPushSuccessUtc,
@@ -11007,6 +11378,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
     return SyncMetasCompanion(
       accountId: accountId ?? this.accountId,
       communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
       scopeEpoch: scopeEpoch ?? this.scopeEpoch,
       cursor: cursor ?? this.cursor,
       lastPushSuccessUtc: lastPushSuccessUtc ?? this.lastPushSuccessUtc,
@@ -11025,6 +11397,9 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
     }
     if (communityId.present) {
       map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
     }
     if (scopeEpoch.present) {
       map['scope_epoch'] = Variable<int>(scopeEpoch.value);
@@ -11061,6 +11436,7 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
     return (StringBuffer('SyncMetasCompanion(')
           ..write('accountId: $accountId, ')
           ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
           ..write('scopeEpoch: $scopeEpoch, ')
           ..write('cursor: $cursor, ')
           ..write('lastPushSuccessUtc: $lastPushSuccessUtc, ')
@@ -11098,6 +11474,16 @@ class $InboxItemsTable extends InboxItems
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('operational'),
   );
   static const VerificationMeta _kindMeta = const VerificationMeta('kind');
   @override
@@ -11152,6 +11538,7 @@ class $InboxItemsTable extends InboxItems
   List<GeneratedColumn> get $columns => [
     itemId,
     accountId,
+    mode,
     kind,
     title,
     body,
@@ -11185,6 +11572,12 @@ class $InboxItemsTable extends InboxItems
       );
     } else if (isInserting) {
       context.missing(_accountIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
     }
     if (data.containsKey('kind')) {
       context.handle(
@@ -11231,7 +11624,7 @@ class $InboxItemsTable extends InboxItems
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {accountId, itemId};
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode, itemId};
   @override
   InboxItem map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -11243,6 +11636,10 @@ class $InboxItemsTable extends InboxItems
       accountId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}account_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
       )!,
       kind: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -11276,6 +11673,7 @@ class $InboxItemsTable extends InboxItems
 class InboxItem extends DataClass implements Insertable<InboxItem> {
   final String itemId;
   final String accountId;
+  final String mode;
   final String kind;
   final String title;
   final String body;
@@ -11284,6 +11682,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
   const InboxItem({
     required this.itemId,
     required this.accountId,
+    required this.mode,
     required this.kind,
     required this.title,
     required this.body,
@@ -11295,6 +11694,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
     final map = <String, Expression>{};
     map['item_id'] = Variable<String>(itemId);
     map['account_id'] = Variable<String>(accountId);
+    map['mode'] = Variable<String>(mode);
     map['kind'] = Variable<String>(kind);
     map['title'] = Variable<String>(title);
     map['body'] = Variable<String>(body);
@@ -11309,6 +11709,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
     return InboxItemsCompanion(
       itemId: Value(itemId),
       accountId: Value(accountId),
+      mode: Value(mode),
       kind: Value(kind),
       title: Value(title),
       body: Value(body),
@@ -11327,6 +11728,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
     return InboxItem(
       itemId: serializer.fromJson<String>(json['itemId']),
       accountId: serializer.fromJson<String>(json['accountId']),
+      mode: serializer.fromJson<String>(json['mode']),
       kind: serializer.fromJson<String>(json['kind']),
       title: serializer.fromJson<String>(json['title']),
       body: serializer.fromJson<String>(json['body']),
@@ -11340,6 +11742,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
     return <String, dynamic>{
       'itemId': serializer.toJson<String>(itemId),
       'accountId': serializer.toJson<String>(accountId),
+      'mode': serializer.toJson<String>(mode),
       'kind': serializer.toJson<String>(kind),
       'title': serializer.toJson<String>(title),
       'body': serializer.toJson<String>(body),
@@ -11351,6 +11754,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
   InboxItem copyWith({
     String? itemId,
     String? accountId,
+    String? mode,
     String? kind,
     String? title,
     String? body,
@@ -11359,6 +11763,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
   }) => InboxItem(
     itemId: itemId ?? this.itemId,
     accountId: accountId ?? this.accountId,
+    mode: mode ?? this.mode,
     kind: kind ?? this.kind,
     title: title ?? this.title,
     body: body ?? this.body,
@@ -11369,6 +11774,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
     return InboxItem(
       itemId: data.itemId.present ? data.itemId.value : this.itemId,
       accountId: data.accountId.present ? data.accountId.value : this.accountId,
+      mode: data.mode.present ? data.mode.value : this.mode,
       kind: data.kind.present ? data.kind.value : this.kind,
       title: data.title.present ? data.title.value : this.title,
       body: data.body.present ? data.body.value : this.body,
@@ -11384,6 +11790,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
     return (StringBuffer('InboxItem(')
           ..write('itemId: $itemId, ')
           ..write('accountId: $accountId, ')
+          ..write('mode: $mode, ')
           ..write('kind: $kind, ')
           ..write('title: $title, ')
           ..write('body: $body, ')
@@ -11397,6 +11804,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
   int get hashCode => Object.hash(
     itemId,
     accountId,
+    mode,
     kind,
     title,
     body,
@@ -11409,6 +11817,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
       (other is InboxItem &&
           other.itemId == this.itemId &&
           other.accountId == this.accountId &&
+          other.mode == this.mode &&
           other.kind == this.kind &&
           other.title == this.title &&
           other.body == this.body &&
@@ -11419,6 +11828,7 @@ class InboxItem extends DataClass implements Insertable<InboxItem> {
 class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
   final Value<String> itemId;
   final Value<String> accountId;
+  final Value<String> mode;
   final Value<String> kind;
   final Value<String> title;
   final Value<String> body;
@@ -11428,6 +11838,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
   const InboxItemsCompanion({
     this.itemId = const Value.absent(),
     this.accountId = const Value.absent(),
+    this.mode = const Value.absent(),
     this.kind = const Value.absent(),
     this.title = const Value.absent(),
     this.body = const Value.absent(),
@@ -11438,6 +11849,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
   InboxItemsCompanion.insert({
     required String itemId,
     required String accountId,
+    this.mode = const Value.absent(),
     required String kind,
     required String title,
     required String body,
@@ -11453,6 +11865,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
   static Insertable<InboxItem> custom({
     Expression<String>? itemId,
     Expression<String>? accountId,
+    Expression<String>? mode,
     Expression<String>? kind,
     Expression<String>? title,
     Expression<String>? body,
@@ -11463,6 +11876,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
     return RawValuesInsertable({
       if (itemId != null) 'item_id': itemId,
       if (accountId != null) 'account_id': accountId,
+      if (mode != null) 'mode': mode,
       if (kind != null) 'kind': kind,
       if (title != null) 'title': title,
       if (body != null) 'body': body,
@@ -11475,6 +11889,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
   InboxItemsCompanion copyWith({
     Value<String>? itemId,
     Value<String>? accountId,
+    Value<String>? mode,
     Value<String>? kind,
     Value<String>? title,
     Value<String>? body,
@@ -11485,6 +11900,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
     return InboxItemsCompanion(
       itemId: itemId ?? this.itemId,
       accountId: accountId ?? this.accountId,
+      mode: mode ?? this.mode,
       kind: kind ?? this.kind,
       title: title ?? this.title,
       body: body ?? this.body,
@@ -11502,6 +11918,9 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
     }
     if (accountId.present) {
       map['account_id'] = Variable<String>(accountId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
     }
     if (kind.present) {
       map['kind'] = Variable<String>(kind.value);
@@ -11529,6 +11948,7 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
     return (StringBuffer('InboxItemsCompanion(')
           ..write('itemId: $itemId, ')
           ..write('accountId: $accountId, ')
+          ..write('mode: $mode, ')
           ..write('kind: $kind, ')
           ..write('title: $title, ')
           ..write('body: $body, ')
@@ -14065,6 +14485,7 @@ typedef $$ScopedHouseholdsTableCreateCompanionBuilder =
       required String id,
       required String accountId,
       required String communityId,
+      required String mode,
       required String areaId,
       required String areaLabel,
       required String localCode,
@@ -14078,6 +14499,7 @@ typedef $$ScopedHouseholdsTableUpdateCompanionBuilder =
       Value<String> id,
       Value<String> accountId,
       Value<String> communityId,
+      Value<String> mode,
       Value<String> areaId,
       Value<String> areaLabel,
       Value<String> localCode,
@@ -14108,6 +14530,11 @@ class $$ScopedHouseholdsTableFilterComposer
 
   ColumnFilters<String> get communityId => $composableBuilder(
     column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -14166,6 +14593,11 @@ class $$ScopedHouseholdsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get areaId => $composableBuilder(
     column: $table.areaId,
     builder: (column) => ColumnOrderings(column),
@@ -14216,6 +14648,9 @@ class $$ScopedHouseholdsTableAnnotationComposer
     column: $table.communityId,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<String> get areaId =>
       $composableBuilder(column: $table.areaId, builder: (column) => column);
@@ -14280,6 +14715,7 @@ class $$ScopedHouseholdsTableTableManager
                 Value<String> id = const Value.absent(),
                 Value<String> accountId = const Value.absent(),
                 Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<String> areaId = const Value.absent(),
                 Value<String> areaLabel = const Value.absent(),
                 Value<String> localCode = const Value.absent(),
@@ -14291,6 +14727,7 @@ class $$ScopedHouseholdsTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 areaId: areaId,
                 areaLabel: areaLabel,
                 localCode: localCode,
@@ -14304,6 +14741,7 @@ class $$ScopedHouseholdsTableTableManager
                 required String id,
                 required String accountId,
                 required String communityId,
+                required String mode,
                 required String areaId,
                 required String areaLabel,
                 required String localCode,
@@ -14315,6 +14753,7 @@ class $$ScopedHouseholdsTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 areaId: areaId,
                 areaLabel: areaLabel,
                 localCode: localCode,
@@ -14362,6 +14801,7 @@ typedef $$ScopedResidentsTableCreateCompanionBuilder =
       required String id,
       required String accountId,
       required String communityId,
+      required String mode,
       required String householdId,
       required String areaId,
       required String areaLabel,
@@ -14380,6 +14820,7 @@ typedef $$ScopedResidentsTableUpdateCompanionBuilder =
       Value<String> id,
       Value<String> accountId,
       Value<String> communityId,
+      Value<String> mode,
       Value<String> householdId,
       Value<String> areaId,
       Value<String> areaLabel,
@@ -14415,6 +14856,11 @@ class $$ScopedResidentsTableFilterComposer
 
   ColumnFilters<String> get communityId => $composableBuilder(
     column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -14498,6 +14944,11 @@ class $$ScopedResidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get householdId => $composableBuilder(
     column: $table.householdId,
     builder: (column) => ColumnOrderings(column),
@@ -14573,6 +15024,9 @@ class $$ScopedResidentsTableAnnotationComposer
     column: $table.communityId,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<String> get householdId => $composableBuilder(
     column: $table.householdId,
@@ -14662,6 +15116,7 @@ class $$ScopedResidentsTableTableManager
                 Value<String> id = const Value.absent(),
                 Value<String> accountId = const Value.absent(),
                 Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<String> householdId = const Value.absent(),
                 Value<String> areaId = const Value.absent(),
                 Value<String> areaLabel = const Value.absent(),
@@ -14678,6 +15133,7 @@ class $$ScopedResidentsTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 householdId: householdId,
                 areaId: areaId,
                 areaLabel: areaLabel,
@@ -14696,6 +15152,7 @@ class $$ScopedResidentsTableTableManager
                 required String id,
                 required String accountId,
                 required String communityId,
+                required String mode,
                 required String householdId,
                 required String areaId,
                 required String areaLabel,
@@ -14712,6 +15169,7 @@ class $$ScopedResidentsTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 householdId: householdId,
                 areaId: areaId,
                 areaLabel: areaLabel,
@@ -14764,6 +15222,7 @@ typedef $$ScopedTasksTableCreateCompanionBuilder =
       required String id,
       required String accountId,
       required String communityId,
+      required String mode,
       required String kind,
       required String subjectKind,
       required String subjectId,
@@ -14778,6 +15237,7 @@ typedef $$ScopedTasksTableUpdateCompanionBuilder =
       Value<String> id,
       Value<String> accountId,
       Value<String> communityId,
+      Value<String> mode,
       Value<String> kind,
       Value<String> subjectKind,
       Value<String> subjectId,
@@ -14809,6 +15269,11 @@ class $$ScopedTasksTableFilterComposer
 
   ColumnFilters<String> get communityId => $composableBuilder(
     column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -14872,6 +15337,11 @@ class $$ScopedTasksTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get kind => $composableBuilder(
     column: $table.kind,
     builder: (column) => ColumnOrderings(column),
@@ -14927,6 +15397,9 @@ class $$ScopedTasksTableAnnotationComposer
     column: $table.communityId,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<String> get kind =>
       $composableBuilder(column: $table.kind, builder: (column) => column);
@@ -14988,6 +15461,7 @@ class $$ScopedTasksTableTableManager
                 Value<String> id = const Value.absent(),
                 Value<String> accountId = const Value.absent(),
                 Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<String> kind = const Value.absent(),
                 Value<String> subjectKind = const Value.absent(),
                 Value<String> subjectId = const Value.absent(),
@@ -15000,6 +15474,7 @@ class $$ScopedTasksTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 kind: kind,
                 subjectKind: subjectKind,
                 subjectId: subjectId,
@@ -15014,6 +15489,7 @@ class $$ScopedTasksTableTableManager
                 required String id,
                 required String accountId,
                 required String communityId,
+                required String mode,
                 required String kind,
                 required String subjectKind,
                 required String subjectId,
@@ -15026,6 +15502,7 @@ class $$ScopedTasksTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 kind: kind,
                 subjectKind: subjectKind,
                 subjectId: subjectId,
@@ -15074,6 +15551,7 @@ typedef $$ScopedHelpRequestsTableCreateCompanionBuilder =
       required String id,
       required String accountId,
       required String communityId,
+      required String mode,
       required String subjectKind,
       required String subjectId,
       required String subjectLabel,
@@ -15087,6 +15565,7 @@ typedef $$ScopedHelpRequestsTableUpdateCompanionBuilder =
       Value<String> id,
       Value<String> accountId,
       Value<String> communityId,
+      Value<String> mode,
       Value<String> subjectKind,
       Value<String> subjectId,
       Value<String> subjectLabel,
@@ -15117,6 +15596,11 @@ class $$ScopedHelpRequestsTableFilterComposer
 
   ColumnFilters<String> get communityId => $composableBuilder(
     column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -15175,6 +15659,11 @@ class $$ScopedHelpRequestsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get subjectKind => $composableBuilder(
     column: $table.subjectKind,
     builder: (column) => ColumnOrderings(column),
@@ -15225,6 +15714,9 @@ class $$ScopedHelpRequestsTableAnnotationComposer
     column: $table.communityId,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<String> get subjectKind => $composableBuilder(
     column: $table.subjectKind,
@@ -15292,6 +15784,7 @@ class $$ScopedHelpRequestsTableTableManager
                 Value<String> id = const Value.absent(),
                 Value<String> accountId = const Value.absent(),
                 Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<String> subjectKind = const Value.absent(),
                 Value<String> subjectId = const Value.absent(),
                 Value<String> subjectLabel = const Value.absent(),
@@ -15303,6 +15796,7 @@ class $$ScopedHelpRequestsTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 subjectKind: subjectKind,
                 subjectId: subjectId,
                 subjectLabel: subjectLabel,
@@ -15316,6 +15810,7 @@ class $$ScopedHelpRequestsTableTableManager
                 required String id,
                 required String accountId,
                 required String communityId,
+                required String mode,
                 required String subjectKind,
                 required String subjectId,
                 required String subjectLabel,
@@ -15327,6 +15822,7 @@ class $$ScopedHelpRequestsTableTableManager
                 id: id,
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 subjectKind: subjectKind,
                 subjectId: subjectId,
                 subjectLabel: subjectLabel,
@@ -16203,9 +16699,11 @@ typedef $$LocalOverlaysTableCreateCompanionBuilder =
     LocalOverlaysCompanion Function({
       required String eventId,
       required String accountId,
+      required String mode,
       required String entityKind,
       required String entityId,
       required String projectedStatus,
+      Value<bool> awaitingPull,
       required DateTime createdAtUtc,
       Value<int> rowid,
     });
@@ -16213,9 +16711,11 @@ typedef $$LocalOverlaysTableUpdateCompanionBuilder =
     LocalOverlaysCompanion Function({
       Value<String> eventId,
       Value<String> accountId,
+      Value<String> mode,
       Value<String> entityKind,
       Value<String> entityId,
       Value<String> projectedStatus,
+      Value<bool> awaitingPull,
       Value<DateTime> createdAtUtc,
       Value<int> rowid,
     });
@@ -16239,6 +16739,11 @@ class $$LocalOverlaysTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get entityKind => $composableBuilder(
     column: $table.entityKind,
     builder: (column) => ColumnFilters(column),
@@ -16251,6 +16756,11 @@ class $$LocalOverlaysTableFilterComposer
 
   ColumnFilters<String> get projectedStatus => $composableBuilder(
     column: $table.projectedStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get awaitingPull => $composableBuilder(
+    column: $table.awaitingPull,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -16279,6 +16789,11 @@ class $$LocalOverlaysTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get entityKind => $composableBuilder(
     column: $table.entityKind,
     builder: (column) => ColumnOrderings(column),
@@ -16291,6 +16806,11 @@ class $$LocalOverlaysTableOrderingComposer
 
   ColumnOrderings<String> get projectedStatus => $composableBuilder(
     column: $table.projectedStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get awaitingPull => $composableBuilder(
+    column: $table.awaitingPull,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -16315,6 +16835,9 @@ class $$LocalOverlaysTableAnnotationComposer
   GeneratedColumn<String> get accountId =>
       $composableBuilder(column: $table.accountId, builder: (column) => column);
 
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
+
   GeneratedColumn<String> get entityKind => $composableBuilder(
     column: $table.entityKind,
     builder: (column) => column,
@@ -16325,6 +16848,11 @@ class $$LocalOverlaysTableAnnotationComposer
 
   GeneratedColumn<String> get projectedStatus => $composableBuilder(
     column: $table.projectedStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get awaitingPull => $composableBuilder(
+    column: $table.awaitingPull,
     builder: (column) => column,
   );
 
@@ -16367,17 +16895,21 @@ class $$LocalOverlaysTableTableManager
               ({
                 Value<String> eventId = const Value.absent(),
                 Value<String> accountId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<String> entityKind = const Value.absent(),
                 Value<String> entityId = const Value.absent(),
                 Value<String> projectedStatus = const Value.absent(),
+                Value<bool> awaitingPull = const Value.absent(),
                 Value<DateTime> createdAtUtc = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => LocalOverlaysCompanion(
                 eventId: eventId,
                 accountId: accountId,
+                mode: mode,
                 entityKind: entityKind,
                 entityId: entityId,
                 projectedStatus: projectedStatus,
+                awaitingPull: awaitingPull,
                 createdAtUtc: createdAtUtc,
                 rowid: rowid,
               ),
@@ -16385,17 +16917,21 @@ class $$LocalOverlaysTableTableManager
               ({
                 required String eventId,
                 required String accountId,
+                required String mode,
                 required String entityKind,
                 required String entityId,
                 required String projectedStatus,
+                Value<bool> awaitingPull = const Value.absent(),
                 required DateTime createdAtUtc,
                 Value<int> rowid = const Value.absent(),
               }) => LocalOverlaysCompanion.insert(
                 eventId: eventId,
                 accountId: accountId,
+                mode: mode,
                 entityKind: entityKind,
                 entityId: entityId,
                 projectedStatus: projectedStatus,
+                awaitingPull: awaitingPull,
                 createdAtUtc: createdAtUtc,
                 rowid: rowid,
               ),
@@ -16435,6 +16971,7 @@ typedef $$LocalOverlaysTableProcessedTableManager =
     >;
 typedef $$TrustRostersTableCreateCompanionBuilder =
     TrustRostersCompanion Function({
+      required String accountId,
       required String keyId,
       required String communityId,
       required String deviceId,
@@ -16447,6 +16984,7 @@ typedef $$TrustRostersTableCreateCompanionBuilder =
     });
 typedef $$TrustRostersTableUpdateCompanionBuilder =
     TrustRostersCompanion Function({
+      Value<String> accountId,
       Value<String> keyId,
       Value<String> communityId,
       Value<String> deviceId,
@@ -16467,6 +17005,11 @@ class $$TrustRostersTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<String> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get keyId => $composableBuilder(
     column: $table.keyId,
     builder: (column) => ColumnFilters(column),
@@ -16517,6 +17060,11 @@ class $$TrustRostersTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<String> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get keyId => $composableBuilder(
     column: $table.keyId,
     builder: (column) => ColumnOrderings(column),
@@ -16567,6 +17115,9 @@ class $$TrustRostersTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<String> get accountId =>
+      $composableBuilder(column: $table.accountId, builder: (column) => column);
+
   GeneratedColumn<String> get keyId =>
       $composableBuilder(column: $table.keyId, builder: (column) => column);
 
@@ -16631,6 +17182,7 @@ class $$TrustRostersTableTableManager
               $$TrustRostersTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<String> accountId = const Value.absent(),
                 Value<String> keyId = const Value.absent(),
                 Value<String> communityId = const Value.absent(),
                 Value<String> deviceId = const Value.absent(),
@@ -16641,6 +17193,7 @@ class $$TrustRostersTableTableManager
                 Value<int> rosterVersion = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TrustRostersCompanion(
+                accountId: accountId,
                 keyId: keyId,
                 communityId: communityId,
                 deviceId: deviceId,
@@ -16653,6 +17206,7 @@ class $$TrustRostersTableTableManager
               ),
           createCompanionCallback:
               ({
+                required String accountId,
                 required String keyId,
                 required String communityId,
                 required String deviceId,
@@ -16663,6 +17217,7 @@ class $$TrustRostersTableTableManager
                 required int rosterVersion,
                 Value<int> rowid = const Value.absent(),
               }) => TrustRostersCompanion.insert(
+                accountId: accountId,
                 keyId: keyId,
                 communityId: communityId,
                 deviceId: deviceId,
@@ -16711,6 +17266,7 @@ typedef $$SyncMetasTableCreateCompanionBuilder =
     SyncMetasCompanion Function({
       required String accountId,
       required String communityId,
+      Value<String> mode,
       Value<int> scopeEpoch,
       Value<String?> cursor,
       Value<DateTime?> lastPushSuccessUtc,
@@ -16723,6 +17279,7 @@ typedef $$SyncMetasTableUpdateCompanionBuilder =
     SyncMetasCompanion Function({
       Value<String> accountId,
       Value<String> communityId,
+      Value<String> mode,
       Value<int> scopeEpoch,
       Value<String?> cursor,
       Value<DateTime?> lastPushSuccessUtc,
@@ -16748,6 +17305,11 @@ class $$SyncMetasTableFilterComposer
 
   ColumnFilters<String> get communityId => $composableBuilder(
     column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -16801,6 +17363,11 @@ class $$SyncMetasTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get scopeEpoch => $composableBuilder(
     column: $table.scopeEpoch,
     builder: (column) => ColumnOrderings(column),
@@ -16848,6 +17415,9 @@ class $$SyncMetasTableAnnotationComposer
     column: $table.communityId,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<int> get scopeEpoch => $composableBuilder(
     column: $table.scopeEpoch,
@@ -16908,6 +17478,7 @@ class $$SyncMetasTableTableManager
               ({
                 Value<String> accountId = const Value.absent(),
                 Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<int> scopeEpoch = const Value.absent(),
                 Value<String?> cursor = const Value.absent(),
                 Value<DateTime?> lastPushSuccessUtc = const Value.absent(),
@@ -16918,6 +17489,7 @@ class $$SyncMetasTableTableManager
               }) => SyncMetasCompanion(
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 scopeEpoch: scopeEpoch,
                 cursor: cursor,
                 lastPushSuccessUtc: lastPushSuccessUtc,
@@ -16930,6 +17502,7 @@ class $$SyncMetasTableTableManager
               ({
                 required String accountId,
                 required String communityId,
+                Value<String> mode = const Value.absent(),
                 Value<int> scopeEpoch = const Value.absent(),
                 Value<String?> cursor = const Value.absent(),
                 Value<DateTime?> lastPushSuccessUtc = const Value.absent(),
@@ -16940,6 +17513,7 @@ class $$SyncMetasTableTableManager
               }) => SyncMetasCompanion.insert(
                 accountId: accountId,
                 communityId: communityId,
+                mode: mode,
                 scopeEpoch: scopeEpoch,
                 cursor: cursor,
                 lastPushSuccessUtc: lastPushSuccessUtc,
@@ -16983,6 +17557,7 @@ typedef $$InboxItemsTableCreateCompanionBuilder =
     InboxItemsCompanion Function({
       required String itemId,
       required String accountId,
+      Value<String> mode,
       required String kind,
       required String title,
       required String body,
@@ -16994,6 +17569,7 @@ typedef $$InboxItemsTableUpdateCompanionBuilder =
     InboxItemsCompanion Function({
       Value<String> itemId,
       Value<String> accountId,
+      Value<String> mode,
       Value<String> kind,
       Value<String> title,
       Value<String> body,
@@ -17018,6 +17594,11 @@ class $$InboxItemsTableFilterComposer
 
   ColumnFilters<String> get accountId => $composableBuilder(
     column: $table.accountId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -17066,6 +17647,11 @@ class $$InboxItemsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get kind => $composableBuilder(
     column: $table.kind,
     builder: (column) => ColumnOrderings(column),
@@ -17106,6 +17692,9 @@ class $$InboxItemsTableAnnotationComposer
 
   GeneratedColumn<String> get accountId =>
       $composableBuilder(column: $table.accountId, builder: (column) => column);
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
 
   GeneratedColumn<String> get kind =>
       $composableBuilder(column: $table.kind, builder: (column) => column);
@@ -17158,6 +17747,7 @@ class $$InboxItemsTableTableManager
               ({
                 Value<String> itemId = const Value.absent(),
                 Value<String> accountId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
                 Value<String> kind = const Value.absent(),
                 Value<String> title = const Value.absent(),
                 Value<String> body = const Value.absent(),
@@ -17167,6 +17757,7 @@ class $$InboxItemsTableTableManager
               }) => InboxItemsCompanion(
                 itemId: itemId,
                 accountId: accountId,
+                mode: mode,
                 kind: kind,
                 title: title,
                 body: body,
@@ -17178,6 +17769,7 @@ class $$InboxItemsTableTableManager
               ({
                 required String itemId,
                 required String accountId,
+                Value<String> mode = const Value.absent(),
                 required String kind,
                 required String title,
                 required String body,
@@ -17187,6 +17779,7 @@ class $$InboxItemsTableTableManager
               }) => InboxItemsCompanion.insert(
                 itemId: itemId,
                 accountId: accountId,
+                mode: mode,
                 kind: kind,
                 title: title,
                 body: body,
