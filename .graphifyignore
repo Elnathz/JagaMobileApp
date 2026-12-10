@@ -19,3 +19,21 @@ apps/mobile/assets/fonts/
 pubspec.lock
 Cargo.lock
 *.iml
+
+# Secrets and local state (must never be indexed)
+# `.env.example` is intentionally covered too: variable names and config shape are
+# still not needed for a code graph, and keeping the rule simple avoids relying on
+# ignore-file negation support.
+**/.env
+**/.env.*
+services/backend/.env*
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.db
+**/jaga_v05_local*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
