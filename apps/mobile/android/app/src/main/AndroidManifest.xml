@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Release builds need INTERNET explicitly; Flutter only adds it to the
+         debug/profile manifests. Without it the HTTP repository maps every
+         release request to `offline`. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <!-- One-shot location for map origin selection (WBS 2.16). Foreground only;
          no background location is requested anywhere in the app. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
