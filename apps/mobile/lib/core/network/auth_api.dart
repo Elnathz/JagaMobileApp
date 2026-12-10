@@ -37,6 +37,7 @@ class AuthSession {
     required this.tokens,
     required this.dataMode,
     required this.scopeEpoch,
+    required this.requestId,
     this.membershipId,
     this.communityId,
     this.role,
@@ -49,7 +50,11 @@ class AuthSession {
   final bool deviceRegistered;
   final AuthTokens tokens;
   final DataMode dataMode;
-  final int scopeEpoch;
+
+  /// Null only for an account without a community membership; the session layer
+  /// rejects that case rather than defaulting to epoch 0.
+  final int? scopeEpoch;
+  final String requestId;
   final String? membershipId;
   final String? communityId;
   final String? role;
@@ -267,7 +272,8 @@ class AuthApi {
       mustChangePassword: _requiredBool(data, 'must_change_password'),
       deviceRegistered: _requiredBool(data, 'device_registered'),
       dataMode: envelope.mode,
-      scopeEpoch: envelope.scopeEpoch ?? 0,
+      scopeEpoch: envelope.scopeEpoch,
+      requestId: envelope.requestId,
       membershipId: _optionalString(data, 'membership_id'),
       communityId: _optionalString(data, 'community_id'),
       role: _optionalString(data, 'role'),

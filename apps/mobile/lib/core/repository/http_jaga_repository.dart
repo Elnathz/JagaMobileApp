@@ -102,7 +102,12 @@ class HttpJagaRepository implements JagaRepository {
       _restoreAttempted = true;
       final stored = await _sessionClient.restore();
       if (stored != null) {
-        _session = _sessionClient.toSessionState(stored);
+        // Restored sessions stay locked: wall clock is not proof that the lease
+        // is still valid, so private scope unlocks only after online validation.
+        _session = _sessionClient.toSessionState(
+          stored,
+          leaseVerifiedOnline: false,
+        );
       }
     }
     yield _session;
@@ -163,6 +168,16 @@ class HttpJagaRepository implements JagaRepository {
     _emitSync(isSyncing: true);
     try {
       final page = await _api.fetchVolcanoes();
+      // Public provenance must not overwrite an authenticated identity, and a
+      // server that reports a different mode than the active session means the
+      // session is stale. Reject before touching the cache or the session.
+      if (_session.isAuthenticated && page.dataMode != _session.dataMode) {
+        throw AppFailure.validation(
+          code: 'DATA_MODE_MISMATCH',
+          userMessage:
+              'Mode data server berbeda dengan sesi aktif. Masuk ulang untuk menyegarkan sesi.',
+        );
+      }
       final reports = <ReportVersionView>[];
       for (final volcano in page.volcanoes) {
         reports.addAll(
@@ -182,8 +197,11 @@ class HttpJagaRepository implements JagaRepository {
         dataMode: page.dataMode,
         cachedAtUtc: now,
       );
-      // The server owns the data mode; the app must not assume one.
-      _emitSession(SessionState.guest(dataMode: page.dataMode));
+      // Only a guest session takes its mode from a public fetch. An
+      // authenticated session keeps the identity it logged in with.
+      if (!_session.isAuthenticated) {
+        _emitSession(SessionState.guest(dataMode: page.dataMode));
+      }
       _emitSync(isSyncing: false, lastServerContactUtc: now);
       return SyncRunResult(
         pushedAccepted: 0,
@@ -214,7 +232,10 @@ class HttpJagaRepository implements JagaRepository {
     );
     switch (result) {
       case AppSuccess<StoredSession>(data: final stored):
-        final state = _sessionClient.toSessionState(stored);
+        final state = _sessionClient.toSessionState(
+          stored,
+          leaseVerifiedOnline: true,
+        );
         _restoreAttempted = true;
         _emitSession(state);
         return state;
@@ -243,7 +264,11 @@ class HttpJagaRepository implements JagaRepository {
     switch (result) {
       case AppSuccess<void>():
         final stored = await _sessionClient.restore();
-        if (stored != null) _emitSession(_sessionClient.toSessionState(stored));
+        if (stored != null) {
+          _emitSession(
+            _sessionClient.toSessionState(stored, leaseVerifiedOnline: true),
+          );
+        }
       case AppError<void>(failure: final failure):
         throw failure;
     }

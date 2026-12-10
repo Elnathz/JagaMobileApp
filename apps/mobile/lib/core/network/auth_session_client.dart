@@ -8,12 +8,16 @@ import 'auth_api.dart';
 /// Owns the login lifecycle: server call, device provisioning, durable session,
 /// single-flight refresh, and role mapping.
 ///
-/// Rules enforced here rather than in the UI:
-/// - a session is only usable when the server gave a role for a membership;
-/// - `must_change_password` keeps the session gated until the server clears it;
-/// - a lease is provisioned before any private scope is unlocked;
-/// - refresh runs at most once concurrently, so a token storm cannot revoke the
-///   whole refresh family.
+/// Ordering rules enforced here rather than in the UI:
+/// - the password gate comes **first**: provisioning is skipped while
+///   `must_change_password` is set, because the server rejects
+///   `/devices/provision` with `403 PASSWORD_CHANGE_REQUIRED` in that state.
+///   A gated session is stored with no lease so private scope stays locked;
+/// - provisioning runs after the gate clears, and a failed provision leaves the
+///   session gate-cleared but lease-less (fail closed, recoverable via login);
+/// - refresh runs at most once concurrently and is bound to a generation
+///   counter, so a response that lands after logout or an account switch is
+///   discarded instead of resurrecting a dead session.
 class AuthSessionClient {
   AuthSessionClient({
     required AuthApi api,
@@ -30,6 +34,7 @@ class AuthSessionClient {
   final Duration refreshLeeway;
 
   Future<StoredSession>? _refreshInFlight;
+  int _generation = 0;
 
   Future<AppResult<StoredSession>> login({
     required String username,
@@ -45,24 +50,12 @@ class AuthSessionClient {
       // Clear any previous session first so a failed provision cannot leave a
       // half-valid account behind.
       await _store.clear();
+      _generation++;
+      _refreshInFlight = null;
 
-      final now = DateTime.now().toUtc();
-      var session = _toStored(auth, now: now);
-
-      if (!auth.deviceRegistered) {
-        final material = await _deviceKeys.loadOrCreate();
-        final lease = await _api.provisionDevice(
-          keyId: material.keyId,
-          publicKeyB64: material.publicKeyBase64Url,
-          accessToken: auth.tokens.accessToken,
-          label: deviceLabel,
-        );
-        session = session.copyWith(
-          leaseId: lease.leaseId,
-          leaseExpiresAtUtc: lease.expiresAtUtc,
-          scopeEpoch: lease.scopeEpoch,
-          rosterVersion: lease.rosterVersion,
-        );
+      var session = _toStored(auth, now: DateTime.now().toUtc());
+      if (!auth.deviceRegistered && !auth.mustChangePassword) {
+        session = await _provision(session, deviceLabel: deviceLabel);
       }
 
       assertSessionPersistable(session);
@@ -94,18 +87,29 @@ class AuthSessionClient {
         newPassword: newPassword,
         accessToken: session.accessToken,
       );
-      await _store.save(session.copyWith(mustChangePassword: stillGated));
+      var updated = session.copyWith(mustChangePassword: stillGated);
+      // Persist the gate state first: if provisioning fails afterwards, the
+      // stored session must still reflect what the server decided.
+      await _store.save(updated);
       if (stillGated) {
         throw AppFailure.validation(
           code: 'PASSWORD_STILL_GATED',
           userMessage: 'Kata sandi belum diterima server. Periksa lagi isian.',
         );
       }
+      if (updated.leaseId == null) {
+        updated = await _provision(updated, deviceLabel: null);
+        await _store.save(updated);
+      }
     });
   }
 
   Future<void> logout() async {
     final session = await _store.read();
+    // Invalidate any in-flight refresh before clearing, so a late response
+    // cannot write the old session back.
+    _generation++;
+    _refreshInFlight = null;
     await _store.clear();
     if (session == null) return;
     try {
@@ -124,23 +128,18 @@ class AuthSessionClient {
       if (session.accessExpiresAtUtc.isAfter(now.add(refreshLeeway))) {
         return session.accessToken;
       }
-      final refreshed = await _refreshOnce();
-      return refreshed.accessToken;
+      return (await _refreshOnce()).accessToken;
     });
   }
 
   /// Invalidates the access token after a 401 so the next call refreshes once.
   Future<AppResult<String>> refreshAfterUnauthorized() async {
-    return guardIo(() async {
-      final refreshed = await _refreshOnce();
-      return refreshed.accessToken;
-    });
+    return guardIo(() async => (await _refreshOnce()).accessToken);
   }
 
   Future<StoredSession> _refreshOnce() {
     final pending = _refreshInFlight;
     if (pending != null) return pending;
-
     final attempt = _performRefresh().whenComplete(
       () => _refreshInFlight = null,
     );
@@ -149,26 +148,76 @@ class AuthSessionClient {
   }
 
   Future<StoredSession> _performRefresh() async {
+    final generation = _generation;
     final session = await _requireSession();
     final now = DateTime.now().toUtc();
     if (session.refreshExpiresAtUtc.isBefore(now)) {
       await _store.clear();
       throw AppFailure.unauthorized();
     }
-    final auth = await _api.refresh(refreshToken: session.refreshToken);
-    final refreshed = _toStored(auth, now: now).copyWith(
-      leaseId: session.leaseId,
-      leaseExpiresAtUtc: session.leaseExpiresAtUtc,
-      rosterVersion: session.rosterVersion,
-    );
-    await _store.save(refreshed);
-    return refreshed;
+
+    final AuthSession auth;
+    try {
+      auth = await _api.refresh(refreshToken: session.refreshToken);
+    } on AppFailure catch (failure) {
+      // A revoked key or a reused token family cannot be recovered by retrying:
+      // drop the session so the app returns to the login screen.
+      if (failure.code == 'KEY_REVOKED' || failure.code == 'TOKEN_REUSED') {
+        _generation++;
+        await _store.clear();
+      }
+      rethrow;
+    }
+
+    if (generation != _generation) {
+      throw AppFailure.conflict(
+        code: 'SESSION_CHANGED',
+        userMessage: 'Sesi sudah berubah. Muat ulang aplikasi.',
+      );
+    }
+
+    final refreshed = _toStored(auth, now: DateTime.now().toUtc());
+    final sameScope =
+        refreshed.accountId == session.accountId &&
+        refreshed.communityId == session.communityId &&
+        refreshed.scopeEpoch == session.scopeEpoch;
+    // A lease belongs to one account, community, and scope epoch. Carrying it
+    // across a change would unlock private data that the new scope never granted.
+    final next = sameScope
+        ? refreshed.copyWith(
+            leaseId: session.leaseId,
+            leaseExpiresAtUtc: session.leaseExpiresAtUtc,
+            rosterVersion: session.rosterVersion,
+          )
+        : refreshed;
+
+    await _store.save(next);
+    return next;
   }
 
   Future<StoredSession> _requireSession() async {
     final session = await _store.read();
     if (session == null) throw AppFailure.unauthorized();
     return session;
+  }
+
+  Future<StoredSession> _provision(
+    StoredSession session, {
+    required String? deviceLabel,
+  }) async {
+    final material = await _deviceKeys.loadOrCreate();
+    final lease = await _api.provisionDevice(
+      keyId: material.keyId,
+      publicKeyB64: material.publicKeyBase64Url,
+      accessToken: session.accessToken,
+      label: deviceLabel,
+    );
+    return session.copyWith(
+      leaseId: lease.leaseId,
+      leaseExpiresAtUtc: lease.expiresAtUtc,
+      scopeEpoch: lease.scopeEpoch,
+      rosterVersion: lease.rosterVersion,
+    );
   }
 
   StoredSession _toStored(AuthSession auth, {required DateTime now}) {
@@ -183,6 +232,12 @@ class AuthSessionClient {
         userMessage:
             'Akun ini belum punya peran di komunitas. Hubungi koordinator.',
       );
+    }
+    final scopeEpoch = auth.scopeEpoch;
+    if (scopeEpoch == null) {
+      // An authenticated scoped session must carry the epoch; guessing 0 would
+      // make stale-scope detection compare against a fabricated value.
+      throw AppFailure.malformedPayload(requestId: auth.requestId);
     }
     _mapRole(role, auth.areaId);
     return StoredSession(
@@ -200,7 +255,7 @@ class AuthSessionClient {
       communityId: auth.communityId,
       areaId: auth.areaId,
       householdId: auth.householdId,
-      scopeEpoch: auth.scopeEpoch,
+      scopeEpoch: scopeEpoch,
     );
   }
 
@@ -222,12 +277,21 @@ class AuthSessionClient {
     }
   }
 
-  /// Builds the UI session from a stored session, including lease status.
-  SessionState toSessionState(StoredSession stored) {
+  /// Builds the UI session from a stored session.
+  ///
+  /// A session read back from disk is *not* proof that its lease is still valid:
+  /// wall clock is not trustworthy offline and a revoked key looks the same.
+  /// Pass [leaseVerifiedOnline] only after the server confirmed the lease, which
+  /// keeps restored sessions locked instead of unlocking private scope.
+  SessionState toSessionState(
+    StoredSession stored, {
+    bool leaseVerifiedOnline = false,
+  }) {
     final now = DateTime.now().toUtc();
     final leaseExpiry = stored.leaseExpiresAtUtc;
     final leaseStatus = switch (leaseExpiry) {
       null => LeaseStatus.none,
+      _ when !leaseVerifiedOnline => LeaseStatus.clockUncertain,
       final expiry when expiry.isAfter(now) => LeaseStatus.active,
       _ => LeaseStatus.expired,
     };
