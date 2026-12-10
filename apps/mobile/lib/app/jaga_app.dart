@@ -6,6 +6,7 @@ import '../core/providers/core_providers.dart';
 import '../core/repository/jaga_repository.dart';
 import '../features/guest/guest_shell.dart';
 import '../features/koordinator/koordinator_shell.dart';
+import '../features/onboarding/first_password_change_screen.dart';
 import '../features/onboarding/onboarding_screens.dart';
 import '../features/relawan/relawan_shell.dart';
 import '../features/warga/warga_shell.dart';
@@ -35,10 +36,18 @@ class _JagaScrollBehavior extends MaterialScrollBehavior {
 }
 
 class JagaApp extends ConsumerStatefulWidget {
-  const JagaApp({super.key, this.repository, this.skipSplash = false});
+  const JagaApp({
+    super.key,
+    this.repository,
+    this.passwordChangeHandler,
+    this.skipSplash = false,
+    this.enableOnlineMapTiles = true,
+  });
 
   final JagaRepository? repository;
+  final PasswordChangeHandler? passwordChangeHandler;
   final bool skipSplash;
+  final bool enableOnlineMapTiles;
 
   @override
   ConsumerState<JagaApp> createState() => _JagaAppState();
@@ -54,7 +63,11 @@ class _JagaAppState extends ConsumerState<JagaApp> {
     super.initState();
     final JagaRepository repo =
         widget.repository ?? ref.read(jagaRepositoryProvider);
-    _controller = AppController(repository: repo);
+    _controller = AppController(
+      repository: repo,
+      passwordChangeHandler: widget.passwordChangeHandler,
+      enableOnlineMapTiles: widget.enableOnlineMapTiles,
+    );
     _hasPlayedOpening = widget.skipSplash;
   }
 
@@ -66,6 +79,19 @@ class _JagaAppState extends ConsumerState<JagaApp> {
 
   Widget _buildHome() {
     if (_controller.isAuthenticated) {
+      if (_controller.mustChangePassword) {
+        return FirstPasswordChangeScreen(
+          controller: _controller,
+          onSignOutToGuest: () async {
+            final ok = await _controller.signOut(discardPendingConfirmed: true);
+            if (!mounted) return;
+            if (ok) {
+              _controller.enterGuestMode();
+            }
+          },
+        );
+      }
+
       return switch (_controller.session.role) {
         UserRole.warga => WargaShell(controller: _controller),
         UserRole.relawan => RelawanShell(controller: _controller),
@@ -133,7 +159,9 @@ class _JagaAppState extends ConsumerState<JagaApp> {
       builder: (context, _) {
         final home = _buildHome();
         final routeKey = _controller.isAuthenticated
-            ? 'auth-${_controller.session.role.name}'
+            ? (_controller.mustChangePassword
+                  ? 'auth-must-change-password'
+                  : 'auth-${_controller.session.role.name}')
             : _controller.inGuestView
             ? 'guest'
             : 'anon-${_screen.name}';

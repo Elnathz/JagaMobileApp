@@ -1,12 +1,25 @@
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
+import 'package:jaga_mobile/app/state/app_controller.dart';
+import 'package:jaga_mobile/core/errors/app_result.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _wrapApp(FakeJagaRepository repo) {
-  return ProviderScope(child: JagaApp(repository: repo, skipSplash: true));
+Widget _wrapApp(
+  FakeJagaRepository repo, {
+  PasswordChangeHandler? passwordChangeHandler,
+}) {
+  return ProviderScope(
+    child: JagaApp(
+      repository: repo,
+      passwordChangeHandler: passwordChangeHandler,
+      skipSplash: true,
+      enableOnlineMapTiles: false,
+    ),
+  );
 }
 
 void main() {
@@ -341,6 +354,181 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'WBS 1.08: mustChangePassword blocks private role shell until valid password change completes',
+      (tester) async {
+        final repo = FakeJagaRepository(
+          initialSession: SessionState(
+            role: UserRole.warga,
+            dataMode: DataMode.fixture,
+            appMode: AppMode.operational,
+            accountId: '10000000-0000-4000-8000-000000000015',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            communityLabel: 'Desa Simulasi Merapi',
+            mustChangePassword: true,
+            leaseStatus: LeaseStatus.active,
+          ),
+        );
+        addTearDown(repo.dispose);
+
+        var called = false;
+        await tester.pumpWidget(
+          _wrapApp(
+            repo,
+            passwordChangeHandler:
+                ({required currentPassword, required newPassword}) async {
+                  called = true;
+                  return const AppSuccess<void>(null);
+                },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hard gate: must show FirstPasswordChangeScreen, NOT WargaShell
+        expect(find.text('Ganti Kata Sandi Awal'), findsOneWidget);
+        expect(find.text('Keluarga'), findsNothing);
+
+        // Short password rejected client-side without calling handler
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-current-password')),
+          'temp-password-123',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-new-password')),
+          'pendek',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-confirm-password')),
+          'pendek',
+        );
+        final submitBtn = find.byKey(const ValueKey('fpc-submit-button'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(called, isFalse);
+        expect(find.byKey(const ValueKey('fpc-error-banner')), findsOneWidget);
+        expect(find.textContaining('minimal 12 karakter'), findsOneWidget);
+
+        // Valid 12+ char distinct password unlocks WargaShell
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-new-password')),
+          'sandi-baru-aman-2026',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-confirm-password')),
+          'sandi-baru-aman-2026',
+        );
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(called, isTrue);
+        expect(find.text('Ganti Kata Sandi Awal'), findsNothing);
+        expect(find.text('Keluarga'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'WBS 1.08: FirstPasswordChangeScreen fails closed when no live handler and allows sign-out to Guest',
+      (tester) async {
+        final repo = FakeJagaRepository(
+          initialSession: SessionState(
+            role: UserRole.relawan,
+            dataMode: DataMode.fixture,
+            appMode: AppMode.operational,
+            accountId: '10000000-0000-4000-8000-000000000014',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            communityLabel: 'Desa Simulasi Merapi',
+            mustChangePassword: true,
+            leaseStatus: LeaseStatus.active,
+          ),
+        );
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-current-password')),
+          'temp-password-123',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-new-password')),
+          'sandi-baru-aman-2026',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-confirm-password')),
+          'sandi-baru-aman-2026',
+        );
+        final submitBtn = find.byKey(const ValueKey('fpc-submit-button'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        // Still blocked (fail-closed) with explicit error message
+        expect(find.text('Ganti Kata Sandi Awal'), findsOneWidget);
+        expect(find.byKey(const ValueKey('fpc-error-banner')), findsOneWidget);
+
+        // User can always escape to Guest public mode
+        final signOutBtn = find.byKey(const ValueKey('fpc-signout-button'));
+        await tester.ensureVisible(signOutBtn);
+        await tester.tap(signOutBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Akses Publik'), findsOneWidget);
+        expect(find.text('Gunung Simulasi Merapi'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'WBS 3.14/3.18 foundation: VolcanoMapScreen renders interactive FlutterMap, offline badge, layer chips, legend, and list fallback',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(FlutterMap), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('map-offline-fallback-badge')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('map-zoom-in')), findsOneWidget);
+        expect(find.byKey(const ValueKey('map-zoom-out')), findsOneWidget);
+        expect(find.byKey(const ValueKey('map-recenter')), findsOneWidget);
+
+        // Toggle layer filter chips cleanly without crash
+        await tester.tap(find.byKey(const ValueKey('layer-volcano-chip')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('layer-volcano-chip')));
+        await tester.pumpAndSettle();
+
+        // Open legend sheet
+        await tester.tap(find.byKey(const ValueKey('map-legend-button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Legenda Peta'), findsOneWidget);
+        expect(find.text('Fasilitas Terverifikasi'), findsOneWidget);
+        Navigator.of(tester.element(find.text('Legenda Peta'))).pop();
+        await tester.pumpAndSettle();
+
+        // Toggle to accessible List Fallback showing unknown capacity honestly
+        await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
+        await tester.pumpAndSettle();
+        expect(find.text('Posko Balai Desa Simulasi'), findsOneWidget);
+        expect(
+          find.textContaining('Kapasitas belum diketahui'),
+          findsOneWidget,
+        );
       },
     );
   });
