@@ -46,97 +46,109 @@ class _SplashScreenState extends State<SplashScreen>
     final reduced = JagaMotionScope.isReduced(context);
 
     return Scaffold(
-      body: Stack(
-        children: [
-          // Top-right subtle Cobalt decorative circle (matches Stitch 01 Splash)
-          Positioned(
-            top: -86,
-            right: -76,
-            child: Container(
-              width: 210,
-              height: 210,
-              decoration: BoxDecoration(
-                color: c.primary,
-                shape: BoxShape.circle,
+      body: SizedBox.expand(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Top-right soft Cobalt decorative circle (anchored cleanly to screen edge)
+            Positioned(
+              top: -96,
+              right: -84,
+              child: Container(
+                width: 220,
+                height: 220,
+                decoration: BoxDecoration(
+                  color: c.primary.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
               ),
             ),
-          ),
-          // Bottom-left concentric Cobalt accent circles
-          Positioned(
-            bottom: -74,
-            left: -74,
-            child: Container(
-              width: 240,
-              height: 240,
-              decoration: BoxDecoration(
-                color: c.brandTint.withValues(alpha: 0.85),
-                shape: BoxShape.circle,
+            // Bottom-left subtle concentric Cobalt rings (never obscures footer text)
+            Positioned(
+              bottom: -110,
+              left: -96,
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: BoxDecoration(
+                  color: c.brandTint.withValues(alpha: 0.65),
+                  shape: BoxShape.circle,
+                ),
               ),
             ),
-          ),
-          Positioned(
-            bottom: -98,
-            left: -98,
-            child: Container(
-              width: 196,
-              height: 196,
-              decoration: BoxDecoration(
-                color: c.primary,
-                shape: BoxShape.circle,
+            Positioned(
+              bottom: -136,
+              left: -124,
+              child: Container(
+                width: 196,
+                height: 196,
+                decoration: BoxDecoration(
+                  color: c.primary.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
               ),
             ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                children: [
-                  const Spacer(),
-                  TweenAnimationBuilder<double>(
-                    tween: Tween<double>(begin: reduced ? 1.0 : 0.0, end: 1.0),
-                    duration: JagaMotionScope.duration(context, 240),
-                    curve: Curves.easeOutCubic,
-                    builder: (context, t, child) {
-                      return Opacity(
-                        opacity: t,
-                        child: Transform.scale(
-                          scale: 0.90 + (0.10 * t),
-                          child: child,
-                        ),
-                      );
-                    },
-                    child: Column(
-                      children: [
-                        const JagaLogoMark(size: 88, borderRadius: 24),
-                        const SizedBox(height: 20),
-                        Text('JAGA', style: tt.displaySmall),
-                        const SizedBox(height: 6),
-                        Text('Siaga Bencana Geologi', style: tt.bodyMedium),
-                      ],
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    const Spacer(),
+                    TweenAnimationBuilder<double>(
+                      tween: Tween<double>(
+                        begin: reduced ? 1.0 : 0.0,
+                        end: 1.0,
+                      ),
+                      duration: JagaMotionScope.duration(context, 240),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, t, child) {
+                        return Opacity(
+                          opacity: t,
+                          child: Transform.scale(
+                            scale: 0.90 + (0.10 * t),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const JagaLogoMark(size: 88, borderRadius: 24),
+                          const SizedBox(height: 20),
+                          Text('JAGA', style: tt.displaySmall),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Siaga Bencana Geologi',
+                            style: tt.bodyMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  _PulsingDots(
-                    controller: _dotsController,
-                    reduced: reduced,
-                    color: c.primary,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Menyiapkan aplikasi',
-                    style: tt.bodySmall?.copyWith(color: c.textSecondary),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    InMemoryJagaFixtureRepository.officialDisclaimer,
-                    textAlign: TextAlign.center,
-                    style: tt.bodySmall,
-                  ),
-                ],
+                    const Spacer(),
+                    _PulsingDots(
+                      controller: _dotsController,
+                      reduced: reduced,
+                      color: c.primary,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Menyiapkan aplikasi',
+                      style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      InMemoryJagaFixtureRepository.officialDisclaimer,
+                      textAlign: TextAlign.center,
+                      style: tt.bodySmall,
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

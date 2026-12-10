@@ -89,9 +89,11 @@ class _JagaAppState extends State<JagaApp> {
             theme: JagaTheme.light(),
             darkTheme: JagaTheme.dark(),
             themeMode: _controller.themeMode,
-            home: JagaAnimatedSwitcher(
+            home: AnimatedSwitcher(
               key: const ValueKey('root-switcher'),
-              durationMs: 210,
+              duration: JagaMotionScope.duration(context, 180),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
               child: KeyedSubtree(
                 key: ValueKey(
                   '${_controller.session?.role ?? "anon"}-${_screen.name}',
