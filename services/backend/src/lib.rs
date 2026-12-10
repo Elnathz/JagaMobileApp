@@ -24,6 +24,8 @@ use crate::{
             create_account, disable_account, issue_grant, reset_account_password, revoke_grant,
         },
         auth::{change_password, login, logout, refresh_session},
+        cycles::{close_cycle, get_report_detail, list_reports, open_cycle, supersede_cycle},
+        dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
         health::{health, ready},
         public::{list_public_volcanoes, list_volcano_reports},
@@ -48,6 +50,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/accounts/{id}/disable", post(disable_account))
         .route("/api/v1/grants", post(issue_grant))
         .route("/api/v1/grants/{id}/revoke", post(revoke_grant))
+        .route("/api/v1/reports", get(list_reports))
+        .route("/api/v1/reports/{id}", get(get_report_detail))
+        .route("/api/v1/cycles", post(open_cycle))
+        .route("/api/v1/cycles/{id}/close", post(close_cycle))
+        .route("/api/v1/cycles/{id}/supersede", post(supersede_cycle))
+        .route("/api/v1/dashboard", get(get_dashboard))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     Router::new()
