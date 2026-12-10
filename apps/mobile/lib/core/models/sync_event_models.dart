@@ -253,7 +253,7 @@ class WhereaboutsVerifyCommand {
     required this.expectedVersion,
     required this.verifiedKind,
     required this.methodCode,
-    required this.evidenceRef,
+    this.evidenceRef,
     this.siteId,
     this.mode = AppMode.operational,
   });
@@ -263,7 +263,7 @@ class WhereaboutsVerifyCommand {
   final int expectedVersion;
   final String verifiedKind;
   final String methodCode;
-  final String evidenceRef;
+  final String? evidenceRef;
   final String? siteId;
   final AppMode mode;
 }

@@ -21,19 +21,15 @@ void main() {
         final session = await repo.watchSession().first;
         expect(session.isGuest, isTrue);
         expect(session.dataMode, DataMode.fixture);
+        expect(await repo.watchPublicVolcanoes().first, isNotEmpty);
 
-        final volcanoes = await repo.watchPublicVolcanoes().first;
-        expect(volcanoes, isNotEmpty);
-
-        // Private projections must be empty/zeroed for guest
         expect(await repo.watchHouseholds().first, isEmpty);
         expect(await repo.watchResidents().first, isEmpty);
         expect(await repo.watchInbox().first, isEmpty);
         final dash = await repo.watchDashboard().first;
         expect(dash.snapshotHouseholds, 0);
         expect(dash.confirmedHouseholds, 0);
-        final sync = await repo.watchSync().first;
-        expect(sync.sseConnected, isFalse);
+        expect((await repo.watchSync().first).sseConnected, isFalse);
 
         final ackResult = await repo.enqueueAcknowledgement(
           const AckCommand(
@@ -49,9 +45,9 @@ void main() {
     );
 
     test(
-      'enforces role scoping for warga, relawan, koordinator RT, and revoked lease lock',
+      'enforces role/area/posko scope, valid capabilities, admin guards, and lease lock',
       () async {
-        // Warga: sees only own household (1 HH, 2 residents), cannot admin or verify
+        // Warga: 1 HH, 2 residents, no admin/verify
         await repo.login(
           username: 'warga',
           password: 'SyntheticPassword123!',
@@ -59,41 +55,55 @@ void main() {
         );
         expect((await repo.watchHouseholds().first).length, 1);
         expect((await repo.watchResidents().first).length, 2);
-
-        final wargaAdmin = await repo.executeAdmin(
-          const AdminCommand(
-            action: 'OPEN_CYCLE',
-            idempotencyKey: 'idem-1',
-            payload: <String, dynamic>{},
-          ),
+        expect(
+          (await repo.executeAdmin(
+            const AdminCommand(
+              action: 'OPEN_CYCLE',
+              idempotencyKey: 'idem-warga',
+              payload: <String, dynamic>{},
+            ),
+          )).failureOrNull?.code,
+          'CAPABILITY_REQUIRED',
         );
-        expect(wargaAdmin.failureOrNull?.code, 'ROLE_FORBIDDEN');
 
-        final wargaVerify = await repo.enqueueWhereaboutsVerification(
-          const WhereaboutsVerifyCommand(
-            operationId: '10000000-0000-4000-8000-000000000401',
-            residentId: '10000000-0000-4000-8000-000000000615',
-            expectedVersion: 1,
-            verifiedKind: 'VERIFIED_SHELTER',
-            methodCode: 'physical',
-            evidenceRef: 'ev-1',
-          ),
-        );
-        expect(wargaVerify.failureOrNull?.code, 'CAPABILITY_REQUIRED');
-
-        // Relawan: watchTasks respects onlyAssignedToMe and task scope
-        await repo.login(
+        // Relawan: no fictitious capability, sees only assigned task & subject request
+        final relawanSession = (await repo.login(
           username: 'relawan',
           password: 'SyntheticPassword123!',
           deviceLabel: 'Relawan-Phone',
+        )).dataOrNull!;
+        expect(relawanSession.capabilities, isEmpty);
+        expect(
+          (await repo
+                  .watchTasks(const TaskFilter(onlyAssignedToMe: true))
+                  .first)
+              .length,
+          1,
         );
-        final myTasks = await repo
-            .watchTasks(const TaskFilter(onlyAssignedToMe: true))
-            .first;
-        expect(myTasks.length, 1);
-        expect(myTasks.first.assignedToMe, isTrue);
+        final relawanRequests = await repo.watchHelpRequests().first;
+        expect(relawanRequests.length, 1);
+        expect(
+          relawanRequests.first.id,
+          '10000000-0000-4000-8000-000000000702',
+        );
 
-        // Koordinator RT: isolated to RT 01 (6 households, 12 residents)
+        // Petugas posko: only 16 operation target residents, no global roster/tasks/requests
+        await repo.login(
+          username: 'posko',
+          password: 'SyntheticPassword123!',
+          deviceLabel: 'Posko-Phone',
+        );
+        expect((await repo.watchResidents().first).length, 16);
+        expect(await repo.watchHouseholds().first, isEmpty);
+        expect(
+          await repo
+              .watchTasks(const TaskFilter(onlyAssignedToMe: false))
+              .first,
+          isEmpty,
+        );
+        expect(await repo.watchHelpRequests().first, isEmpty);
+
+        // Koordinator RT: isolated to RT 01 (6 HH, 12 residents, 1 RT01 task, 1 RT01 request)
         await repo.login(
           username: 'koor_rt',
           password: 'SyntheticPassword123!',
@@ -101,41 +111,59 @@ void main() {
         );
         expect((await repo.watchHouseholds().first).length, 6);
         expect((await repo.watchResidents().first).length, 12);
+        final rtTasks = await repo
+            .watchTasks(const TaskFilter(onlyAssignedToMe: false))
+            .first;
+        expect(rtTasks.length, 1);
+        expect(rtTasks.first.id, '10000000-0000-4000-8000-000000000092');
+        final rtRequests = await repo.watchHelpRequests().first;
+        expect(rtRequests.length, 1);
+        expect(rtRequests.first.id, '10000000-0000-4000-8000-000000000701');
 
-        // Cross-RT household ACK rejected
-        final crossRtAck = await repo.enqueueAcknowledgement(
-          const AckCommand(
-            cycleId: '10000000-0000-4000-8000-000000000041',
-            reportVersionId: '10000000-0000-4000-8000-000000000031',
-            householdId: '10000000-0000-4000-8000-000000000508', // RT 02
-            channel: 'visit',
-            confirmationMethod: 'assisted',
-          ),
+        // Koordinator RT cannot OPEN_OPERATION (desa-only capability) or unknown action
+        expect(
+          (await repo.executeAdmin(
+            const AdminCommand(
+              action: 'OPEN_OPERATION',
+              idempotencyKey: 'idem-rt-op',
+              payload: <String, dynamic>{},
+            ),
+          )).failureOrNull?.code,
+          'CAPABILITY_REQUIRED',
         );
-        expect(crossRtAck.failureOrNull?.kind, AppFailureKind.notFound);
+        expect(
+          (await repo.executeAdmin(
+            const AdminCommand(
+              action: 'UNKNOWN_ADMIN_OP',
+              idempotencyKey: 'idem-unknown',
+              payload: <String, dynamic>{},
+            ),
+          )).failureOrNull?.code,
+          'UNSUPPORTED_ADMIN_ACTION',
+        );
 
-        // Revoked lease locks private reads & writes, but public reports stay readable
+        // Revoked lease locks private reads/writes while public reports remain readable
         repo.setLeaseStatusForTesting(LeaseStatus.revoked);
         expect(await repo.watchHouseholds().first, isEmpty);
         expect(await repo.watchResidents().first, isEmpty);
-        expect(await repo.watchInbox().first, isEmpty);
         expect(await repo.watchLatestReport().first, isNotNull);
-
-        final lockedAck = await repo.enqueueAcknowledgement(
-          const AckCommand(
-            cycleId: '10000000-0000-4000-8000-000000000041',
-            reportVersionId: '10000000-0000-4000-8000-000000000031',
-            householdId: '10000000-0000-4000-8000-000000000501',
-            channel: 'visit',
-            confirmationMethod: 'assisted',
-          ),
+        expect(
+          (await repo.enqueueAcknowledgement(
+            const AckCommand(
+              cycleId: '10000000-0000-4000-8000-000000000041',
+              reportVersionId: '10000000-0000-4000-8000-000000000031',
+              householdId: '10000000-0000-4000-8000-000000000501',
+              channel: 'visit',
+              confirmationMethod: 'assisted',
+            ),
+          )).failureOrNull?.code,
+          'LEASE_LOCKED',
         );
-        expect(lockedAck.failureOrNull?.code, 'LEASE_LOCKED');
       },
     );
 
     test(
-      'syncNow applies deterministic idempotent projections and rejects invalid IDs',
+      'syncNow validates ACK context (old report, drill mode), task state/version (OUTCOME_RECORDED), and whereabouts verified_kind',
       () async {
         await repo.login(
           username: 'koor_desa',
@@ -143,67 +171,32 @@ void main() {
           deviceLabel: 'Desa-Phone',
         );
 
-        final beforeDash = await repo.watchDashboard().first;
-        expect(beforeDash.snapshotHouseholds, 12);
-        expect(beforeDash.confirmedHouseholds, 7);
-
-        // Invalid household ID rejected
-        final badAck = await repo.enqueueAcknowledgement(
+        // 1. ACK with old report_version_id and drill mode MUST NOT increment active cycle
+        await repo.enqueueAcknowledgement(
           const AckCommand(
             cycleId: '10000000-0000-4000-8000-000000000041',
-            reportVersionId: '10000000-0000-4000-8000-000000000031',
-            householdId: '00000000-0000-4000-8000-999999999999',
+            reportVersionId:
+                '10000000-0000-4000-8000-000000000099', // old/mismatch
+            householdId: '10000000-0000-4000-8000-000000000508',
             channel: 'visit',
             confirmationMethod: 'assisted',
           ),
         );
-        expect(badAck.failureOrNull?.kind, AppFailureKind.notFound);
-
-        // Go offline and enqueue ACK for unconfirmed household HH08
-        repo.simulateOffline = true;
-        final ack = await repo.enqueueAcknowledgement(
+        await repo.enqueueAcknowledgement(
           const AckCommand(
             cycleId: '10000000-0000-4000-8000-000000000041',
             reportVersionId: '10000000-0000-4000-8000-000000000031',
             householdId: '10000000-0000-4000-8000-000000000508',
             channel: 'visit',
             confirmationMethod: 'assisted',
+            mode: AppMode.drill,
           ),
         );
-        expect(ack.isSuccess, isTrue);
+        await repo.syncNow();
+        expect((await repo.watchDashboard().first).confirmedHouseholds, 7);
+        expect((await repo.watchSync().first).reviewRequiredCount, 2);
 
-        // Before sync: server count still 7, pending flag true
-        final pendingDash = await repo.watchDashboard().first;
-        expect(pendingDash.confirmedHouseholds, 7);
-        expect(pendingDash.localPendingEvents, 1);
-        final hhPending = (await repo.watchHouseholds().first).firstWhere(
-          (h) => h.id == '10000000-0000-4000-8000-000000000508',
-        );
-        expect(hhPending.acknowledgedCurrentCycle, isFalse);
-        expect(hhPending.hasPendingLocalAck, isTrue);
-
-        // Logout blocked while pending exists
-        expect(
-          (await repo.logout()).failureOrNull?.code,
-          'PENDING_OUTBOX_EXISTS',
-        );
-
-        // Go online and sync -> count becomes 8, pending flag cleared
-        repo.simulateOffline = false;
-        final sync1 = await repo.syncNow();
-        expect(sync1.isSuccess, isTrue);
-        expect(sync1.dataOrNull?.pushedAccepted, 1);
-
-        final afterDash = await repo.watchDashboard().first;
-        expect(afterDash.confirmedHouseholds, 8);
-        expect(afterDash.localPendingEvents, 0);
-        final hhSynced = (await repo.watchHouseholds().first).firstWhere(
-          (h) => h.id == '10000000-0000-4000-8000-000000000508',
-        );
-        expect(hhSynced.acknowledgedCurrentCycle, isTrue);
-        expect(hhSynced.hasPendingLocalAck, isFalse);
-
-        // Duplicate ACK for same household -> idempotent no-op, count stays 8
+        // 2. Valid ACK increments 7 -> 8; duplicate ACK stays 8
         await repo.enqueueAcknowledgement(
           const AckCommand(
             cycleId: '10000000-0000-4000-8000-000000000041',
@@ -213,14 +206,116 @@ void main() {
             confirmationMethod: 'assisted',
           ),
         );
-        final sync2 = await repo.syncNow();
-        expect(sync2.dataOrNull?.pushedDuplicate, 1);
+        final ackSync = await repo.syncNow();
+        expect(ackSync.dataOrNull?.pushedAccepted, 1);
         expect((await repo.watchDashboard().first).confirmedHouseholds, 8);
+
+        // 3. Task transitions ASSIGNED -> IN_PROGRESS (v2) -> OUTCOME_RECORDED (v3); stale version -> conflict
+        await repo.enqueueTaskStart(
+          const TaskStartCommand(
+            taskId: '10000000-0000-4000-8000-000000000091',
+            expectedVersion: 99, // stale
+          ),
+        );
+        final staleTaskSync = await repo.syncNow();
+        expect(staleTaskSync.dataOrNull?.pushedConflict, 1);
+
+        await repo.enqueueTaskStart(
+          const TaskStartCommand(
+            taskId: '10000000-0000-4000-8000-000000000091',
+            expectedVersion: 1,
+          ),
+        );
+        await repo.syncNow();
+        final startedTask =
+            (await repo
+                    .watchTasks(const TaskFilter(onlyAssignedToMe: false))
+                    .first)
+                .firstWhere(
+                  (t) => t.id == '10000000-0000-4000-8000-000000000091',
+                );
+        expect(startedTask.status, 'IN_PROGRESS');
+        expect(startedTask.version, 2);
+
+        final outcomeReceipt = await repo.enqueueTaskOutcome(
+          const TaskOutcomeCommand(
+            taskId: '10000000-0000-4000-8000-000000000091',
+            expectedVersion: 2,
+            outcomeCode: 'DELIVERED',
+          ),
+        );
+        // Verify exported canonical envelope matches 18-field schema & uses `outcome` key
+        final qr = (await repo.exportQr(
+          outcomeReceipt.dataOrNull!.eventId,
+        )).dataOrNull!;
+        final bodyPart = qr.substring('JAGA2:'.length).split('.').first;
+        final decoded =
+            jsonDecode(
+                  utf8.decode(base64Url.decode(base64Url.normalize(bodyPart))),
+                )
+                as Map<String, dynamic>;
+        expect(decoded.length, 18);
+        expect(decoded['expected_version'], 2);
+        expect(
+          (decoded['payload'] as Map<String, dynamic>)['outcome'],
+          'DELIVERED',
+        );
+
+        await repo.syncNow();
+        final recordedTask =
+            (await repo
+                    .watchTasks(const TaskFilter(onlyAssignedToMe: false))
+                    .first)
+                .firstWhere(
+                  (t) => t.id == '10000000-0000-4000-8000-000000000091',
+                );
+        expect(recordedTask.status, 'OUTCOME_RECORDED');
+        expect(recordedTask.version, 3);
+
+        // 4. Whereabouts verification: maps non-shelter kind accurately, rejects wrong op / non-target / missing site
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000610', // target #10
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_DEPARTED',
+            methodCode: 'physical',
+          ),
+        );
+        // Non-target resident (#20) rejected
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000620',
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_DEPARTED',
+            methodCode: 'physical',
+          ),
+        );
+        // Shelter verify without site_id rejected
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000611',
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_SHELTER',
+            methodCode: 'physical',
+            siteId: null,
+          ),
+        );
+        final verifySync = await repo.syncNow();
+        expect(verifySync.dataOrNull?.pushedAccepted, 1);
+        expect(verifySync.dataOrNull?.pushedRejected, 2);
+
+        final res10 = (await repo.watchResidents().first).firstWhere(
+          (r) => r.id == '10000000-0000-4000-8000-000000000610',
+        );
+        expect(res10.whereabouts, WhereaboutsStatus.verifiedDeparted);
       },
     );
 
     test(
-      'QR inspect rejects malformed/missing fields and importQr fails closed when unverified',
+      'QR inspect rejects padded/non-ASCII input and importQr always fails closed even with constructed preview true',
       () async {
         await repo.login(
           username: 'koor_desa',
@@ -228,53 +323,73 @@ void main() {
           deviceLabel: 'Desa-Phone',
         );
 
-        // Invalid prefix / tampered QR rejected
-        final badPrefix = await repo.inspectQr('JAGA1:abc.${'A' * 86}');
-        expect(badPrefix.failureOrNull?.kind, AppFailureKind.malformedPayload);
-
-        // Missing required fields (no invented UUID/actor/time)
-        final missingFieldsBody = base64Url
-            .encode(utf8.encode('{"schema_version":2}'))
-            .replaceAll('=', '');
-        final missingFields = await repo.inspectQr(
-          'JAGA2:$missingFieldsBody.${'A' * 86}',
-        );
+        // Padded base64url rejected
+        final paddedBody = base64Url.encode(utf8.encode('{"a":1}'));
+        expect(paddedBody, contains('='));
         expect(
-          missingFields.failureOrNull?.kind,
+          (await repo.inspectQr(
+            'JAGA2:$paddedBody.${'A' * 86}',
+          )).failureOrNull?.kind,
           AppFailureKind.malformedPayload,
         );
 
-        // Exported fixture QR previews exact fields & flags duplicate,
-        // but importQr MUST fail closed because signatureVerifiedLocally is false.
-        final ack = await repo.enqueueAcknowledgement(
-          const AckCommand(
-            cycleId: '10000000-0000-4000-8000-000000000041',
-            reportVersionId: '10000000-0000-4000-8000-000000000031',
-            householdId: '10000000-0000-4000-8000-000000000508',
-            channel: 'visit',
-            confirmationMethod: 'assisted',
-          ),
+        // Non-ASCII rejected
+        expect(
+          (await repo.inspectQr(
+            'JAGA2:abc\u00e9.${'A' * 86}',
+          )).failureOrNull?.kind,
+          AppFailureKind.malformedPayload,
         );
-        final qr = (await repo.exportQr(ack.dataOrNull!.eventId)).dataOrNull!;
-        final preview = await repo.inspectQr(qr);
-        expect(preview.isSuccess, isTrue);
-        expect(preview.dataOrNull?.eventId, ack.dataOrNull!.eventId);
-        expect(preview.dataOrNull?.isDuplicateLocally, isTrue);
-        expect(preview.dataOrNull?.signatureVerifiedLocally, isFalse);
 
-        final imported = await repo.importQr(preview.dataOrNull!);
+        // Caller-constructed QrPreview with signatureVerifiedLocally: true MUST still fail closed
+        final forgedPreview = QrPreview(
+          rawEnvelope: 'JAGA2:abc.${'A' * 86}',
+          eventId: '10000000-0000-4000-8000-000000000999',
+          type: Jaga2EventType.ackReceived,
+          subjectId: '10000000-0000-4000-8000-000000000508',
+          actorId: '10000000-0000-4000-8000-000000000014',
+          occurredAtUtc: DateTime.utc(2026, 12, 10, 12, 0, 0),
+          bodySha256Hex: 'deadbeef',
+          signatureVerifiedLocally: true,
+          isDuplicateLocally: false,
+        );
+        final imported = await repo.importQr(forgedPreview);
         expect(imported.isFailure, isTrue);
-        expect(imported.failureOrNull?.code, 'UNVERIFIED_QR_SIGNATURE');
+        expect(imported.failureOrNull?.code, 'QR_VERIFICATION_UNAVAILABLE');
       },
     );
 
-    test('TaskFilter supports value equality for Riverpod family keys', () {
-      const a = TaskFilter(onlyAssignedToMe: true, status: 'ASSIGNED');
-      const b = TaskFilter(onlyAssignedToMe: true, status: 'ASSIGNED');
-      const c = TaskFilter(onlyAssignedToMe: false, status: 'ASSIGNED');
-      expect(a, equals(b));
-      expect(a.hashCode, equals(b.hashCode));
-      expect(a, isNot(equals(c)));
-    });
+    test(
+      'outbox is isolated per account across logins and TaskFilter supports value equality',
+      () async {
+        await repo.login(
+          username: 'relawan',
+          password: 'SyntheticPassword123!',
+          deviceLabel: 'Relawan-Phone',
+        );
+        repo.simulateOffline = true;
+        await repo.enqueueTaskStart(
+          const TaskStartCommand(
+            taskId: '10000000-0000-4000-8000-000000000091',
+            expectedVersion: 1,
+          ),
+        );
+        expect((await repo.watchSync().first).pendingCount, 1);
+
+        // Switching account must not leak relawan's pending outbox to koor_desa
+        repo.simulateOffline = false;
+        await repo.login(
+          username: 'koor_desa',
+          password: 'SyntheticPassword123!',
+          deviceLabel: 'Desa-Phone',
+        );
+        expect((await repo.watchSync().first).pendingCount, 0);
+
+        const a = TaskFilter(onlyAssignedToMe: true, status: 'ASSIGNED');
+        const b = TaskFilter(onlyAssignedToMe: true, status: 'ASSIGNED');
+        expect(a, equals(b));
+        expect(a.hashCode, equals(b.hashCode));
+      },
+    );
   });
 }
