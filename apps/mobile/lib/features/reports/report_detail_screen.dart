@@ -1,0 +1,235 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/state/app_controller.dart';
+import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
+import '../../shared/widgets/jaga_widgets.dart';
+
+class ReportDetailScreen extends StatelessWidget {
+  const ReportDetailScreen({super.key, required this.controller, this.report});
+
+  final AppController controller;
+  final ReportVersionView? report;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final currentReport = report ?? controller.latestReport;
+    final canAck =
+        controller.session.role == UserRole.warga &&
+        !controller.isPrivateScopeLocked;
+
+    if (currentReport == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Detail Laporan')),
+        body: Center(
+          child: Text('Laporan belum tersedia.', style: tt.bodyLarge),
+        ),
+      );
+    }
+
+    final levelText =
+        (currentReport.levelRaw == null || currentReport.levelRaw!.isEmpty)
+        ? 'Tidak tersedia pada data ini'
+        : currentReport.levelRaw!;
+    final ownHousehold = controller.households.isNotEmpty
+        ? controller.households.first
+        : null;
+
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final confirmed = controller.isInfoConfirmedLocally;
+        return Scaffold(
+          appBar: AppBar(title: const Text('Detail Laporan')),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+            children: [
+              if (currentReport.dataMode == DataMode.fixture) ...[
+                const JagaSimulationBanner(),
+                const SizedBox(height: 12),
+              ],
+              JagaSectionCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      height: 148,
+                      width: double.infinity,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Hero(
+                            tag: 'volcano-hero-${currentReport.id}',
+                            child: Image.asset(
+                              'assets/illustrations/hero_merapi_editorial.jpg',
+                              fit: BoxFit.cover,
+                              alignment: const Alignment(0, -0.15),
+                            ),
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 48,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [c.card.withValues(alpha: 0), c.card],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Versi #${currentReport.versionSeq}',
+                                  style: tt.labelLarge?.copyWith(
+                                    color: c.primary,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                freshnessLabel(currentReport.freshness),
+                                style: tt.bodySmall,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            currentReport.volcanoName,
+                            style: tt.headlineMedium,
+                          ),
+                          if (currentReport.title != null) ...[
+                            const SizedBox(height: 4),
+                            Text(currentReport.title!, style: tt.bodyMedium),
+                          ],
+                          const SizedBox(height: 12),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: c.neutralTint,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: c.borderHairline),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Status aktivitas', style: tt.bodySmall),
+                                const SizedBox(height: 4),
+                                Text(levelText, style: tt.titleMedium),
+                              ],
+                            ),
+                          ),
+                          if (currentReport.recommendationRaw != null &&
+                              currentReport.recommendationRaw!.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Text(
+                              'Rekomendasi pada data',
+                              style: tt.titleMedium,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              currentReport.recommendationRaw!,
+                              style: tt.bodyMedium,
+                            ),
+                          ],
+                          JagaSourceFooter(
+                            sourceText: currentReport.sourceLabel,
+                            asOfText: currentReport.fetchedAtUtc != null
+                                ? 'Diperbarui ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (canAck) ...[
+                const SizedBox(height: 16),
+                JagaSectionCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Konfirmasi penerimaan informasi',
+                        style: tt.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Catatan berlaku untuk rumah tangga ${ownHousehold?.localCode ?? "-"} pada Versi #${currentReport.versionSeq}.',
+                        style: tt.bodyMedium,
+                      ),
+                      const SizedBox(height: 14),
+                      if (confirmed)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: c.warningTint,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: c.warningText.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: JagaStatusDot(
+                            label:
+                                ownHousehold?.acknowledgedCurrentCycle == true
+                                ? 'Terkonfirmasi pada siklus aktif'
+                                : 'Tersimpan di perangkat, belum diterima server',
+                            color: c.warningText,
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton(
+                            key: const ValueKey('confirm-ack-button'),
+                            onPressed: controller.isBusy
+                                ? null
+                                : () async {
+                                    final ok = await controller
+                                        .confirmInformationReceipt();
+                                    if (!context.mounted) return;
+                                    if (!ok && controller.lastError != null) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(controller.lastError!),
+                                        ),
+                                      );
+                                    }
+                                  },
+                            child: const Text(
+                              'Konfirmasi penerimaan informasi',
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

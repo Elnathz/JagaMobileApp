@@ -1,0 +1,443 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/errors/app_result.dart';
+import '../../core/models/models.dart';
+import '../../core/repository/jaga_repository.dart';
+
+/// Presentation-layer state coordinator backed exclusively by [JagaRepository].
+///
+/// Widgets must never talk to Drift SQLite or HTTP directly; all reads come
+/// from [JagaRepository] streams and all mutations delegate to [JagaRepository]
+/// with typed [AppResult] error handling.
+class AppController extends ChangeNotifier {
+  AppController({required this.repository}) {
+    _bindStreams();
+  }
+
+  final JagaRepository repository;
+
+  final List<StreamSubscription<dynamic>> _subscriptions =
+      <StreamSubscription<dynamic>>[];
+
+  ThemeMode _themeMode = ThemeMode.light;
+  bool _reducedMotion = false;
+  bool _isDrillMode = false;
+  bool _isBusy = false;
+  bool _inGuestView = false;
+  String? _lastError;
+  SyncRunResult? _lastSyncResult;
+
+  SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
+  List<VolcanoView> _volcanoes = const <VolcanoView>[];
+  ReportVersionView? _latestReport;
+  List<GuideItemView> _guides = const <GuideItemView>[];
+  List<SiteView> _sites = const <SiteView>[];
+  CycleView? _activeCycle;
+  OperationView? _activeOperation;
+  List<HouseholdView> _households = const <HouseholdView>[];
+  List<ResidentView> _residents = const <ResidentView>[];
+  List<TaskView> _tasks = const <TaskView>[];
+  List<HelpRequestView> _helpRequests = const <HelpRequestView>[];
+  DashboardView _dashboard = const DashboardView(
+    dataMode: DataMode.fixture,
+    appMode: AppMode.operational,
+    snapshotHouseholds: 0,
+    confirmedHouseholds: 0,
+    openHelpRequests: 0,
+    activeTasks: 0,
+    operationTargetPersons: 0,
+    verifiedArrivals: 0,
+    unresolvedConflicts: 0,
+    localPendingEvents: 0,
+  );
+  SyncView _syncView = const SyncView(
+    isSyncing: false,
+    sseConnected: false,
+    pendingCount: 0,
+    relayedCount: 0,
+    conflictCount: 0,
+    rejectedCount: 0,
+    reviewRequiredCount: 0,
+  );
+  List<InboxItemView> _inbox = const <InboxItemView>[];
+  final List<EventLocalReceipt> _recentReceipts = <EventLocalReceipt>[];
+
+  ThemeMode get themeMode => _themeMode;
+  bool get reducedMotion => _reducedMotion;
+  bool get isDrillMode => _isDrillMode;
+  bool get isBusy => _isBusy;
+  String? get lastError => _lastError;
+  SyncRunResult? get lastSyncResult => _lastSyncResult;
+
+  SessionState get session => _session;
+  bool get inGuestView => _inGuestView;
+  bool get isAuthenticated => _session.isAuthenticated;
+  bool get isFixtureMode => _session.dataMode == DataMode.fixture;
+  bool get isPrivateScopeLocked => _session.isPrivateScopeLocked;
+
+  List<VolcanoView> get publicVolcanoes => _volcanoes;
+  ReportVersionView? get latestReport => _latestReport;
+  List<GuideItemView> get publicGuides => _guides;
+  List<SiteView> get publicSites => _sites;
+  CycleView? get activeCycle => _activeCycle;
+  OperationView? get activeOperation => _activeOperation;
+  List<HouseholdView> get households => _households;
+  List<ResidentView> get scopedResidents => _residents;
+  List<TaskView> get scopedTasks => _tasks;
+  List<HelpRequestView> get scopedHelpRequests => _helpRequests;
+  DashboardView get dashboard => _dashboard;
+  SyncView get syncView => _syncView;
+  List<InboxItemView> get inboxItems => _inbox;
+  List<EventLocalReceipt> get recentReceipts =>
+      List<EventLocalReceipt>.unmodifiable(_recentReceipts);
+
+  int get pendingCount => _syncView.pendingCount + _syncView.relayedCount;
+
+  AppMode get activeAppMode => _isDrillMode ? AppMode.drill : _session.appMode;
+
+  bool get isInfoConfirmedLocally => _households.any(
+    (h) => h.hasPendingLocalAck || h.acknowledgedCurrentCycle,
+  );
+
+  bool get canVerifyWhereabouts =>
+      !isPrivateScopeLocked &&
+      _session.capabilities.contains('verify_whereabouts');
+
+  String get roleDisplayName => switch (_session.role) {
+    UserRole.guest => 'Akses Publik',
+    UserRole.warga => 'Warga',
+    UserRole.relawan => 'Relawan Lapangan',
+    UserRole.petugasPosko => 'Petugas Posko',
+    UserRole.koordinatorRt => 'Koordinator RT',
+    UserRole.koordinatorDesa => 'Koordinator Desa',
+  };
+
+  String get scopeSummary {
+    if (_session.isGuest) return 'Informasi publik tanpa akun';
+    final community = _session.communityLabel ?? 'Komunitas terdaftar';
+    final modeLabel = _session.dataMode == DataMode.fixture
+        ? 'Mode SIMULASI'
+        : 'Mode Live';
+    return '$community · $roleDisplayName · $modeLabel';
+  }
+
+  void _bindStreams() {
+    void listen<T>(Stream<T> stream, void Function(T value) onData) {
+      _subscriptions.add(
+        stream.listen((value) {
+          onData(value);
+          notifyListeners();
+        }),
+      );
+    }
+
+    listen(repository.watchSession(), (value) {
+      _session = value;
+      if (value.isAuthenticated) {
+        _inGuestView = false;
+      }
+    });
+    listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
+    listen(repository.watchLatestReport(), (value) => _latestReport = value);
+    listen(repository.watchPublicGuides(), (value) => _guides = value);
+    listen(repository.watchPublicSites(), (value) => _sites = value);
+    listen(repository.watchActiveCycle(), (value) => _activeCycle = value);
+    listen(
+      repository.watchActiveOperation(),
+      (value) => _activeOperation = value,
+    );
+    listen(repository.watchHouseholds(), (value) => _households = value);
+    listen(repository.watchResidents(), (value) => _residents = value);
+    listen(
+      repository.watchTasks(const TaskFilter(onlyAssignedToMe: false)),
+      (value) => _tasks = value,
+    );
+    listen(repository.watchHelpRequests(), (value) => _helpRequests = value);
+    listen(repository.watchDashboard(), (value) => _dashboard = value);
+    listen(repository.watchSync(), (value) => _syncView = value);
+    listen(repository.watchInbox(), (value) => _inbox = value);
+  }
+
+  void enterGuestMode() {
+    _inGuestView = true;
+    _isDrillMode = false;
+    _lastError = null;
+    notifyListeners();
+  }
+
+  void leaveGuestView() {
+    _inGuestView = false;
+    _lastError = null;
+    notifyListeners();
+  }
+
+  void clearError() {
+    if (_lastError != null) {
+      _lastError = null;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> signIn({
+    required String username,
+    required String password,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.login(
+        username: username.trim(),
+        password: password,
+        deviceLabel: 'JAGA Mobile',
+      );
+      switch (result) {
+        case AppSuccess<SessionState>(data: final nextSession):
+          _session = nextSession;
+          _inGuestView = false;
+          _isDrillMode = false;
+          _recentReceipts.clear();
+          _lastSyncResult = null;
+          return true;
+        case AppError<SessionState>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } catch (_) {
+      _lastError = 'Tidak dapat memproses masuk saat ini. Coba lagi nanti.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> signOut({bool discardPendingConfirmed = false}) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.logout(
+        discardPendingConfirmed: discardPendingConfirmed,
+      );
+      switch (result) {
+        case AppSuccess<void>():
+          _inGuestView = false;
+          _isDrillMode = false;
+          _recentReceipts.clear();
+          _lastSyncResult = null;
+          return true;
+        case AppError<void>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } catch (_) {
+      _lastError = 'Gagal memproses keluar akun.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> refreshBootstrap() async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.bootstrap();
+      switch (result) {
+        case AppSuccess<BootstrapSnapshot>():
+          return true;
+        case AppError<BootstrapSnapshot>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } catch (_) {
+      _lastError = 'Gagal memperbarui data dari server.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<SyncRunResult?> syncNow() async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.syncNow();
+      switch (result) {
+        case AppSuccess<SyncRunResult>(data: final run):
+          _lastSyncResult = run;
+          return run;
+        case AppError<SyncRunResult>(failure: final failure):
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } catch (_) {
+      _lastError = 'Sinkronisasi gagal dijalankan. Catatan lokal tetap aman.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void setThemeMode(ThemeMode mode) {
+    _themeMode = mode;
+    notifyListeners();
+  }
+
+  void setReducedMotion(bool enabled) {
+    _reducedMotion = enabled;
+    notifyListeners();
+  }
+
+  void setDrillMode(bool enabled) {
+    if (_session.role == UserRole.koordinatorDesa ||
+        _session.role == UserRole.koordinatorRt) {
+      _isDrillMode = enabled;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> confirmInformationReceipt() async {
+    final cycle = _activeCycle;
+    final household = _households.isNotEmpty ? _households.first : null;
+    if (cycle == null || household == null) {
+      _lastError = 'Siklus informasi atau data rumah tangga tidak tersedia.';
+      notifyListeners();
+      return false;
+    }
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueAcknowledgement(
+        AckCommand(
+          cycleId: cycle.id,
+          reportVersionId: cycle.reportVersionId,
+          householdId: household.id,
+          channel: 'in_app',
+          confirmationMethod: 'self_in_app',
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _recentReceipts.insert(0, receipt);
+          return true;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } catch (_) {
+      _lastError = 'Catatan konfirmasi gagal disimpan di perangkat.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> submitAssistanceRequest({
+    required SubjectKind subjectKind,
+    required String subjectId,
+    required String category,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueHelpRequest(
+        HelpRequestCommand(
+          subjectKind: subjectKind,
+          subjectId: subjectId,
+          category: category,
+          cycleId: _activeCycle?.id,
+          operationId: _activeOperation?.id,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _recentReceipts.insert(0, receipt);
+          return true;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } catch (_) {
+      _lastError = 'Permintaan pendampingan gagal disimpan.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<int> recordRapidCheckIn({
+    required String siteId,
+    required List<String> residentIds,
+  }) async {
+    if (residentIds.isEmpty) return 0;
+    final op = _activeOperation;
+    if (op == null) {
+      _lastError = 'Belum ada operasi evakuasi aktif untuk pencatatan posko.';
+      notifyListeners();
+      return 0;
+    }
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    var recorded = 0;
+    try {
+      for (final residentId in residentIds) {
+        final resident = _residents
+            .where((r) => r.id == residentId)
+            .firstOrNull;
+        if (resident == null) {
+          _lastError = 'Data warga tidak ditemukan pada cakupan akun ini.';
+          continue;
+        }
+        final result = await repository.enqueueWhereaboutsVerification(
+          WhereaboutsVerifyCommand(
+            operationId: op.id,
+            residentId: resident.id,
+            expectedVersion: resident.version,
+            verifiedKind: 'VERIFIED_SHELTER',
+            methodCode: 'in_person',
+            siteId: siteId,
+            mode: activeAppMode,
+          ),
+        );
+        switch (result) {
+          case AppSuccess<EventLocalReceipt>(data: final receipt):
+            _recentReceipts.insert(0, receipt);
+            recorded++;
+          case AppError<EventLocalReceipt>(failure: final failure):
+            _lastError = failure.userMessage;
+        }
+      }
+      return recorded;
+    } catch (_) {
+      _lastError = 'Catatan kedatangan gagal disimpan.';
+      return recorded;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final sub in _subscriptions) {
+      sub.cancel();
+    }
+    super.dispose();
+  }
+}

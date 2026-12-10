@@ -1,0 +1,771 @@
+import 'dart:ui';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
+import 'jaga_motion.dart';
+
+const String jagaOfficialDisclaimer =
+    'JAGA bukan kanal peringatan resmi PVMBG.';
+
+class JagaLogoMark extends StatelessWidget {
+  const JagaLogoMark({super.key, this.size = 76, this.borderRadius = 22});
+
+  final double size;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    return Semantics(
+      label: 'Logo JAGA',
+      child: Container(
+        key: const ValueKey('jaga-logo-mark'),
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(borderRadius),
+          boxShadow: [
+            BoxShadow(
+              color: c.primary.withValues(alpha: 0.22),
+              blurRadius: 24,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(borderRadius),
+          child: Image.asset(
+            'assets/branding/jaga_logo_mark.png',
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Persistent fixture mode indicator required whenever [DataMode.fixture] is active.
+class JagaSimulationBanner extends StatelessWidget {
+  const JagaSimulationBanner({super.key, this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      key: const ValueKey('simulasi-mode-banner'),
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 14,
+        vertical: compact ? 8 : 10,
+      ),
+      decoration: BoxDecoration(
+        color: c.warningTint,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.warningText.withValues(alpha: 0.45)),
+      ),
+      child: JagaStatusDot(
+        label: compact
+            ? 'SIMULASI · Data sintetis, bukan data resmi PVMBG'
+            : 'MODE SIMULASI · Seluruh data di layar bersifat sintetis dan bukan data resmi MAGMA Indonesia, PVMBG.',
+        color: c.warningText,
+        textStyle: tt.bodySmall?.copyWith(
+          color: c.warningText,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown on private shells when offline lease expired/revoked or clock is uncertain.
+class JagaPrivateScopeLockedBanner extends StatelessWidget {
+  const JagaPrivateScopeLockedBanner({
+    super.key,
+    required this.leaseStatus,
+    this.onReverify,
+  });
+
+  final LeaseStatus leaseStatus;
+  final VoidCallback? onReverify;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final reason = switch (leaseStatus) {
+      LeaseStatus.expired => 'Masa berlaku akses offline berakhir.',
+      LeaseStatus.revoked => 'Akses perangkat telah dicabut oleh koordinator.',
+      LeaseStatus.clockUncertain =>
+        'Jam perangkat tidak tepercaya sehingga akses privat dikunci.',
+      _ => 'Akses data privat sedang terkunci.',
+    };
+    return Container(
+      key: const ValueKey('private-scope-locked-banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.dangerTint,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.dangerText.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          JagaStatusDot(label: 'Akses privat terkunci', color: c.dangerText),
+          const SizedBox(height: 6),
+          Text(
+            '$reason Data publik tetap dapat dibuka, namun aksi lapangan dan daftar warga dikunci hingga verifikasi ulang saat online.',
+            style: tt.bodySmall?.copyWith(color: c.textPrimary),
+          ),
+          if (onReverify != null) ...[
+            const SizedBox(height: 10),
+            OutlinedButton(
+              onPressed: onReverify,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: c.dangerText,
+                side: BorderSide(color: c.dangerText.withValues(alpha: 0.5)),
+              ),
+              child: const Text('Verifikasi ulang sesi'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class TopoContourBackdrop extends StatelessWidget {
+  const TopoContourBackdrop({
+    super.key,
+    required this.child,
+    this.borderRadius,
+  });
+
+  final Widget child;
+  final BorderRadius? borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: borderRadius ?? BorderRadius.zero,
+      child: Stack(
+        children: [
+          Positioned.fill(child: Container(color: const Color(0xFF1E40AF))),
+          Positioned.fill(child: CustomPaint(painter: _TopoLinesPainter())),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _TopoLinesPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.11)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.25;
+
+    for (var i = 0; i < 6; i++) {
+      final yOffset = size.height * (0.12 + i * 0.16);
+      final path = Path()
+        ..moveTo(-20, yOffset + 24)
+        ..cubicTo(
+          size.width * 0.28,
+          yOffset - 22,
+          size.width * 0.65,
+          yOffset + 34,
+          size.width + 20,
+          yOffset - 16,
+        );
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class JagaStatusDot extends StatelessWidget {
+  const JagaStatusDot({
+    super.key,
+    required this.label,
+    required this.color,
+    this.textStyle,
+  });
+
+  final String label;
+  final Color color;
+  final TextStyle? textStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 7),
+        Flexible(
+          child: Text(
+            label,
+            style:
+                textStyle ??
+                Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class JagaSectionCard extends StatelessWidget {
+  const JagaSectionCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(20),
+    this.radius = 22,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: c.borderHairline),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(radius),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
+
+class JagaSourceFooter extends StatelessWidget {
+  const JagaSourceFooter({super.key, required this.sourceText, this.asOfText});
+
+  final String sourceText;
+  final String? asOfText;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Divider(color: c.borderHairline, height: 24),
+        Text(
+          asOfText == null
+              ? 'Sumber $sourceText.'
+              : 'Sumber $sourceText. $asOfText.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 2),
+        Text(
+          jagaOfficialDisclaimer,
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: c.textSecondary),
+        ),
+      ],
+    );
+  }
+}
+
+class JagaVolcanoCard extends StatelessWidget {
+  const JagaVolcanoCard({
+    super.key,
+    required this.report,
+    this.distanceKm,
+    required this.onOpenDetail,
+  });
+
+  final ReportVersionView report;
+  final double? distanceKm;
+  final VoidCallback onOpenDetail;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isFixture = report.dataMode == DataMode.fixture;
+    final levelText = (report.levelRaw == null || report.levelRaw!.isEmpty)
+        ? 'Tidak tersedia pada data ini'
+        : report.levelRaw!;
+    final issuedText = report.issuedAtUtc == null
+        ? 'Tidak tersedia'
+        : formatUtcTimestamp(report.issuedAtUtc!);
+    final fetchedText = report.fetchedAtUtc == null
+        ? freshnessLabel(report.freshness)
+        : '${freshnessLabel(report.freshness)} · Diperbarui ${formatUtcTimestamp(report.fetchedAtUtc!)}';
+    final badgeText = distanceKm != null
+        ? 'Jarak ${distanceKm!.toStringAsFixed(1)} km garis lurus'
+        : (isFixture ? 'Data SIMULASI' : freshnessLabel(report.freshness));
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: c.borderHairline),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(
+              0xFF0F172A,
+            ).withValues(alpha: isDark ? 0.25 : 0.06),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: 136,
+            width: double.infinity,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Hero(
+                  tag: 'volcano-hero-${report.id}',
+                  child: Image.asset(
+                    'assets/illustrations/hero_merapi_editorial.jpg',
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -0.15),
+                  ),
+                ),
+                if (isDark)
+                  Container(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.42),
+                  ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 52,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          c.card.withValues(alpha: 0.0),
+                          c.card.withValues(alpha: 0.92),
+                          c.card,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isFixture
+                          ? c.warningTint.withValues(alpha: 0.95)
+                          : c.card.withValues(alpha: 0.90),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: isFixture
+                            ? c.warningText.withValues(alpha: 0.45)
+                            : c.borderHairline.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    child: Text(
+                      badgeText,
+                      style: tt.bodySmall?.copyWith(
+                        color: isFixture ? c.warningText : c.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    JagaStatusDot(
+                      label: isFixture ? 'Data SIMULASI' : 'Informasi MAGMA',
+                      color: isFixture ? c.warningText : c.primary,
+                      textStyle: tt.labelMedium?.copyWith(
+                        color: isFixture ? c.warningText : c.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      'Versi #${report.versionSeq}',
+                      style: tt.bodySmall?.copyWith(color: c.textMuted),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  report.volcanoName,
+                  style: tt.headlineMedium?.copyWith(letterSpacing: -0.5),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.surfaceSecondary.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: c.borderHairline),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final narrow = constraints.maxWidth < 250;
+                      if (narrow) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _MetricCell(
+                              label: 'Status aktivitas',
+                              value: levelText,
+                            ),
+                            Divider(color: c.borderHairline, height: 18),
+                            _MetricCell(
+                              label: 'Waktu terbit',
+                              value: issuedText,
+                            ),
+                          ],
+                        );
+                      }
+                      return IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: _MetricCell(
+                                label: 'Status aktivitas',
+                                value: levelText,
+                              ),
+                            ),
+                            VerticalDivider(
+                              color: c.borderHairline,
+                              width: 24,
+                              thickness: 1,
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: _MetricCell(
+                                label: 'Waktu terbit',
+                                value: issuedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: onOpenDetail,
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text('Lihat detail laporan'),
+                        SizedBox(width: 8),
+                        Icon(Icons.arrow_forward, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+                JagaSourceFooter(
+                  sourceText: report.sourceLabel,
+                  asOfText: fetchedText,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricCell extends StatelessWidget {
+  const _MetricCell({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: tt.bodySmall?.copyWith(color: c.textMuted)),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          style: tt.labelLarge?.copyWith(color: c.textPrimary, height: 1.35),
+        ),
+      ],
+    );
+  }
+}
+
+class JagaNavItem {
+  const JagaNavItem({
+    required this.label,
+    required this.icon,
+    required this.activeIcon,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData activeIcon;
+}
+
+class JagaFloatingNavBar extends StatelessWidget {
+  const JagaFloatingNavBar({
+    super.key,
+    required this.items,
+    required this.currentIndex,
+    required this.onTap,
+  });
+
+  final List<JagaNavItem> items;
+  final int currentIndex;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+        child: RepaintBoundary(
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(30),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(
+                    0xFF0F172A,
+                  ).withValues(alpha: isDark ? 0.35 : 0.10),
+                  blurRadius: 28,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.card.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(
+                      color: c.borderHairline.withValues(alpha: 0.75),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < items.length; i++)
+                        Expanded(
+                          child: _NavButton(
+                            item: items[i],
+                            selected: i == currentIndex,
+                            onTap: () => onTap(i),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NavButton extends StatelessWidget {
+  const _NavButton({
+    required this.item,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final JagaNavItem item;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: item.label,
+      child: Center(
+        heightFactor: 1.0,
+        child: JagaTapScale(
+          onTap: onTap,
+          pressedScale: 0.94,
+          child: AnimatedContainer(
+            duration: JagaMotionScope.duration(context, 160),
+            curve: Curves.easeOutCubic,
+            constraints: const BoxConstraints(minHeight: 48, minWidth: 68),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: selected ? c.brandTint : Colors.transparent,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  selected ? item.activeIcon : item.icon,
+                  size: 21,
+                  color: selected ? c.primary : c.textMuted,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? c.primary : c.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Color priorityColor(BuildContext context, PriorityBand band) {
+  final c = context.jaga;
+  return switch (band) {
+    PriorityBand.urgentReview => c.dangerText,
+    PriorityBand.assistancePriority => c.warningText,
+    PriorityBand.unassessed => c.neutralText,
+    PriorityBand.followUp => c.infoText,
+    PriorityBand.routine => c.successText,
+  };
+}
+
+String priorityLabel(PriorityBand band) {
+  return switch (band) {
+    PriorityBand.urgentReview => 'Tinjau segera',
+    PriorityBand.assistancePriority => 'Butuh pendampingan',
+    PriorityBand.unassessed => 'Profil belum dinilai',
+    PriorityBand.followUp => 'Tindak lanjut',
+    PriorityBand.routine => 'Mandiri tercatat',
+  };
+}
+
+String whereaboutsLabel(WhereaboutsStatus status) {
+  return switch (status) {
+    WhereaboutsStatus.unknown => 'Belum diketahui',
+    WhereaboutsStatus.reportedHome => 'Lapor mandiri di rumah',
+    WhereaboutsStatus.reportedElsewhere => 'Lapor mandiri di lokasi lain',
+    WhereaboutsStatus.reportedInTransit => 'Lapor mandiri dalam perjalanan',
+    WhereaboutsStatus.verifiedDeparted => 'Terverifikasi berangkat',
+    WhereaboutsStatus.verifiedAssembly => 'Terverifikasi di titik kumpul',
+    WhereaboutsStatus.verifiedShelter => 'Terverifikasi di posko',
+    WhereaboutsStatus.verifiedElsewhere => 'Terverifikasi di lokasi lain',
+    WhereaboutsStatus.verifiedCheckedOut => 'Terverifikasi keluar posko',
+    WhereaboutsStatus.verifiedReturned => 'Terverifikasi kembali',
+  };
+}
+
+String siteKindLabel(SiteKind kind) {
+  return switch (kind) {
+    SiteKind.shelter => 'Posko pengungsian',
+    SiteKind.assembly => 'Titik kumpul',
+    SiteKind.health => 'Fasilitas kesehatan',
+    SiteKind.coordination => 'Pos koordinasi',
+  };
+}
+
+String siteStatusLabel(SiteStatus status) {
+  return switch (status) {
+    SiteStatus.open => 'Terbuka',
+    SiteStatus.limited => 'Terbatas',
+    SiteStatus.closed => 'Tutup',
+    SiteStatus.unknown => 'Status belum diketahui',
+  };
+}
+
+String freshnessLabel(FreshnessState freshness) {
+  return switch (freshness) {
+    FreshnessState.fresh => 'Terkini',
+    FreshnessState.stale => 'Data cache kedaluwarsa',
+    FreshnessState.partial => 'Data sebagian',
+    FreshnessState.unavailable => 'Data tidak tersedia',
+  };
+}
+
+String formatUtcTimestamp(DateTime utc) {
+  final local = utc.toUtc().add(const Duration(hours: 7));
+  final day = local.day.toString().padLeft(2, '0');
+  final month = local.month.toString().padLeft(2, '0');
+  final hour = local.hour.toString().padLeft(2, '0');
+  final minute = local.minute.toString().padLeft(2, '0');
+  return '$day/$month $hour:$minute WIB';
+}
