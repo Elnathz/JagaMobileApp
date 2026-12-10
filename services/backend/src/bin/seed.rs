@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use jaga_backend::{
-    config::{validate_fixture_seed_target, Config},
+    app_state::AppState,
+    auth::password::hash_password_sync,
+    config::{validate_fixture_seed_target, Config, MagmaMode},
     sync::canonical_hash_sha256,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -16,6 +18,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
     let cfg = Config::from_env()?;
     let expected_db = validate_fixture_seed_target(cfg.magma_mode, &cfg.database_url)?;
+
+    let demo_password = match std::env::var("DEMO_SEED_PASSWORD") {
+        Ok(val) if !val.trim().is_empty() => val,
+        _ if cfg.magma_mode == MagmaMode::Fixture => "JagaDemo2026!Simulasi".to_string(),
+        _ => return Err("DEMO_SEED_PASSWORD must be set when MAGMA_MODE=live".into()),
+    };
+    let demo_hash = hash_password_sync(&demo_password)?;
 
     let db = PgPoolOptions::new()
         .max_connections(2)
@@ -34,6 +43,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     sqlx::migrate!("./migrations").run(&db).await?;
+    AppState::from_config(db.clone(), &cfg)
+        .ensure_server_trust_key()
+        .await?;
 
     let community_id = Uuid::parse_str("10000000-0000-4000-8000-000000000001")?;
     let rt01_id = Uuid::parse_str("10000000-0000-4000-8000-000000000011")?;
@@ -49,10 +61,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let coord_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000071")?;
     let vol_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000072")?;
     let res_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000073")?;
+    let first_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000074")?;
 
     let coord_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000081")?;
     let vol_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000082")?;
     let res_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000083")?;
+    let first_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000084")?;
 
     let mut tx = db.begin().await?;
 
@@ -72,23 +86,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
-    // 2. Demo accounts & memberships (password_hash placeholder until 2.01 Argon2id)
-    for (acc_id, uname, mem_id, role, area_id) in [
+    // 2. Demo accounts & memberships (Argon2id hashed)
+    for (acc_id, uname, mem_id, role, area_id, must_change) in [
         (
             coord_acc,
             "koordinator_demo",
             coord_mem,
             "coordinator",
             None,
+            false,
         ),
-        (vol_acc, "relawan_demo", vol_mem, "volunteer", Some(rt01_id)),
-        (res_acc, "warga_demo", res_mem, "resident", Some(rt01_id)),
+        (
+            vol_acc,
+            "relawan_demo",
+            vol_mem,
+            "volunteer",
+            Some(rt01_id),
+            false,
+        ),
+        (
+            res_acc,
+            "warga_demo",
+            res_mem,
+            "resident",
+            Some(rt01_id),
+            false,
+        ),
+        (
+            first_acc,
+            "rt01_first_login_demo",
+            first_mem,
+            "coordinator",
+            Some(rt01_id),
+            true,
+        ),
     ] {
         sqlx::query(
-            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, 'FIXTURE_PENDING_ARGON2', FALSE) ON CONFLICT (id) DO NOTHING",
+            r#"
+            INSERT INTO accounts (id, username_norm, password_hash, must_change_password)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (id) DO UPDATE
+            SET password_hash = EXCLUDED.password_hash
+            WHERE accounts.password_hash = 'FIXTURE_PENDING_ARGON2'
+            "#,
         )
         .bind(acc_id)
         .bind(uname)
+        .bind(&demo_hash)
+        .bind(must_change)
         .execute(&mut *tx)
         .await?;
 
@@ -382,6 +427,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .execute(&mut *tx)
             .await?;
     }
+
+    // Link warga_demo to RT01-001 household and subject grant
+    let demo_hh_id = hh_ids[0].0;
+    sqlx::query("UPDATE memberships SET household_id = $2 WHERE id = $1 AND household_id IS NULL")
+        .bind(res_mem)
+        .bind(demo_hh_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO account_subjects (id, community_id, membership_id, household_id, granted_by)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (id) DO NOTHING
+        "#,
+    )
+    .bind(Uuid::parse_str("10000000-0000-4000-8000-000000000089")?)
+    .bind(community_id)
+    .bind(res_mem)
+    .bind(demo_hh_id)
+    .bind(coord_acc)
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     println!("Seeded v0.5 synthetic fixture: 12 households, 24 residents, 16 op targets, 7 acks, 1 unlisted visitor, 2 needs, 3 tasks, drill isolated");
