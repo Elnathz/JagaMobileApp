@@ -440,7 +440,7 @@ async fn t05_report_version_idempotency_and_endpoints() {
         "HISTORICAL_REPORT_REQUIRES_OVERRIDE"
     );
 
-    let (st_sup_ov, _) = send_req(
+    let (st_sup_ov, body_sup_ov) = send_req(
         &app,
         Method::POST,
         &format!("/api/v1/cycles/{cyc_id}/supersede"),
@@ -454,6 +454,34 @@ async fn t05_report_version_idempotency_and_endpoints() {
     )
     .await;
     assert_eq!(st_sup_ov, StatusCode::CREATED);
+    let new_cyc_id = Uuid::parse_str(
+        body_sup_ov["data"]["new_cycle"]["id"]
+            .as_str()
+            .expect("new cycle id"),
+    )
+    .expect("valid uuid");
+    let old_cyc_uuid = Uuid::parse_str(cyc_id).expect("valid old cycle uuid");
+
+    let supersede_audit_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM audit_records WHERE action = 'cycle.supersede' AND entity_id = $1 ORDER BY server_at DESC LIMIT 1",
+    )
+    .bind(old_cyc_uuid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("fetch supersede audit");
+    assert!(supersede_audit_reason.is_some());
+
+    let override_audit_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM audit_records WHERE action = 'cycle.open' AND entity_id = $1 ORDER BY server_at DESC LIMIT 1",
+    )
+    .bind(new_cyc_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("fetch historical override audit on superseded new cycle");
+    assert_eq!(
+        override_audit_reason.as_deref(),
+        Some("historical_override: Kembali ke v2 atas arahan BPBD")
+    );
 
     db.cleanup().await;
 }

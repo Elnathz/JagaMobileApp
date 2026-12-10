@@ -803,7 +803,7 @@ pub async fn supersede_cycle(
 
     let mut tx = state.db.begin().await?;
 
-    let _audit_override = ensure_report_version_for_cycle_tx(
+    let audit_override = ensure_report_version_for_cycle_tx(
         &mut tx,
         req.report_version_id,
         state.magma_mode.as_str(),
@@ -930,6 +930,20 @@ pub async fn supersede_cycle(
     .bind(member.account_id)
     .bind(old_cycle_id)
     .bind(&reason)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'cycle.open', 'cycle', $4, $5, 'opened')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(new_cycle_id)
+    .bind(audit_override.as_deref().or(local_note.as_deref()))
     .execute(&mut *tx)
     .await?;
 

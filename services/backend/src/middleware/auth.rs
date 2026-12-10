@@ -2,7 +2,7 @@ use axum::{
     extract::FromRequestParts,
     http::{header, request::Parts},
 };
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -89,23 +89,65 @@ impl ActiveMember {
         site_id: Option<Uuid>,
         operation_id: Option<Uuid>,
     ) -> Result<bool, AppError> {
+        self.has_scoped_capability_exec(pool, capability, mode, area_id, site_id, operation_id)
+            .await
+    }
+
+    pub async fn has_scoped_capability_exec<'e, E>(
+        &self,
+        executor: E,
+        capability: &str,
+        mode: Option<&str>,
+        area_id: Option<Uuid>,
+        site_id: Option<Uuid>,
+        operation_id: Option<Uuid>,
+    ) -> Result<bool, AppError>
+    where
+        E: PgExecutor<'e>,
+    {
         if self.is_desa_coordinator() {
             return Ok(true);
         }
-        let exists: Option<i32> = sqlx::query_scalar(
+        let expiries = self
+            .matching_grant_expiries_exec(
+                executor,
+                capability,
+                mode,
+                area_id,
+                site_id,
+                operation_id,
+            )
+            .await?;
+        Ok(!expiries.is_empty())
+    }
+
+    /// Returns active matching grant expiries using fail-closed scope containment:
+    /// a narrow grant (e.g. `site_id = S1`) never satisfies a wider/unscoped (`None`) request.
+    pub async fn matching_grant_expiries_exec<'e, E>(
+        &self,
+        executor: E,
+        capability: &str,
+        mode: Option<&str>,
+        area_id: Option<Uuid>,
+        site_id: Option<Uuid>,
+        operation_id: Option<Uuid>,
+    ) -> Result<Vec<Option<OffsetDateTime>>, AppError>
+    where
+        E: PgExecutor<'e>,
+    {
+        let rows: Vec<Option<OffsetDateTime>> = sqlx::query_scalar(
             r#"
-            SELECT 1
+            SELECT expires_at
             FROM staff_grants
             WHERE community_id = $1
               AND membership_id = $2
               AND capability = $3
               AND revoked_at IS NULL
               AND (expires_at IS NULL OR expires_at > NOW())
-              AND ($4::TEXT IS NULL OR mode = $4)
-              AND ($5::UUID IS NULL OR area_id IS NULL OR area_id = $5)
-              AND ($6::UUID IS NULL OR site_id IS NULL OR site_id = $6)
-              AND ($7::UUID IS NULL OR operation_id IS NULL OR operation_id = $7)
-            LIMIT 1
+              AND ($4::TEXT IS NOT NULL AND mode = $4)
+              AND (area_id IS NULL OR area_id = $5)
+              AND (site_id IS NULL OR site_id = $6)
+              AND (operation_id IS NULL OR operation_id = $7)
             "#,
         )
         .bind(self.community_id)
@@ -115,9 +157,9 @@ impl ActiveMember {
         .bind(area_id)
         .bind(site_id)
         .bind(operation_id)
-        .fetch_optional(pool)
+        .fetch_all(executor)
         .await?;
-        Ok(exists.is_some())
+        Ok(rows)
     }
 }
 

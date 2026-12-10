@@ -593,40 +593,6 @@ pub async fn issue_grant(
         ));
     }
 
-    if !member.is_desa_coordinator() {
-        if capability == "issue_grants" {
-            return Err(AppError::Forbidden(
-                "FORBIDDEN",
-                "Hanya koordinator desa yang dapat mendelegasikan izin issue_grants.".to_string(),
-            ));
-        }
-        let has_scoped = member
-            .has_scoped_capability(
-                &state.db,
-                "issue_grants",
-                Some(&mode),
-                req.area_id.or(member.area_id),
-                req.site_id,
-                req.operation_id,
-            )
-            .await?;
-        if !has_scoped {
-            return Err(AppError::Forbidden(
-                "FORBIDDEN",
-                "Tidak memiliki izin menerbitkan grant untuk scope/mode tersebut.".to_string(),
-            ));
-        }
-        if let Some(actor_area) = member.area_id {
-            if req.area_id != Some(actor_area) {
-                return Err(AppError::Forbidden(
-                    "FORBIDDEN",
-                    "Pemegang grant wilayah hanya dapat menerbitkan grant pada wilayahnya sendiri."
-                        .to_string(),
-                ));
-            }
-        }
-    }
-
     let expires_at: Option<OffsetDateTime> = match req.expires_at {
         Some(ref raw) => {
             let parsed = OffsetDateTime::parse(raw.trim(), &Rfc3339).map_err(|_| {
@@ -643,6 +609,61 @@ pub async fn issue_grant(
     };
 
     let mut tx = state.db.begin().await?;
+
+    if !member.is_desa_coordinator() {
+        if capability == "issue_grants" {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Hanya koordinator desa yang dapat mendelegasikan izin issue_grants.".to_string(),
+            ));
+        }
+        if let Some(actor_area) = member.area_id {
+            if req.area_id != Some(actor_area) {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Pemegang grant wilayah hanya dapat menerbitkan grant pada wilayahnya sendiri."
+                        .to_string(),
+                ));
+            }
+        }
+        let matching_expiries = member
+            .matching_grant_expiries_exec(
+                &mut *tx,
+                "issue_grants",
+                Some(&mode),
+                req.area_id,
+                req.site_id,
+                req.operation_id,
+            )
+            .await?;
+        if matching_expiries.is_empty() {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak memiliki izin menerbitkan grant untuk scope/mode tersebut.".to_string(),
+            ));
+        }
+        if !matching_expiries.iter().any(Option::is_none) {
+            if let Some(max_actor_expiry) = matching_expiries.into_iter().flatten().max() {
+                match expires_at {
+                    None => {
+                        return Err(AppError::Forbidden(
+                            "FORBIDDEN",
+                            "Grant turunan wajib memiliki expires_at yang tidak melebihi batas grant aktor."
+                                .to_string(),
+                        ));
+                    }
+                    Some(child_exp) if child_exp > max_actor_expiry => {
+                        return Err(AppError::Forbidden(
+                            "FORBIDDEN",
+                            "expires_at grant turunan melebihi batas waktu grant aktor."
+                                .to_string(),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
 
     let target_mem: Option<(String, Option<Uuid>)> = sqlx::query_as(
         "SELECT role, area_id FROM memberships WHERE id = $1 AND community_id = $2 AND active = TRUE FOR UPDATE",
@@ -830,11 +851,11 @@ pub async fn revoke_grant(
 
     if !member.is_desa_coordinator() {
         let has_scoped = member
-            .has_scoped_capability(
-                &state.db,
+            .has_scoped_capability_exec(
+                &mut *tx,
                 "issue_grants",
                 Some(&target.mode),
-                target.area_id.or(member.area_id),
+                target.area_id,
                 target.site_id,
                 target.operation_id,
             )
