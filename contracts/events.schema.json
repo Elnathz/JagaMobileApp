@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jaga.local/contracts/events.schema.json",
+  "title": "JAGA2 Signed Event Body",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "type",
+    "community_id",
+    "mode",
+    "cycle_id",
+    "report_version_id",
+    "operation_id",
+    "journal_id",
+    "subject_kind",
+    "subject_id",
+    "actor_id",
+    "device_id",
+    "key_id",
+    "lease_id",
+    "occurred_at",
+    "expected_version",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "event_id": { "$ref": "#/$defs/uuid" },
+    "type": {
+      "type": "string",
+      "enum": [
+        "ACK_RECEIVED",
+        "HELP_REQUESTED",
+        "TASK_STARTED",
+        "TASK_OUTCOME",
+        "DISTRIBUTION_RECORDED",
+        "WHEREABOUTS_REPORTED",
+        "WHEREABOUTS_VERIFIED",
+        "STAY_CHECKED_OUT",
+        "VISITOR_OBSERVED",
+        "NEED_OBSERVED",
+        "CONTINGENCY_OBSERVED",
+        "HANDOVER_OBSERVED"
+      ]
+    },
+    "community_id": { "$ref": "#/$defs/uuid" },
+    "mode": { "type": "string", "enum": ["operational", "drill"] },
+    "cycle_id": { "type": ["string", "null"], "format": "uuid" },
+    "report_version_id": { "type": ["string", "null"], "format": "uuid" },
+    "operation_id": { "type": ["string", "null"], "format": "uuid" },
+    "journal_id": { "type": ["string", "null"], "format": "uuid" },
+    "subject_kind": {
+      "type": "string",
+      "enum": ["household", "resident", "request", "task", "cycle", "visitor", "handover"]
+    },
+    "subject_id": { "$ref": "#/$defs/uuid" },
+    "actor_id": { "$ref": "#/$defs/uuid" },
+    "device_id": { "$ref": "#/$defs/uuid" },
+    "key_id": { "$ref": "#/$defs/uuid" },
+    "lease_id": { "$ref": "#/$defs/uuid" },
+    "occurred_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "expected_version": { "type": ["integer", "null"], "minimum": 1 },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "ACK_RECEIVED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["channel", "confirmation_method", "task_id"],
+            "properties": {
+              "channel": { "type": "string", "enum": ["app", "wa_reply", "phone", "radio_reply", "visit"] },
+              "confirmation_method": { "type": "string", "enum": ["self", "assisted"] },
+              "task_id": { "type": ["string", "null"], "format": "uuid" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "HELP_REQUESTED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["category", "subject_ref_id"],
+            "properties": {
+              "category": { "type": "string", "enum": ["mobility", "information_access", "transport", "escort", "other"] },
+              "subject_ref_id": { "$ref": "#/$defs/uuid" },
+              "task_id": { "type": ["string", "null"], "format": "uuid" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "TASK_STARTED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "TASK_OUTCOME" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["outcome"],
+            "properties": {
+              "outcome": { "type": "string", "enum": ["DELIVERED", "ASSISTED", "UNREACHABLE", "FOLLOW_UP_REQUIRED"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "DISTRIBUTION_RECORDED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["channel"],
+            "properties": {
+              "channel": { "type": "string", "enum": ["app", "wa_broadcast", "phone", "radio", "visit", "poster", "other"] },
+              "distribution_ref": { "type": ["string", "null"], "maxLength": 64 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "WHEREABOUTS_REPORTED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "report_method"],
+            "properties": {
+              "status": { "type": "string", "enum": ["REPORTED_HOME", "REPORTED_ELSEWHERE", "REPORTED_IN_TRANSIT"] },
+              "site_id": { "type": ["string", "null"], "format": "uuid" },
+              "report_method": { "type": "string", "enum": ["self_report", "family_report"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "WHEREABOUTS_VERIFIED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verified_kind", "method"],
+            "properties": {
+              "verified_kind": { "type": "string", "enum": ["VERIFIED_DEPARTED", "VERIFIED_ASSEMBLY", "VERIFIED_SHELTER", "VERIFIED_ELSEWHERE", "VERIFIED_RETURNED"] },
+              "site_id": { "type": ["string", "null"], "format": "uuid" },
+              "method": { "type": "string", "enum": ["officer_physical", "trusted_counterpart"] },
+              "evidence_ref": { "type": ["string", "null"], "maxLength": 64 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "STAY_CHECKED_OUT" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["site_id"],
+            "properties": {
+              "site_id": { "$ref": "#/$defs/uuid" },
+              "evidence_ref": { "type": ["string", "null"], "maxLength": 64 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "VISITOR_OBSERVED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["site_id", "observation_code"],
+            "properties": {
+              "site_id": { "$ref": "#/$defs/uuid" },
+              "observation_code": { "type": "string", "maxLength": 32 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "NEED_OBSERVED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["need_code", "observed_state", "source_method"],
+            "properties": {
+              "need_code": { "type": "string", "enum": ["mobility_support", "assistive_device", "escort", "transport", "medication_continuity", "health_worker_support", "communication_access", "unaccompanied_child", "pregnancy_support", "other_functional"] },
+              "observed_state": { "type": "string", "enum": ["reported", "verified", "resolved", "unknown"] },
+              "source_method": { "type": "string", "enum": ["self_report", "family_report", "staff_observed", "staff_verified", "paper_transcribed"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "CONTINGENCY_OBSERVED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["authority_ref", "kind"],
+            "properties": {
+              "authority_ref": { "type": "string", "maxLength": 64 },
+              "site_id": { "type": ["string", "null"], "format": "uuid" },
+              "kind": { "type": "string", "maxLength": 32 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "HANDOVER_OBSERVED" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["handover_id", "ack_code"],
+            "properties": {
+              "handover_id": { "$ref": "#/$defs/uuid" },
+              "ack_code": { "type": "string", "enum": ["ACKNOWLEDGED", "REVIEW"] }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

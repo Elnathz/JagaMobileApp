@@ -1,0 +1,494 @@
+openapi: 3.1.0
+info:
+  title: JAGA Internal API
+  version: 0.5.0
+  description: >
+    Internal REST & SSE contract for JAGA v0.5 (mobile <-> Rust/Axum backend).
+    These endpoints are JAGA-internal and NOT MAGMA upstream endpoints.
+servers:
+  - url: http://127.0.0.1:18081
+    description: Local dev server
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Liveness check (no DB or secrets)
+      responses:
+        "200":
+          description: OK
+  /ready:
+    get:
+      security: []
+      summary: Readiness check (DB + migrations)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
+  /api/v1/public/volcanoes:
+    get:
+      security: []
+      summary: Guest public volcano catalogue
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/volcanoes/{id}/reports:
+    get:
+      security: []
+      summary: Public report versions for a volcano
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/guides:
+    get:
+      security: []
+      summary: Public verified preparedness guides
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/sites:
+    get:
+      security: []
+      summary: Publicly visible verified sites
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/auth/login:
+    post:
+      security: []
+      summary: Authenticate with username and password
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/auth/change-password:
+    post:
+      summary: Mandatory first-login or coordinator-reset password change
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/auth/refresh:
+    post:
+      security: []
+      summary: Rotate refresh token atomically
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke current session and optional device lease
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/devices/provision:
+    post:
+      summary: Register Ed25519 device public key and issue 72h offline lease
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/devices/trust:
+    get:
+      summary: Fetch scoped trust roster and server lease verify key
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/devices/{id}/revoke:
+    post:
+      summary: Coordinator revoke device key, session and lease
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/accounts:
+    post:
+      summary: Coordinator create resident/volunteer/RT account with one-time password
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/accounts/{id}/reset:
+    post:
+      summary: Coordinator reset password and revoke active sessions/keys
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/accounts/{id}/disable:
+    post:
+      summary: Coordinator disable account and bump scope_epoch
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/grants:
+    post:
+      summary: Desa coordinator issue area/site/operation capability grant
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/grants/{id}/revoke:
+    post:
+      summary: Revoke staff grant and bump scope_epoch
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/bootstrap:
+    get:
+      summary: Consistent scoped snapshot, scope_epoch and initial change cursor
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/sync/pull:
+    get:
+      summary: Pull commit-ordered changes after opaque cursor
+      parameters:
+        - name: cursor
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/sync/events:
+    post:
+      summary: Submit batch of signed JAGA2 event envelopes (max 25 items / 64 KiB)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 25
+                  items:
+                    type: object
+                    required: [body_b64, signature_b64]
+                    properties:
+                      body_b64:
+                        type: string
+                      signature_b64:
+                        type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/stream:
+    get:
+      summary: Authenticated foreground SSE wake stream (event: invalidate)
+      responses:
+        "200":
+          description: text/event-stream
+  /api/v1/inbox:
+    get:
+      summary: Scoped durable inbox items
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/areas:
+    get:
+      summary: List scoped areas
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create area
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/households:
+    get:
+      summary: List scoped households
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create household
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents:
+    get:
+      summary: List scoped residents
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create resident (minimal name, age_band, household_id)
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents/{id}/needs:
+    get:
+      summary: Authorized functional needs projection
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents/{id}/priority:
+    get:
+      summary: Current priority assessment and reason codes
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents/{id}/priority/override:
+    post:
+      summary: Staff priority override with reason and expiry
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/reports:
+    get:
+      summary: Scoped report versions
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/cycles:
+    post:
+      summary: Open info cycle with frozen household snapshot
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/cycles/{id}/supersede:
+    post:
+      summary: Atomically close old cycle and open new cycle
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/cycles/{id}/close:
+    post:
+      summary: Close info cycle explicitly with reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/dashboard:
+    get:
+      summary: Independent cycle/operation/assistance metrics
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/sites:
+    get:
+      summary: List authorized sites
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create site
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/sites/{id}/occupancy:
+    get:
+      summary: Current verified occupancy vs capacity
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations:
+    get:
+      summary: List scoped operations
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create draft operation with authority_ref and target person IDs
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations/{id}/open:
+    post:
+      summary: Open draft operation (one open operational per community)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations/{id}/amend-targets:
+    post:
+      summary: Add or exclude operation target with audit reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations/{id}/close:
+    post:
+      summary: Close operation explicitly with reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/help-requests:
+    get:
+      summary: List scoped help requests
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/tasks:
+    get:
+      summary: List scoped tasks
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Coordinator assign task online
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/followups:
+    get:
+      summary: List scoped follow-up cases
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/reviews:
+    get:
+      summary: List conflict/lease/contingency review cases
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/reviews/{id}/resolve:
+    post:
+      summary: Resolve review case online with selected evidence and reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/visitors:
+    get:
+      summary: List unlisted visitors for authorized staff
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/visitors/{id}/match:
+    post:
+      summary: Match or mark no-match for unlisted visitor
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/contingency:
+    get:
+      summary: List provisional contingency journals
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/contingency/{id}/map:
+    post:
+      summary: Map provisional journal to approved operation
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/handovers:
+    get:
+      summary: List shift/device handovers
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create shift/device handover
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/map/operational:
+    get:
+      summary: Area aggregates and verified public sites (no resident points)
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    SuccessEnvelope:
+      description: Standard {data, meta} response
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, meta]
+            properties:
+              data: {}
+              meta:
+                type: object
+                required: [request_id, server_time, mode]
+                properties:
+                  request_id:
+                    type: string
+                  server_time:
+                    type: string
+                    format: date-time
+                  mode:
+                    type: string
+                    enum: [fixture, live, operational, drill]
+                  scope_epoch:
+                    type: integer
+    ErrorEnvelope:
+      description: Standard {error} response
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  fields:
+                    type: object
