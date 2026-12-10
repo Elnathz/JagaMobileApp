@@ -1558,3 +1558,500 @@ async fn t09_strict_jcs_batch_precommit_lease_window_and_least_privilege() {
 
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn t10_post_expiry_replay_midbatch_retryable_site_grant_and_concurrency() {
+    let db = TempDb::create().await;
+    let state = AppState::new(db.pool.clone(), MagmaMode::Fixture);
+    state.ensure_server_trust_key().await.expect("trust key");
+    let fx = seed_sync_fixture(&db.pool).await;
+    let app = build_router(state);
+
+    let koor = login_and_provision_device(&app, "koor_desa", "JagaSyncPass2026!", 0x91).await;
+    let koor_acc_id = koor.account_id;
+    let (_, body_open) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/cycles",
+        Some(&koor.access_token),
+        Some(json!({ "report_version_id": fx.report_id })),
+    )
+    .await;
+    let cycle_id = Uuid::parse_str(body_open["data"]["id"].as_str().unwrap()).unwrap();
+
+    // Seed site, site-only volunteer, and second volunteer with CANCELLED & REVIEWED tasks only.
+    let pw_hash = hash_password_sync("JagaSyncPass2026!").unwrap();
+    let site_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, source) VALUES ($1, $2, 'SHELTER', 'Posko RT01', 'SIMULASI')",
+    )
+    .bind(site_id)
+    .bind(fx.community_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let vol_site_mem = Uuid::new_v4();
+    let vol_task_mem = Uuid::new_v4();
+    for (uname, mem_id) in [
+        ("relawan_site_only", vol_site_mem),
+        ("relawan_done_task", vol_task_mem),
+    ] {
+        let acc_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc_id)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'volunteer', $4, TRUE)",
+        )
+        .bind(mem_id)
+        .bind(acc_id)
+        .bind(fx.community_id)
+        .bind(fx.rt01_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        r#"
+        INSERT INTO staff_grants (
+            id, community_id, membership_id, capability, area_id, site_id, mode, granted_by
+        )
+        VALUES ($1, $2, $3, 'verify_whereabouts', $4, $5, 'operational', $6)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(fx.community_id)
+    .bind(vol_site_mem)
+    .bind(fx.rt01_id)
+    .bind(site_id)
+    .bind(koor_acc_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let vol_site =
+        login_and_provision_device(&app, "relawan_site_only", "JagaSyncPass2026!", 0x92).await;
+    let vol_task =
+        login_and_provision_device(&app, "relawan_done_task", "JagaSyncPass2026!", 0x93).await;
+    let warga_d1 = login_and_provision_device(&app, "warga_rt01", "JagaSyncPass2026!", 0x94).await;
+    let warga_d2 = login_and_provision_device(&app, "warga_rt01", "JagaSyncPass2026!", 0x95).await;
+
+    // Resident creates help_request; coordinator attaches CANCELLED and REVIEWED tasks to vol_task.
+    let hr_ev_id = Uuid::new_v4();
+    let hr_ev = json!({
+        "schema_version": 2,
+        "event_id": hr_ev_id,
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga_d1.account_id,
+        "device_id": warga_d1.device_id,
+        "key_id": warga_d1.key_id,
+        "lease_id": warga_d1.lease_id,
+        "occurred_at": utc_now_plus(1),
+        "expected_version": null,
+        "payload": { "category": "transport", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let (st_hr, body_hr) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d1.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &hr_ev)] })),
+    )
+    .await;
+    assert_eq!(st_hr, StatusCode::OK, "hr_ev: {body_hr}");
+    let hr_r0 = &body_hr["data"]["receipts"][0];
+    assert_eq!(hr_r0["applied"], true);
+
+    let (_, body_hrs) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/help-requests",
+        Some(&koor.access_token),
+        None,
+    )
+    .await;
+    let req_id = Uuid::parse_str(body_hrs["data"][0]["id"].as_str().unwrap()).unwrap();
+
+    // 1. Site-only grant MUST NOT authorize unscoped household help_request, feed metadata, or assisted ACK.
+    let (st_site_hr, body_site_hr) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/help-requests",
+        Some(&vol_site.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_site_hr, StatusCode::OK);
+    assert_eq!(body_site_hr["data"].as_array().unwrap().len(), 0);
+
+    let (st_site_chg, body_site_chg) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sync/changes?since=0&limit=50",
+        Some(&vol_site.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_site_chg, StatusCode::OK);
+    let site_kinds: Vec<&str> = body_site_chg["data"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["entity_kind"].as_str().unwrap())
+        .collect();
+    assert!(!site_kinds.contains(&"help_request"));
+
+    let site_ack = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "ACK_RECEIVED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": vol_site.account_id,
+        "device_id": vol_site.device_id,
+        "key_id": vol_site.key_id,
+        "lease_id": vol_site.lease_id,
+        "occurred_at": utc_now_plus(2),
+        "expected_version": null,
+        "payload": { "channel": "visit", "confirmation_method": "assisted", "task_id": null }
+    });
+    let (st_site_ack, body_site_ack) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&vol_site.access_token),
+        Some(json!({ "events": [sign_event(&vol_site, &site_ack)] })),
+    )
+    .await;
+    assert_eq!(st_site_ack, StatusCode::OK);
+    assert_eq!(body_site_ack["data"]["receipts"][0]["result"], "rejected");
+    assert_eq!(body_site_ack["data"]["receipts"][0]["code"], "FORBIDDEN");
+
+    // 2. CANCELLED / REVIEWED task assignments do NOT confer help_request, feed, or ACK authority.
+    let task_cancel_id = Uuid::new_v4();
+    let task_rev_id = Uuid::new_v4();
+    for (tid, st_val) in [(task_cancel_id, "CANCELLED"), (task_rev_id, "REVIEWED")] {
+        sqlx::query(
+            r#"
+            INSERT INTO tasks (
+                id, community_id, mode, kind, request_id, subject_kind,
+                household_id, cycle_id, assignee_membership_id, status, version, created_by
+            )
+            VALUES ($1, $2, 'operational', 'ASSISTANCE', $3, 'household', $4, $5, $6, $7, 1, $8)
+            "#,
+        )
+        .bind(tid)
+        .bind(fx.community_id)
+        .bind(req_id)
+        .bind(fx.hh_rt01)
+        .bind(cycle_id)
+        .bind(vol_task_mem)
+        .bind(st_val)
+        .bind(koor_acc_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    let (st_done_hr, body_done_hr) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/help-requests",
+        Some(&vol_task.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_done_hr, StatusCode::OK);
+    assert_eq!(body_done_hr["data"].as_array().unwrap().len(), 0);
+
+    for tid in [task_cancel_id, task_rev_id] {
+        let dead_task_ack = json!({
+            "schema_version": 2,
+            "event_id": Uuid::new_v4(),
+            "type": "ACK_RECEIVED",
+            "community_id": fx.community_id,
+            "mode": "operational",
+            "cycle_id": cycle_id,
+            "report_version_id": fx.report_id,
+            "operation_id": null,
+            "journal_id": null,
+            "subject_kind": "household",
+            "subject_id": fx.hh_rt01,
+            "actor_id": vol_task.account_id,
+            "device_id": vol_task.device_id,
+            "key_id": vol_task.key_id,
+            "lease_id": vol_task.lease_id,
+            "occurred_at": utc_now_plus(3),
+            "expected_version": null,
+            "payload": { "channel": "visit", "confirmation_method": "assisted", "task_id": tid }
+        });
+        let (st_dta, body_dta) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/sync/events",
+            Some(&vol_task.access_token),
+            Some(json!({ "events": [sign_event(&vol_task, &dead_task_ack)] })),
+        )
+        .await;
+        assert_eq!(st_dta, StatusCode::OK);
+        assert_eq!(body_dta["data"]["receipts"][0]["result"], "rejected");
+        assert_eq!(body_dta["data"]["receipts"][0]["code"], "FORBIDDEN");
+    }
+
+    // 3. Authenticated replay AFTER lease expiry preserves original persisted receipt (and rejects brand-new events).
+    sqlx::query("UPDATE leases SET issued_at = NOW() - INTERVAL '10 minutes', expires_at = NOW() - INTERVAL '2 minutes' WHERE id = $1")
+        .bind(warga_d1.lease_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let (st_exp_rep, body_exp_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d1.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &hr_ev)] })),
+    )
+    .await;
+    assert_eq!(
+        st_exp_rep,
+        StatusCode::OK,
+        "post-expiry replay: {body_exp_rep}"
+    );
+    let rep_r0 = &body_exp_rep["data"]["receipts"][0];
+    assert_eq!(rep_r0["result"], hr_r0["result"]);
+    assert_eq!(rep_r0["applied"], hr_r0["applied"]);
+    assert_eq!(rep_r0["duplicate"], true);
+    assert_eq!(rep_r0["code"], hr_r0["code"]);
+    assert_eq!(rep_r0["change_seq"], hr_r0["change_seq"]);
+    assert_eq!(rep_r0["resource_version"], hr_r0["resource_version"]);
+    assert_eq!(rep_r0["server_received_at"], hr_r0["server_received_at"]);
+
+    let new_on_expired = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga_d1.account_id,
+        "device_id": warga_d1.device_id,
+        "key_id": warga_d1.key_id,
+        "lease_id": warga_d1.lease_id,
+        "occurred_at": utc_now_plus(4),
+        "expected_version": null,
+        "payload": { "category": "escort", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let (st_new_exp, body_new_exp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d1.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &new_on_expired)] })),
+    )
+    .await;
+    assert_eq!(st_new_exp, StatusCode::FORBIDDEN);
+    assert_eq!(body_new_exp["error"]["code"], "LEASE_INVALID_OR_EXPIRED");
+
+    // Re-extend warga_d1 lease for subsequent tests.
+    sqlx::query("UPDATE leases SET issued_at = NOW() - INTERVAL '1 minute', expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1")
+        .bind(warga_d1.lease_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // 4. Deterministic revocation BETWEEN batch items: item 0 commits, item 1 sees revoked lease -> retryable (NOT terminal review_required, zero DB rows for item 1).
+    let ev_a_id = Uuid::new_v4();
+    let ev_b_id = Uuid::new_v4();
+    let ev_a = json!({
+        "schema_version": 2,
+        "event_id": ev_a_id,
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga_d1.account_id,
+        "device_id": warga_d1.device_id,
+        "key_id": warga_d1.key_id,
+        "lease_id": warga_d1.lease_id,
+        "occurred_at": utc_now_plus(5),
+        "expected_version": null,
+        "payload": { "category": "mobility", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let ev_b = json!({
+        "schema_version": 2,
+        "event_id": ev_b_id,
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga_d2.account_id,
+        "device_id": warga_d2.device_id,
+        "key_id": warga_d2.key_id,
+        "lease_id": warga_d2.lease_id,
+        "occurred_at": utc_now_plus(6),
+        "expected_version": null,
+        "payload": { "category": "other", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+
+    let mut tx_hold = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM leases WHERE id = $1 FOR UPDATE")
+        .bind(warga_d2.lease_id)
+        .execute(&mut *tx_hold)
+        .await
+        .unwrap();
+
+    let batch_req = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d2.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &ev_a), sign_event(&warga_d2, &ev_b)] })),
+    );
+    let db_poll = db.pool.clone();
+    let revoke_after_ev_a = async move {
+        loop {
+            let cnt: i64 =
+                sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM events WHERE event_id = $1")
+                    .bind(ev_a_id)
+                    .fetch_one(&db_poll)
+                    .await
+                    .unwrap();
+            if cnt == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        sqlx::query("UPDATE leases SET revoked_at = NOW() WHERE id = $1")
+            .bind(warga_d2.lease_id)
+            .execute(&mut *tx_hold)
+            .await
+            .unwrap();
+        tx_hold.commit().await.unwrap();
+    };
+    let ((st_mid, body_mid), _) = tokio::join!(batch_req, revoke_after_ev_a);
+    assert_eq!(st_mid, StatusCode::OK, "mid-batch: {body_mid}");
+    assert_eq!(body_mid["data"]["receipts"][0]["result"], "accepted");
+    assert_eq!(body_mid["data"]["receipts"][0]["applied"], true);
+    assert_eq!(body_mid["data"]["receipts"][1]["result"], "retryable");
+    assert_eq!(body_mid["data"]["receipts"][1]["applied"], false);
+    assert_eq!(
+        body_mid["data"]["receipts"][1]["code"],
+        "LEASE_INVALID_OR_EXPIRED"
+    );
+    let persisted_b: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM events WHERE event_id = $1")
+            .bind(ev_b_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(persisted_b, 0);
+
+    // 5. Concurrent requests on the SAME device (two distinct events + replay) must NOT deadlock.
+    let ev_c1 = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga_d1.account_id,
+        "device_id": warga_d1.device_id,
+        "key_id": warga_d1.key_id,
+        "lease_id": warga_d1.lease_id,
+        "occurred_at": utc_now_plus(7),
+        "expected_version": null,
+        "payload": { "category": "information_access", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let ev_c2 = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga_d1.account_id,
+        "device_id": warga_d1.device_id,
+        "key_id": warga_d1.key_id,
+        "lease_id": warga_d1.lease_id,
+        "occurred_at": utc_now_plus(8),
+        "expected_version": null,
+        "payload": { "category": "escort", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let f1 = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d1.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &ev_c1)] })),
+    );
+    let f2 = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d1.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &ev_c2)] })),
+    );
+    let f3 = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga_d1.access_token),
+        Some(json!({ "events": [sign_event(&warga_d1, &hr_ev)] })),
+    );
+    let ((st1, b1), (st2, b2), (st3, b3)) = tokio::join!(f1, f2, f3);
+    assert_eq!(st1, StatusCode::OK, "c1: {b1}");
+    assert_eq!(st2, StatusCode::OK, "c2: {b2}");
+    assert_eq!(st3, StatusCode::OK, "replay: {b3}");
+    assert_eq!(b1["data"]["receipts"][0]["applied"], true);
+    assert_eq!(b2["data"]["receipts"][0]["applied"], true);
+    assert_eq!(b3["data"]["receipts"][0]["duplicate"], true);
+
+    db.cleanup().await;
+}

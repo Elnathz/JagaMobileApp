@@ -226,6 +226,7 @@ pub async fn list_help_requests(
                           WHERE t.community_id = hr.community_id
                             AND t.request_id = hr.id
                             AND t.assignee_membership_id = $7
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                       )
                       OR EXISTS (
                           SELECT 1 FROM staff_grants g
@@ -237,6 +238,7 @@ pub async fn list_help_requests(
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                             AND ($5::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $5)
                             AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
+                            AND g.site_id IS NULL
                             AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
                       )
                   )

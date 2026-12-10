@@ -128,21 +128,9 @@ fn write_jcs_value(value: &Value, out: &mut String) -> Result<(), EnvelopeError>
                 out.push_str(&i.to_string());
             } else if let Some(u) = n.as_u64() {
                 out.push_str(&u.to_string());
-            } else if let Some(f) = n.as_f64() {
-                if !f.is_finite() {
-                    return Err(EnvelopeError::NonCanonicalJson);
-                }
-                if f == 0.0 {
-                    out.push('0');
-                } else if f.fract() == 0.0 && f.abs() < 1e21 {
-                    let s = format!("{f:.0}");
-                    out.push_str(&s);
-                } else {
-                    let s =
-                        serde_json::to_string(n).map_err(|_| EnvelopeError::NonCanonicalJson)?;
-                    out.push_str(&s);
-                }
             } else {
+                // Current JAGA2 event schema restricts numbers to integers; reject non-integer numbers
+                // explicitly rather than emitting non-RFC8785 float formatting.
                 return Err(EnvelopeError::NonCanonicalJson);
             }
         }
@@ -299,6 +287,12 @@ mod tests {
         assert!(matches!(
             parse_strict_canonical_jcs_object(escaped_dup),
             Err(EnvelopeError::DuplicateJsonKey)
+        ));
+
+        let unsupported_float = br#"{"a":1.5}"#;
+        assert!(matches!(
+            parse_strict_canonical_jcs_object(unsupported_float),
+            Err(EnvelopeError::NonCanonicalJson)
         ));
     }
 }

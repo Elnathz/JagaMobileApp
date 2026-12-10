@@ -973,7 +973,7 @@ components:
           pattern: "^[0-9a-f]{64}$"
         result:
           type: string
-          enum: [accepted, review_required, rejected, conflict]
+          enum: [accepted, review_required, rejected, conflict, retryable]
         applied:
           type: boolean
         duplicate:

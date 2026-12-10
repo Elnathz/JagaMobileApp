@@ -134,6 +134,8 @@ struct LeaseAuthRow {
 
 #[derive(Debug, sqlx::FromRow)]
 struct ExistingReceiptRow {
+    community_id: Uuid,
+    actor_id: Uuid,
     canonical_hash: Vec<u8>,
     result: String,
     applied: bool,
@@ -394,6 +396,24 @@ async fn verify_batch_auth_precommit(
             )
         })?;
 
+        let existing_owner: Option<(Uuid, Uuid)> =
+            sqlx::query_as("SELECT community_id, actor_id FROM events WHERE event_id = $1")
+                .bind(item.body.event_id)
+                .fetch_optional(&state.db)
+                .await?;
+
+        if let Some((ev_comm, ev_actor)) = existing_owner {
+            if ev_comm != member.community_id || ev_actor != member.account_id {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "event_id sudah digunakan oleh aktor atau komunitas lain.".to_string(),
+                ));
+            }
+            // Persisted event owned by this authenticated actor/device: allow replay
+            // lookup in process_single_event even if lease later expired.
+            continue;
+        }
+
         let lease_row = sqlx::query_as::<_, LeaseAuthRow>(
             r#"
             SELECT scope_epoch, issued_at, expires_at, revoked_at
@@ -465,6 +485,104 @@ pub async fn submit_sync_events(
     ))
 }
 
+fn retryable_receipt(event_id: Uuid, body_hash_hex: String, code: &'static str) -> EventReceiptDto {
+    EventReceiptDto {
+        event_id,
+        body_sha256_hex: body_hash_hex,
+        result: "retryable".to_string(),
+        applied: false,
+        duplicate: false,
+        code: code.to_string(),
+        server_received_at: format_utc(OffsetDateTime::now_utc()),
+        change_seq: None,
+        resource_version: None,
+    }
+}
+
+async fn load_existing_receipt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    event_id: Uuid,
+) -> Result<Option<ExistingReceiptRow>, AppError> {
+    sqlx::query_as::<_, ExistingReceiptRow>(
+        r#"
+        SELECT e.community_id, e.actor_id, r.canonical_hash, r.result, r.applied, r.code,
+               r.change_seq, r.resource_version, r.server_received_at
+        FROM events e
+        JOIN receipts r ON r.event_id = e.event_id
+        WHERE e.event_id = $1
+        FOR SHARE OF r
+        "#,
+    )
+    .bind(event_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from)
+}
+
+async fn resolve_existing_receipt_tx(
+    mut tx: Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    input: &ValidatedEventInput,
+    body_hash_hex: String,
+    prev: ExistingReceiptRow,
+    prior_items_committed: bool,
+) -> Result<EventReceiptDto, AppError> {
+    if prev.community_id != member.community_id || prev.actor_id != member.account_id {
+        if !prior_items_committed {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "event_id sudah digunakan oleh aktor atau komunitas lain.".to_string(),
+            ));
+        }
+        return Ok(retryable_receipt(
+            input.body.event_id,
+            body_hash_hex,
+            "EVENT_ID_OWNERSHIP_MISMATCH",
+        ));
+    }
+
+    if prev.canonical_hash.as_slice() != input.canonical_hash.as_slice() {
+        sqlx::query(
+            r#"
+            INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+            VALUES ($1, $2, $3, 'sync.event_hash_conflict', 'event', $4, 'EVENT_ID_PAYLOAD_CONFLICT', 'rejected')
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(member.account_id)
+        .bind(input.body.event_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        return Ok(EventReceiptDto {
+            event_id: input.body.event_id,
+            body_sha256_hex: body_hash_hex,
+            result: "rejected".to_string(),
+            applied: false,
+            duplicate: false,
+            code: "EVENT_ID_PAYLOAD_CONFLICT".to_string(),
+            server_received_at: format_utc(OffsetDateTime::now_utc()),
+            change_seq: None,
+            resource_version: None,
+        });
+    }
+
+    tx.commit().await?;
+    Ok(EventReceiptDto {
+        event_id: input.body.event_id,
+        body_sha256_hex: hex_encode(&prev.canonical_hash),
+        result: prev.result,
+        applied: prev.applied,
+        duplicate: true,
+        code: prev.code,
+        server_received_at: format_utc(prev.server_received_at),
+        change_seq: prev.change_seq,
+        resource_version: prev.resource_version,
+    })
+}
+
 async fn process_single_event(
     state: &AppState,
     member: &ActiveMember,
@@ -475,8 +593,8 @@ async fn process_single_event(
     let body_hash_hex = hex_encode(&input.canonical_hash);
     let mut tx = state.db.begin().await?;
 
-    // Lock hierarchy per TDD §2: memberships -> devices -> leases -> domain rows -> community_seq.
-    // Use FOR SHARE so concurrent revocations / scope updates serialize cleanly.
+    // Lock hierarchy aligned across sync, device revoke, and account lifecycle:
+    // memberships -> devices -> leases -> domain rows -> community_seq.
     let mem_row: Option<(bool, i64)> = sqlx::query_as(
         "SELECT active, scope_epoch FROM memberships WHERE id = $1 AND community_id = $2 FOR SHARE",
     )
@@ -493,19 +611,15 @@ async fn process_single_event(
                 "Keanggotaan atau scope_epoch berubah saat pemrosesan.".to_string(),
             ));
         }
-        return Ok(EventReceiptDto {
-            event_id: body.event_id,
-            body_sha256_hex: body_hash_hex,
-            result: "review_required".to_string(),
-            applied: false,
-            duplicate: false,
-            code: "SCOPE_REVOKED".to_string(),
-            server_received_at: format_utc(OffsetDateTime::now_utc()),
-            change_seq: None,
-            resource_version: None,
-        });
+        return Ok(retryable_receipt(
+            body.event_id,
+            body_hash_hex,
+            "SCOPE_REVOKED",
+        ));
     }
 
+    // Lock device FOR UPDATE from outset to avoid FOR SHARE -> UPDATE last_seen_at deadlock
+    // under concurrent ingest or device revocation on the same device.
     let device_row = sqlx::query_as::<_, DeviceAuthRow>(
         r#"
         SELECT public_key, status, revoked_at
@@ -515,7 +629,7 @@ async fn process_single_event(
           AND membership_id = $3
           AND account_id = $4
           AND key_id = $5
-        FOR SHARE
+        FOR UPDATE
         "#,
     )
     .bind(body.device_id)
@@ -533,17 +647,11 @@ async fn process_single_event(
                 "Perangkat atau key_id tidak aktif.".to_string(),
             ));
         }
-        return Ok(EventReceiptDto {
-            event_id: body.event_id,
-            body_sha256_hex: body_hash_hex,
-            result: "review_required".to_string(),
-            applied: false,
-            duplicate: false,
-            code: "DEVICE_REVOKED_OR_INVALID".to_string(),
-            server_received_at: format_utc(OffsetDateTime::now_utc()),
-            change_seq: None,
-            resource_version: None,
-        });
+        return Ok(retryable_receipt(
+            body.event_id,
+            body_hash_hex,
+            "DEVICE_REVOKED_OR_INVALID",
+        ));
     };
 
     if device.status != "active" || device.revoked_at.is_some() {
@@ -553,17 +661,11 @@ async fn process_single_event(
                 "Perangkat atau key_id telah dicabut.".to_string(),
             ));
         }
-        return Ok(EventReceiptDto {
-            event_id: body.event_id,
-            body_sha256_hex: body_hash_hex,
-            result: "review_required".to_string(),
-            applied: false,
-            duplicate: false,
-            code: "DEVICE_REVOKED_OR_INVALID".to_string(),
-            server_received_at: format_utc(OffsetDateTime::now_utc()),
-            change_seq: None,
-            resource_version: None,
-        });
+        return Ok(retryable_receipt(
+            body.event_id,
+            body_hash_hex,
+            "DEVICE_REVOKED_OR_INVALID",
+        ));
     }
 
     let pub_key: [u8; 32] = device
@@ -576,6 +678,20 @@ async fn process_single_event(
             "Tanda tangan JAGA2 tidak valid.".to_string(),
         )
     })?;
+
+    // Check existing persisted event/receipt BEFORE current lease expiry gate so authenticated
+    // replay after lease expiry still returns the original persisted receipt without applying new effects.
+    if let Some(prev) = load_existing_receipt_tx(&mut tx, body.event_id).await? {
+        return resolve_existing_receipt_tx(
+            tx,
+            member,
+            input,
+            body_hash_hex,
+            prev,
+            prior_items_committed,
+        )
+        .await;
+    }
 
     let lease_row = sqlx::query_as::<_, LeaseAuthRow>(
         r#"
@@ -602,17 +718,11 @@ async fn process_single_event(
                 "Lease perangkat tidak ditemukan.".to_string(),
             ));
         }
-        return Ok(EventReceiptDto {
-            event_id: body.event_id,
-            body_sha256_hex: body_hash_hex,
-            result: "review_required".to_string(),
-            applied: false,
-            duplicate: false,
-            code: "LEASE_INVALID_OR_EXPIRED".to_string(),
-            server_received_at: format_utc(OffsetDateTime::now_utc()),
-            change_seq: None,
-            resource_version: None,
-        });
+        return Ok(retryable_receipt(
+            body.event_id,
+            body_hash_hex,
+            "LEASE_INVALID_OR_EXPIRED",
+        ));
     };
 
     let now_utc = OffsetDateTime::now_utc();
@@ -626,17 +736,11 @@ async fn process_single_event(
                 "Lease perangkat tidak valid, kadaluarsa, atau scope_epoch usang.".to_string(),
             ));
         }
-        return Ok(EventReceiptDto {
-            event_id: body.event_id,
-            body_sha256_hex: body_hash_hex,
-            result: "review_required".to_string(),
-            applied: false,
-            duplicate: false,
-            code: "LEASE_INVALID_OR_EXPIRED".to_string(),
-            server_received_at: format_utc(now_utc),
-            change_seq: None,
-            resource_version: None,
-        });
+        return Ok(retryable_receipt(
+            body.event_id,
+            body_hash_hex,
+            "LEASE_INVALID_OR_EXPIRED",
+        ));
     }
 
     let inserted = sqlx::query(
@@ -669,64 +773,20 @@ async fn process_single_event(
     .await?;
 
     if inserted.rows_affected() == 0 {
-        let existing = sqlx::query_as::<_, ExistingReceiptRow>(
-            r#"
-            SELECT canonical_hash, result, applied, code, change_seq, resource_version, server_received_at
-            FROM receipts
-            WHERE event_id = $1
-            FOR SHARE
-            "#,
-        )
-        .bind(body.event_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        let Some(prev) = existing else {
+        let Some(prev) = load_existing_receipt_tx(&mut tx, body.event_id).await? else {
             return Err(AppError::InternalMsg(
                 "missing persisted receipt for existing event_id".to_string(),
             ));
         };
-
-        if prev.canonical_hash.as_slice() != input.canonical_hash.as_slice() {
-            sqlx::query(
-                r#"
-                INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
-                VALUES ($1, $2, $3, 'sync.event_hash_conflict', 'event', $4, 'EVENT_ID_PAYLOAD_CONFLICT', 'rejected')
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(member.community_id)
-            .bind(member.account_id)
-            .bind(body.event_id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-
-            return Ok(EventReceiptDto {
-                event_id: body.event_id,
-                body_sha256_hex: body_hash_hex,
-                result: "rejected".to_string(),
-                applied: false,
-                duplicate: false,
-                code: "EVENT_ID_PAYLOAD_CONFLICT".to_string(),
-                server_received_at: format_utc(OffsetDateTime::now_utc()),
-                change_seq: None,
-                resource_version: None,
-            });
-        }
-
-        tx.commit().await?;
-        return Ok(EventReceiptDto {
-            event_id: body.event_id,
-            body_sha256_hex: hex_encode(&prev.canonical_hash),
-            result: prev.result,
-            applied: prev.applied,
-            duplicate: true,
-            code: prev.code,
-            server_received_at: format_utc(prev.server_received_at),
-            change_seq: prev.change_seq,
-            resource_version: prev.resource_version,
-        });
+        return resolve_existing_receipt_tx(
+            tx,
+            member,
+            input,
+            body_hash_hex,
+            prev,
+            prior_items_committed,
+        )
+        .await;
     }
 
     sqlx::query("UPDATE devices SET last_seen_at = NOW() WHERE id = $1")
@@ -1010,7 +1070,8 @@ async fn handle_ack_received(
         )
         .await?;
         if let Some(task) = task_row {
-            (task.assignee_membership_id == member.membership_id && task.status != "CANCELLED")
+            (task.assignee_membership_id == member.membership_id
+                && !matches!(task.status.as_str(), "CANCELLED" | "REVIEWED"))
                 || has_grant
         } else if has_grant {
             true
@@ -1023,7 +1084,7 @@ async fn handle_ack_received(
                     WHERE t.community_id = $1
                       AND t.mode = $2
                       AND t.assignee_membership_id = $3
-                      AND t.status != 'CANCELLED'
+                      AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                       AND (t.cycle_id IS NULL OR t.cycle_id = $4)
                       AND COALESCE(t.household_id, r.household_id) = $5
                 )
@@ -1168,7 +1229,7 @@ async fn handle_distribution_recorded(
                   AND mode = $2
                   AND assignee_membership_id = $3
                   AND cycle_id = $4
-                  AND status != 'CANCELLED'
+                  AND status NOT IN ('CANCELLED', 'REVIEWED')
             )
             "#,
         )
@@ -1879,6 +1940,7 @@ pub async fn pull_sync_changes(
                               WHERE t.community_id = c.community_id
                                 AND t.request_id = c.entity_id
                                 AND t.assignee_membership_id = $4
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                           )
                           OR EXISTS (
                               SELECT 1 FROM staff_grants g
@@ -1890,6 +1952,7 @@ pub async fn pull_sync_changes(
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
+                                AND (g.site_id IS NULL OR g.site_id = c.scope_site_id)
                                 AND (g.operation_id IS NULL OR g.operation_id = c.scope_operation_id)
                           )
                       )
@@ -1906,6 +1969,7 @@ pub async fn pull_sync_changes(
                                   WHERE a.community_id = c.community_id
                                     AND a.id = c.entity_id
                                     AND t.assignee_membership_id = $4
+                                    AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                               )
                           )
                           OR EXISTS (
@@ -1918,6 +1982,7 @@ pub async fn pull_sync_changes(
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
+                                AND (g.site_id IS NULL OR g.site_id = c.scope_site_id)
                                 AND (g.operation_id IS NULL OR g.operation_id = c.scope_operation_id)
                           )
                       )
