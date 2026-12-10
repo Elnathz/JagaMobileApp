@@ -210,6 +210,11 @@ paths:
   /api/v1/sync/changes:
     get:
       summary: Pull commit-ordered incremental changes by sequence cursor and epoch
+      description: >-
+        Metadata-only change feed (entity_kind, entity_id, op, entity_version, scope)
+        for incremental invalidation and per-entity GET refresh. This endpoint does
+        not return entity projection snapshots for applyProjections; opaque cursor
+        snapshot delivery belongs to /api/v1/sync/pull in the next increment.
       parameters:
         - name: mode
           in: query
