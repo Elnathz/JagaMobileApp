@@ -82,6 +82,9 @@ void main() {
         await tester.tap(find.text('Masuk'));
         await tester.pumpAndSettle();
 
+        expect(find.text('Buka Panduan Publik'), findsOneWidget);
+        expect(find.text('Cara Mendapatkan Akun'), findsOneWidget);
+
         // Default preset or enter Warga account
         await tester.enterText(
           find.byKey(const ValueKey('login-account-field')),
