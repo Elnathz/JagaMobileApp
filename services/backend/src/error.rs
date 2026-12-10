@@ -19,6 +19,12 @@ pub struct ErrorBody {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    #[error("resource not found")]
+    NotFound,
+    #[error("conflict {0}: {1}")]
+    Conflict(&'static str, String),
     #[error("service not ready: {0}")]
     ServiceUnavailable(String),
     #[error("internal server error")]
@@ -28,6 +34,13 @@ pub enum AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
+            Self::InvalidInput(msg) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_INPUT", msg),
+            Self::NotFound => (
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "Sumber daya tidak ditemukan.".to_string(),
+            ),
+            Self::Conflict(code, msg) => (StatusCode::CONFLICT, code, msg),
             Self::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, "NOT_READY", msg),
             Self::Internal(err) => {
                 tracing::error!(error = %err, "internal database error");

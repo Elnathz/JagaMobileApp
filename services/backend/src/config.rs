@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
 
+use crate::magma::MIN_POLL_INTERVAL_SECONDS;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MagmaMode {
     Fixture,
@@ -15,14 +17,25 @@ impl MagmaMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveMagmaConfig {
+    pub base_url: String,
+    pub app_id: String,
+    pub secret_key: String,
+    pub auth_path: String,
+    pub volcanoes_path: String,
+    pub reports_path: String,
+    pub quota_per_minute: i64,
+    pub quota_per_day: i64,
+    pub cache_ttl_seconds: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind_addr: SocketAddr,
     pub database_url: String,
     pub magma_mode: MagmaMode,
-    pub magma_base_url: Option<String>,
-    pub magma_app_id: Option<String>,
-    pub magma_secret_key: Option<String>,
+    pub live_magma: Option<LiveMagmaConfig>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -35,55 +48,211 @@ pub enum ConfigError {
     InvalidMagmaMode(String),
     #[error("MAGMA_MODE=live requires {0} to be set and non-empty")]
     MissingLiveConfig(&'static str),
+    #[error("MAGMA_MODE=live blocked (gate G01/G06 unverified): {0}")]
+    LiveGateUnverified(&'static str),
+    #[error("invalid configuration for {0}: {1}")]
+    InvalidValue(&'static str, String),
+    #[error("unsafe seed target rejected: {0}")]
+    UnsafeSeedTarget(String),
 }
 
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
-        let bind_raw = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
+        Self::from_lookup(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+    }
+
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let bind_raw = lookup("BIND_ADDR").unwrap_or_else(|| "127.0.0.1:8080".to_string());
         let bind_addr = bind_raw
             .parse::<SocketAddr>()
             .map_err(|e| ConfigError::InvalidBindAddr(bind_raw, e))?;
 
-        let database_url =
-            non_empty_env("DATABASE_URL").ok_or(ConfigError::MissingEnv("DATABASE_URL"))?;
+        let database_url = lookup("DATABASE_URL").ok_or(ConfigError::MissingEnv("DATABASE_URL"))?;
 
-        let mode_raw = std::env::var("MAGMA_MODE").unwrap_or_else(|_| "fixture".to_string());
+        let mode_raw = lookup("MAGMA_MODE").unwrap_or_else(|| "fixture".to_string());
         let magma_mode = match mode_raw.trim().to_ascii_lowercase().as_str() {
             "fixture" => MagmaMode::Fixture,
             "live" => MagmaMode::Live,
             other => return Err(ConfigError::InvalidMagmaMode(other.to_string())),
         };
 
-        let magma_base_url = non_empty_env("MAGMA_BASE_URL");
-        let magma_app_id = non_empty_env("MAGMA_APP_ID");
-        let magma_secret_key = non_empty_env("MAGMA_SECRET_KEY");
-
-        if magma_mode == MagmaMode::Live {
-            if magma_base_url.is_none() {
-                return Err(ConfigError::MissingLiveConfig("MAGMA_BASE_URL"));
-            }
-            if magma_app_id.is_none() {
-                return Err(ConfigError::MissingLiveConfig("MAGMA_APP_ID"));
-            }
-            if magma_secret_key.is_none() {
-                return Err(ConfigError::MissingLiveConfig("MAGMA_SECRET_KEY"));
-            }
-        }
+        let live_magma = if magma_mode == MagmaMode::Live {
+            Some(parse_live_magma_config(&lookup)?)
+        } else {
+            None
+        };
 
         Ok(Self {
             bind_addr,
             database_url,
             magma_mode,
-            magma_base_url,
-            magma_app_id,
-            magma_secret_key,
+            live_magma,
         })
+    }
+
+    pub fn is_live_gate_ready(&self) -> bool {
+        self.magma_mode == MagmaMode::Live && self.live_magma.is_some()
     }
 }
 
-fn non_empty_env(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+fn parse_live_magma_config<F>(lookup: &F) -> Result<LiveMagmaConfig, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let verified = lookup("MAGMA_LIVE_MAPPING_VERIFIED")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !verified {
+        return Err(ConfigError::LiveGateUnverified(
+            "MAGMA_LIVE_MAPPING_VERIFIED must be 'true' after G01/G06 verification",
+        ));
+    }
+
+    let base_url = require_non_placeholder(lookup, "MAGMA_BASE_URL")?;
+    if !base_url.starts_with("https://") {
+        return Err(ConfigError::InvalidValue(
+            "MAGMA_BASE_URL",
+            "must start with https://".to_string(),
+        ));
+    }
+
+    let app_id = require_non_placeholder(lookup, "MAGMA_APP_ID")?;
+    let secret_key = require_non_placeholder(lookup, "MAGMA_SECRET_KEY")?;
+    let auth_path = require_api_path(lookup, "MAGMA_AUTH_PATH")?;
+    let volcanoes_path = require_api_path(lookup, "MAGMA_VOLCANOES_PATH")?;
+    let reports_path = require_api_path(lookup, "MAGMA_REPORTS_PATH")?;
+
+    let quota_per_minute = require_positive_i64(lookup, "MAGMA_QUOTA_PER_MINUTE", 1)?;
+    let quota_per_day = require_positive_i64(lookup, "MAGMA_QUOTA_PER_DAY", quota_per_minute)?;
+    let cache_ttl_seconds = require_positive_i64(
+        lookup,
+        "MAGMA_CACHE_TTL_SECONDS",
+        MIN_POLL_INTERVAL_SECONDS as i64,
+    )?;
+
+    Ok(LiveMagmaConfig {
+        base_url,
+        app_id,
+        secret_key,
+        auth_path,
+        volcanoes_path,
+        reports_path,
+        quota_per_minute,
+        quota_per_day,
+        cache_ttl_seconds,
+    })
+}
+
+fn require_non_placeholder<F>(lookup: &F, key: &'static str) -> Result<String, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let val = lookup(key).ok_or(ConfigError::MissingLiveConfig(key))?;
+    if is_placeholder_value(&val) {
+        return Err(ConfigError::LiveGateUnverified(key));
+    }
+    Ok(val)
+}
+
+fn require_api_path<F>(lookup: &F, key: &'static str) -> Result<String, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let val = require_non_placeholder(lookup, key)?;
+    if !val.starts_with('/') || val.len() < 2 {
+        return Err(ConfigError::InvalidValue(
+            key,
+            "must be a valid path starting with '/'".to_string(),
+        ));
+    }
+    Ok(val)
+}
+
+fn require_positive_i64<F>(
+    lookup: &F,
+    key: &'static str,
+    min_value: i64,
+) -> Result<i64, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let raw = lookup(key).ok_or(ConfigError::MissingLiveConfig(key))?;
+    let parsed = raw
+        .parse::<i64>()
+        .map_err(|_| ConfigError::InvalidValue(key, "must be a valid integer".to_string()))?;
+    if parsed < min_value {
+        return Err(ConfigError::InvalidValue(
+            key,
+            format!("must be >= {min_value}"),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn is_placeholder_value(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower == "tbd"
+        || lower.contains("changeme")
+        || lower.contains("change_me")
+        || lower.contains("placeholder")
+        || lower.contains("example.com")
+        || lower.contains("example.org")
+        || (lower.starts_with('<') && lower.ends_with('>'))
+}
+
+pub fn extract_postgres_db_name(database_url: &str) -> Option<String> {
+    let rest = database_url
+        .trim()
+        .strip_prefix("postgres://")
+        .or_else(|| database_url.trim().strip_prefix("postgresql://"))?;
+    let no_frag = rest.split('#').next().unwrap_or(rest);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    let (_, db_part) = no_query.split_once('/')?;
+    let db_name = db_part.trim().trim_end_matches('/');
+    if db_name.is_empty() || db_name.contains('/') {
+        return None;
+    }
+    Some(db_name.to_string())
+}
+
+/// Refuses running synthetic fixture seed on anything other than an explicit fixture/test database
+/// with MAGMA_MODE=fixture.
+pub fn validate_fixture_seed_target(
+    mode: MagmaMode,
+    database_url: &str,
+) -> Result<String, ConfigError> {
+    if mode != MagmaMode::Fixture {
+        return Err(ConfigError::UnsafeSeedTarget(
+            "seed hanya diizinkan pada MAGMA_MODE=fixture".to_string(),
+        ));
+    }
+
+    let db_name = extract_postgres_db_name(database_url).ok_or_else(|| {
+        ConfigError::UnsafeSeedTarget(
+            "DATABASE_URL harus mencantumkan nama database PostgreSQL yang eksplisit".to_string(),
+        )
+    })?;
+
+    let lower = db_name.to_ascii_lowercase();
+    if lower.contains("live") || lower.contains("prod") {
+        return Err(ConfigError::UnsafeSeedTarget(format!(
+            "nama database '{db_name}' terindikasi live/production"
+        )));
+    }
+    if !lower.contains("fixture") && !lower.contains("test") {
+        return Err(ConfigError::UnsafeSeedTarget(format!(
+            "nama database '{db_name}' harus eksplisit mengandung 'fixture' atau 'test'"
+        )));
+    }
+
+    Ok(db_name)
 }

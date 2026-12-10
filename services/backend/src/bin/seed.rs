@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use jaga_backend::{config::Config, sync::canonical_hash_sha256};
+use jaga_backend::{
+    config::{validate_fixture_seed_target, Config},
+    sync::canonical_hash_sha256,
+};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -12,12 +15,23 @@ fn fixture_uuid(prefix: &str, idx: usize) -> Result<Uuid, uuid::Error> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
     let cfg = Config::from_env()?;
+    let expected_db = validate_fixture_seed_target(cfg.magma_mode, &cfg.database_url)?;
 
     let db = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(3))
         .connect(&cfg.database_url)
         .await?;
+
+    let current_db: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&db)
+        .await?;
+    if current_db != expected_db {
+        return Err(format!(
+            "unsafe seed target mismatch: expected '{expected_db}', connected to '{current_db}'"
+        )
+        .into());
+    }
 
     sqlx::migrate!("./migrations").run(&db).await?;
 
