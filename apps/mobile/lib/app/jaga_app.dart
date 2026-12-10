@@ -7,6 +7,7 @@ import '../features/relawan/relawan_shell.dart';
 import '../features/warga/warga_shell.dart';
 import '../shared/data/merapi_fixture_repository.dart';
 import '../shared/models/jaga_models.dart';
+import '../shared/widgets/jaga_motion.dart';
 import 'state/app_controller.dart';
 import 'theme/jaga_theme.dart';
 
@@ -79,13 +80,26 @@ class _JagaAppState extends State<JagaApp> {
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
-        return MaterialApp(
-          title: 'JAGA',
-          debugShowCheckedModeBanner: false,
-          theme: JagaTheme.light(),
-          darkTheme: JagaTheme.dark(),
-          themeMode: _controller.themeMode,
-          home: _buildHome(),
+        final home = _buildHome();
+        return JagaMotionScope(
+          reducedMotion: _controller.reducedMotion,
+          child: MaterialApp(
+            title: 'JAGA',
+            debugShowCheckedModeBanner: false,
+            theme: JagaTheme.light(),
+            darkTheme: JagaTheme.dark(),
+            themeMode: _controller.themeMode,
+            home: JagaAnimatedSwitcher(
+              key: const ValueKey('root-switcher'),
+              durationMs: 210,
+              child: KeyedSubtree(
+                key: ValueKey(
+                  '${_controller.session?.role ?? "anon"}-${_screen.name}',
+                ),
+                child: home,
+              ),
+            ),
+          ),
         );
       },
     );

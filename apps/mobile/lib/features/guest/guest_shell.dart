@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
 import '../maps/volcano_map_screen.dart';
@@ -38,7 +39,13 @@ class _GuestShellState extends State<GuestShell> {
 
     return Scaffold(
       extendBody: true,
-      body: IndexedStack(index: _tabIndex, children: pages),
+      body: JagaAnimatedSwitcher(
+        durationMs: 170,
+        child: KeyedSubtree(
+          key: ValueKey('guest-tab-$_tabIndex'),
+          child: pages[_tabIndex],
+        ),
+      ),
       bottomNavigationBar: JagaFloatingNavBar(
         currentIndex: _tabIndex,
         onTap: (i) => setState(() => _tabIndex = i),
@@ -87,16 +94,17 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final report = widget.controller.primaryReport;
+    final reports = widget.controller.publicReports;
+    final report = reports[_filter.clamp(0, reports.length - 1)];
 
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 118),
         children: [
           Row(
             children: [
-              const JagaLogoMark(size: 36, borderRadius: 10),
+              const JagaLogoMark(size: 38, borderRadius: 11),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -104,39 +112,52 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
                   children: [
                     Text(
                       'JAGA',
-                      style: tt.titleLarge?.copyWith(color: c.primary),
+                      style: tt.titleLarge?.copyWith(
+                        color: c.primary,
+                        letterSpacing: -0.4,
+                      ),
                     ),
                     Text('Akses Publik', style: tt.bodySmall),
                   ],
                 ),
               ),
-              ElevatedButton(
+              OutlinedButton(
                 onPressed: widget.onRequestLogin,
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(84, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: c.card,
+                  foregroundColor: c.textPrimary,
+                  side: BorderSide(color: c.borderControl),
+                  minimumSize: const Size(76, 40),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
                 child: const Text('Masuk'),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           Row(
             children: [
               for (var i = 0; i < _filters.length; i++)
                 Padding(
-                  padding: const EdgeInsets.only(right: 20),
+                  padding: const EdgeInsets.only(right: 22),
                   child: InkWell(
                     onTap: () => setState(() => _filter = i),
+                    borderRadius: BorderRadius.circular(6),
                     child: Container(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.only(bottom: 10, top: 2),
                       decoration: BoxDecoration(
                         border: Border(
                           bottom: BorderSide(
                             color: _filter == i
                                 ? c.primary
                                 : Colors.transparent,
-                            width: 2,
+                            width: 2.2,
                           ),
                         ),
                       ),
@@ -153,30 +174,45 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
           ),
           Divider(color: c.borderHairline, height: 1),
           const SizedBox(height: 18),
-          JagaVolcanoCard(
-            report: report,
-            onOpenDetail: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      ReportDetailScreen(controller: widget.controller),
+          JagaAnimatedSwitcher(
+            durationMs: 180,
+            child: JagaVolcanoCard(
+              key: ValueKey(report.id),
+              report: report,
+              onOpenDetail: () {
+                Navigator.of(context).push(
+                  jagaPageRoute<void>(
+                    context,
+                    ReportDetailScreen(
+                      controller: widget.controller,
+                      report: report,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+          JagaSectionCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            radius: 22,
+            child: Column(
+              children: [
+                _ActionRow(
+                  icon: Icons.map_outlined,
+                  title: 'Peta gunung api dan posko publik',
+                  subtitle: 'Tampilan peta atau daftar tanpa akun',
+                  onTap: () => widget.onSwitchTab(1),
                 ),
-              );
-            },
-          ),
-          const SizedBox(height: 18),
-          _ActionRow(
-            icon: Icons.map_outlined,
-            title: 'Peta gunung api dan posko publik',
-            subtitle: 'Tampilan peta atau daftar tanpa akun',
-            onTap: () => widget.onSwitchTab(1),
-          ),
-          Divider(color: c.borderHairline, height: 1),
-          _ActionRow(
-            icon: Icons.menu_book_outlined,
-            title: 'Panduan dan kontak kesiapsiagaan',
-            subtitle: 'Tersimpan offline untuk dibaca kapan saja',
-            onTap: () => widget.onSwitchTab(2),
+                Divider(color: c.borderHairline, height: 1),
+                _ActionRow(
+                  icon: Icons.menu_book_outlined,
+                  title: 'Panduan dan kontak kesiapsiagaan',
+                  subtitle: 'Tersimpan offline untuk dibaca kapan saja',
+                  onTap: () => widget.onSwitchTab(2),
+                ),
+              ],
+            ),
           ),
         ],
       ),

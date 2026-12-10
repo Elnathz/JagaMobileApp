@@ -50,6 +50,14 @@ void main() {
         expect(find.text('Keluarga'), findsNothing);
         expect(find.text('Budi Santoso'), findsNothing);
 
+        // Filter tab switches volcano report cleanly
+        await tester.tap(find.text('Terbaru'));
+        await tester.pumpAndSettle();
+        expect(find.text('Gunung Semeru'), findsOneWidget);
+        await tester.tap(find.text('Terdekat'));
+        await tester.pumpAndSettle();
+        expect(find.text('Gunung Merapi'), findsOneWidget);
+
         // Navigate to Peta and toggle accessible list fallback
         await tester.tap(find.text('Peta'));
         await tester.pumpAndSettle();

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
 import '../maps/volcano_map_screen.dart';
@@ -34,7 +35,13 @@ class _WargaShellState extends State<WargaShell> {
 
     return Scaffold(
       extendBody: true,
-      body: IndexedStack(index: _tabIndex, children: pages),
+      body: JagaAnimatedSwitcher(
+        durationMs: 170,
+        child: KeyedSubtree(
+          key: ValueKey('warga-tab-$_tabIndex'),
+          child: pages[_tabIndex],
+        ),
+      ),
       bottomNavigationBar: JagaFloatingNavBar(
         currentIndex: _tabIndex,
         onTap: (i) => setState(() => _tabIndex = i),
@@ -236,8 +243,9 @@ class _WargaHomeTab extends StatelessWidget {
             report: report,
             onOpenDetail: () {
               Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => ReportDetailScreen(controller: controller),
+                jagaPageRoute<void>(
+                  context,
+                  ReportDetailScreen(controller: controller),
                 ),
               );
             },
@@ -356,10 +364,18 @@ class _FamilyTab extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(member.name, style: tt.titleMedium),
-                        Text(member.ageBand, style: tt.bodySmall),
+                        JagaInitialAvatar(name: member.name, size: 38),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(member.name, style: tt.titleMedium),
+                              Text(member.ageBand, style: tt.bodySmall),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),

@@ -6,15 +6,16 @@ import '../../shared/models/jaga_models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
 class ReportDetailScreen extends StatelessWidget {
-  const ReportDetailScreen({super.key, required this.controller});
+  const ReportDetailScreen({super.key, required this.controller, this.report});
 
   final AppController controller;
+  final VolcanoReport? report;
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final report = controller.primaryReport;
+    final currentReport = report ?? controller.primaryReport;
     final canAck = controller.session?.role == JagaRole.warga;
 
     return AnimatedBuilder(
@@ -27,71 +28,128 @@ class ReportDetailScreen extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
               JagaSectionCard(
+                padding: EdgeInsets.zero,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            report.cycleVersionLabel,
-                            style: tt.labelLarge?.copyWith(color: c.primary),
-                          ),
-                        ),
-                        Text(report.distanceLabel, style: tt.bodySmall),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(report.volcanoName, style: tt.headlineMedium),
-                    const SizedBox(height: 12),
-                    Container(
+                    SizedBox(
+                      height: 148,
                       width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: c.neutralTint,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: c.borderHairline),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Stack(
+                        fit: StackFit.expand,
                         children: [
-                          Text('Status aktivitas resmi', style: tt.bodySmall),
-                          const SizedBox(height: 4),
-                          Text(report.activityLevelText, style: tt.titleMedium),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(report.summaryText, style: tt.bodyMedium),
-                    const SizedBox(height: 16),
-                    Text('Arahan kesiapsiagaan', style: tt.titleMedium),
-                    const SizedBox(height: 10),
-                    for (final rec in report.recommendations)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(top: 7),
-                              child: Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: c.primary,
-                                  shape: BoxShape.circle,
+                          Hero(
+                            tag: 'volcano-hero-${currentReport.id}',
+                            child: Image.asset(
+                              'assets/illustrations/hero_merapi_editorial.jpg',
+                              fit: BoxFit.cover,
+                              alignment: const Alignment(0, -0.15),
+                            ),
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 48,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [c.card.withValues(alpha: 0), c.card],
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(child: Text(rec, style: tt.bodyMedium)),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    JagaSourceFooter(
-                      sourceText: report.sourceLabel,
-                      asOfText: report.asOfLabel,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  currentReport.cycleVersionLabel,
+                                  style: tt.labelLarge?.copyWith(
+                                    color: c.primary,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                currentReport.distanceLabel,
+                                style: tt.bodySmall,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            currentReport.volcanoName,
+                            style: tt.headlineMedium,
+                          ),
+                          const SizedBox(height: 12),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: c.neutralTint,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: c.borderHairline),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Status aktivitas resmi',
+                                  style: tt.bodySmall,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  currentReport.activityLevelText,
+                                  style: tt.titleMedium,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(currentReport.summaryText, style: tt.bodyMedium),
+                          const SizedBox(height: 16),
+                          Text('Arahan kesiapsiagaan', style: tt.titleMedium),
+                          const SizedBox(height: 10),
+                          for (final rec in currentReport.recommendations)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 7),
+                                    child: Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: c.primary,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(rec, style: tt.bodyMedium),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          JagaSourceFooter(
+                            sourceText: currentReport.sourceLabel,
+                            asOfText: currentReport.asOfLabel,
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -108,7 +166,7 @@ class ReportDetailScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Catatan berlaku untuk Keluarga Budi Santoso pada ${report.cycleVersionLabel}.',
+                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Catatan berlaku untuk Keluarga Budi Santoso pada ${currentReport.cycleVersionLabel}.',
                         style: tt.bodyMedium,
                       ),
                       const SizedBox(height: 14),

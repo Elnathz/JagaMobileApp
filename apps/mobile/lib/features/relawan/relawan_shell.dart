@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
@@ -28,7 +29,13 @@ class _RelawanShellState extends State<RelawanShell> {
 
     return Scaffold(
       extendBody: true,
-      body: IndexedStack(index: _tabIndex, children: pages),
+      body: JagaAnimatedSwitcher(
+        durationMs: 170,
+        child: KeyedSubtree(
+          key: ValueKey('relawan-tab-$_tabIndex'),
+          child: pages[_tabIndex],
+        ),
+      ),
       bottomNavigationBar: JagaFloatingNavBar(
         currentIndex: _tabIndex,
         onTap: (i) => setState(() => _tabIndex = i),

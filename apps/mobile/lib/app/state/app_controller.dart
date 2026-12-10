@@ -23,6 +23,7 @@ class AppController extends ChangeNotifier {
   AppSession? get session => _session;
 
   VolcanoReport get primaryReport => repository.getPrimaryReport();
+  List<VolcanoReport> get publicReports => repository.getPublicReports();
   List<ShelterSite> get verifiedSites => repository.getVerifiedSites();
   List<GuideItem> get offlineGuides => repository.getOfflineGuides();
   List<VolunteerTask> get volunteerTasks => repository.getVolunteerTasks();

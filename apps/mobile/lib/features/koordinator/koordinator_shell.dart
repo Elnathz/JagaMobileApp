@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
@@ -32,7 +33,13 @@ class _KoordinatorShellState extends State<KoordinatorShell> {
 
     return Scaffold(
       extendBody: true,
-      body: IndexedStack(index: _tabIndex, children: pages),
+      body: JagaAnimatedSwitcher(
+        durationMs: 170,
+        child: KeyedSubtree(
+          key: ValueKey('koordinator-tab-$_tabIndex'),
+          child: pages[_tabIndex],
+        ),
+      ),
       bottomNavigationBar: JagaFloatingNavBar(
         currentIndex: _tabIndex,
         onTap: (i) => setState(() => _tabIndex = i),
@@ -306,10 +313,23 @@ class _CoordinatorRosterTab extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text(person.name, style: tt.titleMedium),
-                    Text(
-                      '${person.dusunRt}, ${person.householdName}',
-                      style: tt.bodySmall,
+                    Row(
+                      children: [
+                        JagaInitialAvatar(name: person.name, size: 38),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(person.name, style: tt.titleMedium),
+                              Text(
+                                '${person.dusunRt}, ${person.householdName}',
+                                style: tt.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 6),
                     Text(person.whereaboutsDetail, style: tt.bodyMedium),

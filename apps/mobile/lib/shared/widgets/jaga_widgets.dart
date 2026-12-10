@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/theme/jaga_tokens.dart';
 import '../data/merapi_fixture_repository.dart';
 import '../models/jaga_models.dart';
+import 'jaga_motion.dart';
 
 class JagaLogoMark extends StatelessWidget {
   const JagaLogoMark({super.key, this.size = 76, this.borderRadius = 22});
@@ -156,13 +157,6 @@ class JagaSectionCard extends StatelessWidget {
         color: c.card,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: c.borderHairline),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
       ),
       child: Material(
         type: MaterialType.transparency,
@@ -218,6 +212,7 @@ class JagaVolcanoCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
       width: double.infinity,
@@ -227,9 +222,10 @@ class JagaVolcanoCard extends StatelessWidget {
         border: Border.all(color: c.borderHairline),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
+            color: const Color(0xFF0F172A)
+                .withValues(alpha: isDark ? 0.25 : 0.06),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
           ),
         ],
       ),
@@ -237,102 +233,170 @@ class JagaVolcanoCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Minimalist Cobalt mountain silhouette banner
           SizedBox(
-            height: 82,
+            height: 136,
             width: double.infinity,
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [c.brandTint, c.card],
+                Hero(
+                  tag: 'volcano-hero-${report.id}',
+                  child: Image.asset(
+                    'assets/illustrations/hero_merapi_editorial.jpg',
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -0.15),
+                  ),
+                ),
+                if (isDark)
+                  Container(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.42),
+                  ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 52,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          c.card.withValues(alpha: 0.0),
+                          c.card.withValues(alpha: 0.92),
+                          c.card,
+                        ],
+                      ),
                     ),
                   ),
                 ),
-                CustomPaint(painter: _MountainSilhouettePainter(c.primary)),
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.card.withValues(alpha: 0.90),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: c.borderHairline.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    child: Text(
+                      report.distanceLabel,
+                      style: tt.bodySmall?.copyWith(
+                        color: c.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 4,
-                  alignment: WrapAlignment.spaceBetween,
+                Row(
                   children: [
-                    Text(
-                      'Informasi MAGMA',
-                      style: tt.labelLarge?.copyWith(color: c.primary),
+                    JagaStatusDot(
+                      label: 'Informasi MAGMA',
+                      color: c.primary,
+                      textStyle: tt.labelMedium?.copyWith(
+                        color: c.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
+                    const Spacer(),
                     Text(
-                      report.distanceLabel,
-                      style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                      report.cycleVersionLabel,
+                      style: tt.bodySmall?.copyWith(color: c.textMuted),
                     ),
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text(report.volcanoName, style: tt.headlineMedium),
-                Divider(color: c.borderHairline, height: 24),
-                Wrap(
-                  spacing: 16,
-                  runSpacing: 12,
-                  children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        minWidth: 130,
-                        maxWidth: 200,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Status aktivitas', style: tt.bodySmall),
-                          const SizedBox(height: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
+                Text(
+                  report.volcanoName,
+                  style: tt.headlineMedium?.copyWith(letterSpacing: -0.5),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.surfaceSecondary.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: c.borderHairline),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final narrow = constraints.maxWidth < 250;
+                      if (narrow) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _MetricCell(
+                              label: 'Status aktivitas',
+                              value: report.activityLevelText,
                             ),
-                            decoration: BoxDecoration(
-                              color: c.neutralTint,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: c.borderHairline),
+                            Divider(color: c.borderHairline, height: 18),
+                            _MetricCell(
+                              label: 'Waktu terbit',
+                              value: report.issuedAtLabel,
                             ),
-                            child: Text(
-                              report.activityLevelText,
-                              style: tt.labelMedium?.copyWith(
-                                color: c.textPrimary,
+                          ],
+                        );
+                      }
+                      return IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: _MetricCell(
+                                label: 'Status aktivitas',
+                                value: report.activityLevelText,
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 110),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Waktu terbit', style: tt.bodySmall),
-                          const SizedBox(height: 8),
-                          Text(report.issuedAtLabel, style: tt.titleMedium),
-                        ],
-                      ),
-                    ),
-                  ],
+                            VerticalDivider(
+                              color: c.borderHairline,
+                              width: 24,
+                              thickness: 1,
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: _MetricCell(
+                                label: 'Waktu terbit',
+                                value: report.issuedAtLabel,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
                     onPressed: onOpenDetail,
-                    child: const Text('Lihat detail laporan'),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text('Lihat detail laporan'),
+                        SizedBox(width: 8),
+                        Icon(Icons.arrow_forward, size: 18),
+                      ],
+                    ),
                   ),
                 ),
                 JagaSourceFooter(
@@ -348,39 +412,28 @@ class JagaVolcanoCard extends StatelessWidget {
   }
 }
 
-class _MountainSilhouettePainter extends CustomPainter {
-  _MountainSilhouettePainter(this.color);
-  final Color color;
+class _MetricCell extends StatelessWidget {
+  const _MetricCell({required this.label, required this.value});
+
+  final String label;
+  final String value;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final back = Paint()..color = color.withValues(alpha: 0.08);
-    final front = Paint()..color = color.withValues(alpha: 0.13);
-
-    final p1 = Path()
-      ..moveTo(0, size.height)
-      ..lineTo(size.width * 0.18, size.height * 0.34)
-      ..lineTo(size.width * 0.42, size.height * 0.65)
-      ..lineTo(size.width * 0.68, size.height * 0.22)
-      ..lineTo(size.width, size.height * 0.56)
-      ..lineTo(size.width, size.height)
-      ..close();
-    canvas.drawPath(p1, back);
-
-    final p2 = Path()
-      ..moveTo(0, size.height)
-      ..lineTo(size.width * 0.30, size.height * 0.52)
-      ..lineTo(size.width * 0.54, size.height * 0.28)
-      ..lineTo(size.width * 0.84, size.height * 0.72)
-      ..lineTo(size.width, size.height * 0.64)
-      ..lineTo(size.width, size.height)
-      ..close();
-    canvas.drawPath(p2, front);
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: tt.bodySmall?.copyWith(color: c.textMuted)),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          style: tt.labelLarge?.copyWith(color: c.textPrimary, height: 1.35),
+        ),
+      ],
+    );
   }
-
-  @override
-  bool shouldRepaint(covariant _MountainSilhouettePainter oldDelegate) =>
-      oldDelegate.color != color;
 }
 
 class JagaNavItem {
@@ -410,40 +463,52 @@ class JagaFloatingNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
         child: RepaintBoundary(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(28),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                decoration: BoxDecoration(
-                  color: c.card.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: c.borderHairline),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(30),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF0F172A)
+                      .withValues(alpha: isDark ? 0.35 : 0.10),
+                  blurRadius: 28,
+                  offset: const Offset(0, 10),
                 ),
-                child: Row(
-                  children: [
-                    for (var i = 0; i < items.length; i++)
-                      Expanded(
-                        child: _NavButton(
-                          item: items[i],
-                          selected: i == currentIndex,
-                          onTap: () => onTap(i),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.card.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(
+                      color: c.borderHairline.withValues(alpha: 0.75),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < items.length; i++)
+                        Expanded(
+                          child: _NavButton(
+                            item: items[i],
+                            selected: i == currentIndex,
+                            onTap: () => onTap(i),
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -472,36 +537,41 @@ class _NavButton extends StatelessWidget {
       button: true,
       selected: selected,
       label: item.label,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 48),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected ? c.brandTint : Colors.transparent,
-            borderRadius: BorderRadius.circular(22),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                selected ? item.activeIcon : item.icon,
-                size: 22,
-                color: selected ? c.primary : c.textMuted,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected ? c.primary : c.textSecondary,
+      child: Center(
+        heightFactor: 1.0,
+        child: JagaTapScale(
+          onTap: onTap,
+          pressedScale: 0.94,
+          child: AnimatedContainer(
+            duration: JagaMotionScope.duration(context, 160),
+            curve: Curves.easeOutCubic,
+            constraints: const BoxConstraints(minHeight: 48, minWidth: 68),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: selected ? c.brandTint : Colors.transparent,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  selected ? item.activeIcon : item.icon,
+                  size: 21,
+                  color: selected ? c.primary : c.textMuted,
                 ),
-              ),
-            ],
+                const SizedBox(height: 2),
+                Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? c.primary : c.textSecondary,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

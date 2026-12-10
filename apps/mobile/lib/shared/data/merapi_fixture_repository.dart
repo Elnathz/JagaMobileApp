@@ -9,6 +9,7 @@ abstract class JagaRepository {
   });
 
   VolcanoReport getPrimaryReport();
+  List<VolcanoReport> getPublicReports();
   List<ShelterSite> getVerifiedSites();
   List<GuideItem> getOfflineGuides();
   List<ResidentProfile> getScopedResidents(JagaRole role);
@@ -186,6 +187,44 @@ class InMemoryJagaFixtureRepository implements JagaRepository {
       cycleVersionLabel: 'Siklus Informasi 02',
       asOfLabel: 'Diperbarui 10 Des, 09.20 WIB',
     );
+  }
+
+  @override
+  List<VolcanoReport> getPublicReports() {
+    final merapi = getPrimaryReport();
+    return [
+      merapi,
+      const VolcanoReport(
+        id: 'rep-slamet-v1',
+        volcanoName: 'Gunung Slamet',
+        distanceLabel: 'Jarak 142 km garis lurus',
+        activityLevelText: 'Tidak tersedia pada data ini',
+        issuedAtLabel: 'Tidak tersedia',
+        sourceLabel: 'MAGMA Indonesia, PVMBG',
+        summaryText: 'Informasi aktivitas Gunung Slamet ditampilkan langsung dari kanal resmi PVMBG saat sinkronisasi aktif. Data tersimpan di perangkat hanya sebagai acuan kesiapsiagaan lokal.',
+        recommendations: [
+          'Pantau pembaruan resmi PVMBG dan BPBD setempat untuk informasi status terbaru.',
+          'Gunakan panduan kesiapsiagaan offline sebagai bahan edukasi keluarga.',
+        ],
+        cycleVersionLabel: 'Pemantauan Publik',
+        asOfLabel: 'Diperbarui 10 Des, 09.20 WIB',
+      ),
+      const VolcanoReport(
+        id: 'rep-semeru-v1',
+        volcanoName: 'Gunung Semeru',
+        distanceLabel: 'Jarak 238 km garis lurus',
+        activityLevelText: 'Tidak tersedia pada data ini',
+        issuedAtLabel: 'Tidak tersedia',
+        sourceLabel: 'MAGMA Indonesia, PVMBG',
+        summaryText: 'Informasi pembaruan terbaru Gunung Semeru diambil melalui cache server dari sumber resmi PVMBG ketika koneksi tersedia.',
+        recommendations: [
+          'Ikuti arahan resmi PVMBG dan pemerintah daerah setempat.',
+          'Jangan mengandalkan data tersimpan lama sebagai status bahaya terkini.',
+        ],
+        cycleVersionLabel: 'Pemantauan Publik',
+        asOfLabel: 'Diperbarui 10 Des, 09.20 WIB',
+      ),
+    ];
   }
 
   @override
