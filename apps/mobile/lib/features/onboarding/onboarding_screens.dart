@@ -5,21 +5,22 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
-import '../../shared/data/merapi_fixture_repository.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
-/// Unified 1.75s choreographed opening scene: Splash -> Welcome in one smooth
+/// Unified choreographed opening scene: Splash -> Welcome in one smooth
 /// flow with zero double-logo ghosting, respecting reduced-motion settings.
 class OnboardingEntranceScreen extends StatefulWidget {
   const OnboardingEntranceScreen({
     super.key,
+    required this.controller,
     required this.onOpenLogin,
     required this.onOpenGuest,
     this.skipAnimation = false,
     this.onAnimationComplete,
   });
 
+  final AppController controller;
   final VoidCallback onOpenLogin;
   final VoidCallback onOpenGuest;
   final bool skipAnimation;
@@ -103,19 +104,12 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
           return AnimatedBuilder(
             animation: _ctrl,
             builder: (context, _) {
-              // Phase 1 (0.00 - 0.28): Logo enters center + subtle topo ripples
               final logoIn = _interval(0.0, 0.28, Curves.easeOutQuart);
               final ringExpand = _interval(0.06, 0.42, Curves.easeOutCubic);
               final ringFade = 1.0 - _interval(0.48, 0.72, Curves.easeInCubic);
-
-              // Phase 2 (0.20 - 0.45): Wordmark + tagline stagger up
               final wordmarkIn = _interval(0.20, 0.44, Curves.easeOutCubic);
               final taglineIn = _interval(0.28, 0.50, Curves.easeOutCubic);
-
-              // Phase 3 (0.50 - 0.90): Brand glides up while Cobalt sheet rises
               final sheetRise = _interval(0.50, 0.90, Curves.easeOutQuart);
-
-              // Phase 4 (0.68 - 1.00): Staggered reveal inside Cobalt sheet
               final titleIn = _interval(0.66, 0.88, Curves.easeOutCubic);
               final ctaIn = _interval(0.76, 0.98, Curves.easeOutCubic);
 
@@ -130,7 +124,6 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Subtle corner Cobalt aura
                     Positioned(
                       top: -110,
                       right: -90,
@@ -146,7 +139,19 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
                         ),
                       ),
                     ),
-                    // Centered -> Upper-Third Brand Block (single continuous element)
+                    if (widget.controller.isFixtureMode)
+                      Positioned(
+                        top: 0,
+                        left: 16,
+                        right: 16,
+                        child: SafeArea(
+                          bottom: false,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: const JagaSimulationBanner(compact: true),
+                          ),
+                        ),
+                      ),
                     SafeArea(
                       bottom: false,
                       child: Center(
@@ -161,7 +166,6 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
                                 child: Stack(
                                   alignment: Alignment.center,
                                   children: [
-                                    // Two calm expanding topo contour rings
                                     if (ringFade > 0.01) ...[
                                       Opacity(
                                         opacity:
@@ -244,7 +248,6 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
                         ),
                       ),
                     ),
-                    // Rising Cobalt Topographic Sheet (02 Selamat Datang)
                     Align(
                       alignment: Alignment.bottomCenter,
                       child: Transform.translate(
@@ -379,8 +382,7 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
                                               const SizedBox(height: 18),
                                               Center(
                                                 child: Text(
-                                                  InMemoryJagaFixtureRepository
-                                                      .officialDisclaimer,
+                                                  jagaOfficialDisclaimer,
                                                   textAlign: TextAlign.center,
                                                   style: tt.bodySmall?.copyWith(
                                                     color: Colors.white
@@ -431,8 +433,8 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _accountCtrl = TextEditingController(text: 'budi.umbulharjo');
-  final _passwordCtrl = TextEditingController(text: 'jaga-umbulharjo');
+  final _accountCtrl = TextEditingController(text: 'warga');
+  final _passwordCtrl = TextEditingController(text: 'simulasi-jaga-2026');
   bool _obscure = true;
 
   @override
@@ -444,15 +446,15 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _submit() async {
     await widget.controller.signIn(
-      accountId: _accountCtrl.text,
+      username: _accountCtrl.text,
       password: _passwordCtrl.text,
     );
   }
 
-  void _fillAccount(String id, String pass) {
+  void _fillAccount(String username) {
     setState(() {
-      _accountCtrl.text = id;
-      _passwordCtrl.text = pass;
+      _accountCtrl.text = username;
+      _passwordCtrl.text = 'simulasi-jaga-2026';
     });
   }
 
@@ -475,7 +477,7 @@ class _LoginScreenState extends State<LoginScreen> {
               Text('Cara Mendapatkan Akun', style: tt.titleLarge),
               const SizedBox(height: 10),
               Text(
-                'Akun JAGA tidak menggunakan pendaftaran mandiri untuk menjaga cakupan data wilayah. Hubungi koordinator Desa Umbulharjo untuk memperoleh ID akun dan kata sandi sementara.',
+                'Akun JAGA tidak menggunakan pendaftaran mandiri untuk menjaga cakupan data wilayah. Hubungi koordinator komunitas terdaftar untuk memperoleh ID akun dan kata sandi sementara.',
                 style: tt.bodyMedium,
               ),
               const SizedBox(height: 16),
@@ -550,7 +552,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Gunakan akun yang diberikan koordinator Desa Umbulharjo.',
+                                'Gunakan akun yang disediakan koordinator komunitas. Hak akses ditentukan server.',
                                 style: tt.bodyMedium?.copyWith(
                                   color: Colors.white.withValues(alpha: 0.9),
                                 ),
@@ -584,10 +586,14 @@ class _LoginScreenState extends State<LoginScreen> {
                     top: Radius.circular(28),
                   ),
                 ),
-                padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+                padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (widget.controller.isFixtureMode) ...[
+                      const JagaSimulationBanner(compact: true),
+                      const SizedBox(height: 16),
+                    ],
                     Text('ID Akun', style: tt.labelLarge),
                     const SizedBox(height: 8),
                     TextField(
@@ -607,7 +613,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       obscureText: _obscure,
                       onSubmitted: (_) => _submit(),
                       decoration: InputDecoration(
-                        hintText: 'Masukkan kata sandi',
+                        hintText: 'Minimal 12 karakter',
                         suffixIcon: IconButton(
                           tooltip: _obscure ? 'Tampilkan sandi' : 'Sembunyikan',
                           onPressed: () => setState(() => _obscure = !_obscure),
@@ -678,41 +684,44 @@ class _LoginScreenState extends State<LoginScreen> {
                       label: 'Cara Mendapatkan Akun',
                       onTap: () => _showAccountProvisionInfo(context),
                     ),
-                    const SizedBox(height: 18),
-                    Text(
-                      'Uji cepat akun lokal',
-                      style: tt.bodySmall?.copyWith(color: c.textSecondary),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ActionChip(
-                          label: const Text('Warga · Budi'),
-                          onPressed: () => _fillAccount(
-                            'budi.umbulharjo',
-                            'jaga-umbulharjo',
+                    if (widget.controller.isFixtureMode) ...[
+                      const SizedBox(height: 18),
+                      Text(
+                        'Akun uji SIMULASI (bukan pemilih peran produksi)',
+                        style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          ActionChip(
+                            label: const Text('warga'),
+                            onPressed: () => _fillAccount('warga'),
                           ),
-                        ),
-                        ActionChip(
-                          label: const Text('Relawan · Rina'),
-                          onPressed: () =>
-                              _fillAccount('rina.relawan', 'jaga-relawan'),
-                        ),
-                        ActionChip(
-                          label: const Text('Koordinator · Hendra'),
-                          onPressed: () => _fillAccount(
-                            'hendra.koordinator',
-                            'jaga-koordinator',
+                          ActionChip(
+                            label: const Text('relawan'),
+                            onPressed: () => _fillAccount('relawan'),
                           ),
-                        ),
-                      ],
-                    ),
+                          ActionChip(
+                            label: const Text('posko'),
+                            onPressed: () => _fillAccount('posko'),
+                          ),
+                          ActionChip(
+                            label: const Text('koor_rt'),
+                            onPressed: () => _fillAccount('koor_rt'),
+                          ),
+                          ActionChip(
+                            label: const Text('koor_desa'),
+                            onPressed: () => _fillAccount('koor_desa'),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     Center(
                       child: Text(
-                        'Masuk pertama kali memerlukan koneksi internet.\n${InMemoryJagaFixtureRepository.officialDisclaimer}',
+                        'Masuk pertama kali memerlukan koneksi internet.\n$jagaOfficialDisclaimer',
                         textAlign: TextAlign.center,
                         style: tt.bodySmall,
                       ),

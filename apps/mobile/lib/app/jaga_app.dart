@@ -1,12 +1,14 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/models/models.dart';
+import '../core/providers/core_providers.dart';
+import '../core/repository/jaga_repository.dart';
 import '../features/guest/guest_shell.dart';
 import '../features/koordinator/koordinator_shell.dart';
 import '../features/onboarding/onboarding_screens.dart';
 import '../features/relawan/relawan_shell.dart';
 import '../features/warga/warga_shell.dart';
-import '../shared/data/merapi_fixture_repository.dart';
-import '../shared/models/jaga_models.dart';
 import '../shared/widgets/jaga_motion.dart';
 import 'state/app_controller.dart';
 import 'theme/jaga_theme.dart';
@@ -32,17 +34,17 @@ class _JagaScrollBehavior extends MaterialScrollBehavior {
   }
 }
 
-class JagaApp extends StatefulWidget {
+class JagaApp extends ConsumerStatefulWidget {
   const JagaApp({super.key, this.repository, this.skipSplash = false});
 
-  final JagaUiFixtureSource? repository;
+  final JagaRepository? repository;
   final bool skipSplash;
 
   @override
-  State<JagaApp> createState() => _JagaAppState();
+  ConsumerState<JagaApp> createState() => _JagaAppState();
 }
 
-class _JagaAppState extends State<JagaApp> {
+class _JagaAppState extends ConsumerState<JagaApp> {
   late final AppController _controller;
   _AuthScreen _screen = _AuthScreen.welcome;
   late bool _hasPlayedOpening;
@@ -50,9 +52,9 @@ class _JagaAppState extends State<JagaApp> {
   @override
   void initState() {
     super.initState();
-    _controller = AppController(
-      repository: widget.repository ?? InMemoryJagaFixtureRepository(),
-    );
+    final JagaRepository repo =
+        widget.repository ?? ref.read(jagaRepositoryProvider);
+    _controller = AppController(repository: repo);
     _hasPlayedOpening = widget.skipSplash;
   }
 
@@ -63,27 +65,45 @@ class _JagaAppState extends State<JagaApp> {
   }
 
   Widget _buildHome() {
-    final session = _controller.session;
-    if (session != null) {
-      return switch (session.role) {
-        JagaRole.guest => GuestShell(
+    if (_controller.isAuthenticated) {
+      return switch (_controller.session.role) {
+        UserRole.warga => WargaShell(controller: _controller),
+        UserRole.relawan => RelawanShell(controller: _controller),
+        UserRole.petugasPosko => RelawanShell(
+          controller: _controller,
+          initialTab: 1,
+        ),
+        UserRole.koordinatorRt ||
+        UserRole.koordinatorDesa => KoordinatorShell(controller: _controller),
+        UserRole.guest => GuestShell(
           controller: _controller,
           onRequestLogin: () {
-            _controller.signOut();
+            _controller.leaveGuestView();
             setState(() {
               _hasPlayedOpening = true;
               _screen = _AuthScreen.login;
             });
           },
         ),
-        JagaRole.warga => WargaShell(controller: _controller),
-        JagaRole.relawan => RelawanShell(controller: _controller),
-        JagaRole.koordinator => KoordinatorShell(controller: _controller),
       };
+    }
+
+    if (_controller.inGuestView) {
+      return GuestShell(
+        controller: _controller,
+        onRequestLogin: () {
+          _controller.leaveGuestView();
+          setState(() {
+            _hasPlayedOpening = true;
+            _screen = _AuthScreen.login;
+          });
+        },
+      );
     }
 
     return switch (_screen) {
       _AuthScreen.welcome => OnboardingEntranceScreen(
+        controller: _controller,
         skipAnimation: _hasPlayedOpening,
         onAnimationComplete: () => _hasPlayedOpening = true,
         onOpenLogin: () => setState(() {
@@ -97,7 +117,10 @@ class _JagaAppState extends State<JagaApp> {
       ),
       _AuthScreen.login => LoginScreen(
         controller: _controller,
-        onBack: () => setState(() => _screen = _AuthScreen.welcome),
+        onBack: () {
+          _controller.clearError();
+          setState(() => _screen = _AuthScreen.welcome);
+        },
         onOpenGuest: () => _controller.enterGuestMode(),
       ),
     };
@@ -109,6 +132,11 @@ class _JagaAppState extends State<JagaApp> {
       animation: _controller,
       builder: (context, _) {
         final home = _buildHome();
+        final routeKey = _controller.isAuthenticated
+            ? 'auth-${_controller.session.role.name}'
+            : _controller.inGuestView
+            ? 'guest'
+            : 'anon-${_screen.name}';
         return JagaMotionScope(
           reducedMotion: _controller.reducedMotion,
           child: MaterialApp(
@@ -123,12 +151,7 @@ class _JagaAppState extends State<JagaApp> {
               duration: JagaMotionScope.duration(context, 220),
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
-              child: KeyedSubtree(
-                key: ValueKey(
-                  '${_controller.session?.role ?? "anon"}-${_screen.name}',
-                ),
-                child: home,
-              ),
+              child: KeyedSubtree(key: ValueKey(routeKey), child: home),
             ),
           ),
         );

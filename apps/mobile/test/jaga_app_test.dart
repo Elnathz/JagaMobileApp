@@ -1,103 +1,102 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
-import 'package:jaga_mobile/shared/data/merapi_fixture_repository.dart';
+import 'package:jaga_mobile/core/models/models.dart';
+import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:material_ui/material_ui.dart';
+
+Widget _wrapApp(FakeJagaRepository repo) {
+  return ProviderScope(child: JagaApp(repository: repo, skipSplash: true));
+}
 
 void main() {
-  group('JAGA v0.5 Core Flows & Safety Rules', () {
+  group('JAGA v0.5 Core Flows, JagaRepository Wiring & Safety Rules', () {
     testWidgets(
-      'Welcome shows real JAGA logo, Merapi-safe disclaimer, no demo/contoh slop',
+      'Welcome shows real JAGA logo, SIMULASI banner, PVMBG disclaimer, and no real village/resident names',
       (tester) async {
-        await tester.pumpWidget(
-          JagaApp(
-            repository: InMemoryJagaFixtureRepository(),
-            skipSplash: true,
-          ),
-        );
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
         await tester.pumpAndSettle();
 
         expect(find.text('JAGA'), findsOneWidget);
         expect(find.text('Siaga Bencana Geologi'), findsOneWidget);
         expect(
+          find.byKey(const ValueKey('simulasi-mode-banner')),
+          findsOneWidget,
+        );
+        expect(
           find.text('JAGA bukan kanal peringatan resmi PVMBG.'),
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('jaga-logo-mark')), findsOneWidget);
-        expect(find.textContaining('Contoh'), findsNothing);
-        expect(find.textContaining('RT01-002'), findsNothing);
+        expect(find.textContaining('Umbulharjo'), findsNothing);
+        expect(find.textContaining('Budi Santoso'), findsNothing);
+        expect(find.textContaining('BPBD Sleman'), findsNothing);
       },
     );
 
     testWidgets(
-      'Guest mode has 3 tabs, shows Gunung Merapi status unavailable, no private roster, and map list fallback',
+      'Guest mode shows SIMULASI fixture attribution, 3 tabs, no private roster, and map list fallback',
       (tester) async {
-        await tester.pumpWidget(
-          JagaApp(
-            repository: InMemoryJagaFixtureRepository(),
-            skipSplash: true,
-          ),
-        );
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
         await tester.pumpAndSettle();
 
         await tester.tap(find.text('Akses Publik'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Gunung Merapi'), findsOneWidget);
-        expect(find.text('Tidak tersedia pada data ini'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('simulasi-mode-banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Gunung Simulasi Merapi'), findsOneWidget);
+        expect(
+          find.textContaining('SIMULASI – bukan data resmi PVMBG'),
+          findsOneWidget,
+        );
         expect(find.text('Beranda'), findsOneWidget);
         expect(find.text('Peta'), findsOneWidget);
         expect(find.text('Panduan'), findsOneWidget);
         expect(find.text('Keluarga'), findsNothing);
-        expect(find.text('Budi Santoso'), findsNothing);
+        expect(find.textContaining('Warga Simulasi'), findsNothing);
 
-        // Filter tab switches volcano report cleanly
-        await tester.tap(find.text('Terbaru'));
-        await tester.pumpAndSettle();
-        expect(find.text('Gunung Semeru'), findsOneWidget);
-        await tester.tap(find.text('Terdekat'));
-        await tester.pumpAndSettle();
-        expect(find.text('Gunung Merapi'), findsOneWidget);
-
-        // Navigate to Peta and toggle accessible list fallback
         await tester.tap(find.text('Peta'));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('map-view-toggle')), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
         await tester.pumpAndSettle();
-        expect(find.text('Posko Balai Desa Umbulharjo'), findsOneWidget);
+        expect(find.text('Posko Balai Desa Simulasi'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'Warga login shows 4 v0.5 tabs, Keluarga Budi Santoso, and safe info confirmation',
+      'Warga login binds to JagaRepository, enqueues ack, and runs manual syncNow from SyncCenterScreen',
       (tester) async {
-        await tester.pumpWidget(
-          JagaApp(
-            repository: InMemoryJagaFixtureRepository(),
-            skipSplash: true,
-          ),
-        );
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
         await tester.pumpAndSettle();
 
         await tester.tap(find.text('Masuk'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Buka Panduan Publik'), findsOneWidget);
-        expect(find.text('Cara Mendapatkan Akun'), findsOneWidget);
-
-        // Default preset or enter Warga account
         await tester.enterText(
           find.byKey(const ValueKey('login-account-field')),
-          'budi.umbulharjo',
+          'warga',
         );
         await tester.enterText(
           find.byKey(const ValueKey('login-password-field')),
-          'jaga-umbulharjo',
+          'simulasi-jaga-2026',
         );
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
-        expect(find.text('Desa Umbulharjo, Cangkringan'), findsOneWidget);
+        expect(find.text('Desa Simulasi Merapi'), findsOneWidget);
         expect(find.text('Beranda'), findsWidgets);
         expect(find.text('Peta'), findsOneWidget);
         expect(find.text('Keluarga'), findsOneWidget);
@@ -121,18 +120,87 @@ void main() {
         await tester.tap(ackBtn);
         await tester.pumpAndSettle();
         expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+
+        // Return to home and open SyncCenterScreen to trigger manual syncNow()
+        Navigator.of(tester.element(find.text('Detail Laporan'))).pop();
+        await tester.pumpAndSettle();
+        await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+        await tester.pumpAndSettle();
+        final openSyncBtn = find.byKey(
+          const ValueKey('open-sync-center-button'),
+        );
+        expect(openSyncBtn, findsOneWidget);
+        await tester.tap(openSyncBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('1 catatan tersimpan di perangkat'), findsOneWidget);
+        final syncBtn = find.byKey(const ValueKey('sync-now-button'));
+        expect(syncBtn, findsOneWidget);
+        await tester.tap(syncBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('sync-now-feedback')), findsOneWidget);
+        expect(find.textContaining('1 diterima'), findsOneWidget);
+        expect(find.text('0 catatan tersimpan di perangkat'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'Relawan Rapid Check-In starts unchecked by default and records per individual only',
+      'Rapid Check-In never shows false success on failure and preserves selection',
       (tester) async {
-        await tester.pumpWidget(
-          JagaApp(
-            repository: InMemoryJagaFixtureRepository(),
-            skipSplash: true,
-          ),
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+
+        // relawan does not hold verify_whereabouts capability in FakeJagaRepository
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'relawan',
         );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Posko'));
+        await tester.pumpAndSettle();
+
+        final checkButton = find.byKey(const ValueKey('rapid-checkin-submit'));
+        expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNull);
+
+        await tester.tap(find.text('Warga Simulasi 15'));
+        await tester.pumpAndSettle();
+        await tester.tap(checkButton);
+        await tester.pumpAndSettle();
+
+        // Must NOT show false success ("0 individu tercatat") and MUST keep selection
+        expect(
+          find.byKey(const ValueKey('rapid-checkin-receipt')),
+          findsNothing,
+        );
+        expect(find.textContaining('0 individu tercatat'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('rapid-checkin-error')),
+          findsOneWidget,
+        );
+        expect(find.text('Verifikasi kedatangan 1 individu'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Authorized posko Rapid Check-In starts unchecked and records per individual via JagaRepository',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
         await tester.pumpAndSettle();
 
         await tester.tap(find.text('Masuk'));
@@ -140,51 +208,48 @@ void main() {
 
         await tester.enterText(
           find.byKey(const ValueKey('login-account-field')),
-          'rina.relawan',
+          'posko',
         );
         await tester.enterText(
           find.byKey(const ValueKey('login-password-field')),
-          'jaga-relawan',
+          'simulasi-jaga-2026',
         );
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
-        expect(find.text('Tugas'), findsOneWidget);
-        expect(find.text('Posko'), findsOneWidget);
-        expect(find.text('QR'), findsOneWidget);
-        expect(find.text('Profil'), findsOneWidget);
-
-        await tester.tap(find.text('Posko'));
-        await tester.pumpAndSettle();
-
-        // Verify all checkboxes start unchecked
+        // Petugas posko lands directly on Posko Rapid Check-In tab
         final checkButton = find.byKey(const ValueKey('rapid-checkin-submit'));
         expect(checkButton, findsOneWidget);
         expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNull);
 
-        // Check Mbah Supardi physically observed
-        await tester.tap(find.text('Mbah Supardi'));
+        await tester.tap(find.text('Warga Simulasi 01'));
         await tester.pumpAndSettle();
 
         expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNotNull);
         await tester.tap(checkButton);
         await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('rapid-checkin-error')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('rapid-checkin-receipt')),
+          findsOneWidget,
+        );
         expect(
           find.textContaining('1 individu tercatat di perangkat'),
           findsOneWidget,
         );
+        // Selection cleared only after confirmed local save
+        expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNull);
       },
     );
 
     testWidgets(
-      'Koordinator sees independent cycle and operation counts without green Aman claim',
+      'Koordinator Desa sees synthetic SIMULASI-OP-01 counts, separate buckets, and no Aman claim',
       (tester) async {
-        await tester.pumpWidget(
-          JagaApp(
-            repository: InMemoryJagaFixtureRepository(),
-            skipSplash: true,
-          ),
-        );
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
         await tester.pumpAndSettle();
 
         await tester.tap(find.text('Masuk'));
@@ -192,33 +257,75 @@ void main() {
 
         await tester.enterText(
           find.byKey(const ValueKey('login-account-field')),
-          'hendra.koordinator',
+          'koor_desa',
         );
         await tester.enterText(
           find.byKey(const ValueKey('login-password-field')),
-          'jaga-koordinator',
+          'simulasi-jaga-2026',
         );
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
+        expect(
+          find.byKey(const ValueKey('simulasi-mode-banner')),
+          findsOneWidget,
+        );
         expect(find.text('Ringkasan'), findsWidgets);
-        expect(find.text('Warga'), findsOneWidget);
-        expect(find.text('Operasi'), findsOneWidget);
-        expect(find.text('Profil'), findsOneWidget);
         expect(find.text('7/12'), findsOneWidget);
         await tester.scrollUntilVisible(
-          find.text('Operasi Evakuasi Umbulharjo 01'),
+          find.text('Operasi Evakuasi SIMULASI-OP-01'),
           200,
         );
-        expect(find.text('Operasi Evakuasi Umbulharjo 01'), findsOneWidget);
+        expect(find.text('Operasi Evakuasi SIMULASI-OP-01'), findsOneWidget);
         expect(find.text('Belum diketahui'), findsOneWidget);
+        expect(find.text('Pengunjung luar daftar'), findsOneWidget);
         expect(find.text('Aman'), findsNothing);
       },
     );
 
     testWidgets(
-      'Profile switches Light/Dark theme and does not overflow on 320dp at 200% text scale',
+      'Expired offline lease locks private scope UI while keeping public report readable',
       (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'warga',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        // Simulate expired lease
+        repo.setLeaseStatusForTesting(LeaseStatus.expired);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('private-scope-locked-banner')),
+          findsOneWidget,
+        );
+        // Public volcano report remains readable
+        expect(find.text('Gunung Simulasi Merapi'), findsOneWidget);
+        // Private assistance action hidden while locked
+        expect(find.text('Ajukan Pendampingan'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Welcome renders cleanly on 320dp at 200% text scale without overflow',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
         tester.view.physicalSize = const Size(320, 740);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
@@ -229,10 +336,7 @@ void main() {
               size: Size(320, 740),
               textScaler: TextScaler.linear(2.0),
             ),
-            child: JagaApp(
-              repository: InMemoryJagaFixtureRepository(),
-              skipSplash: true,
-            ),
+            child: _wrapApp(repo),
           ),
         );
         await tester.pumpAndSettle();

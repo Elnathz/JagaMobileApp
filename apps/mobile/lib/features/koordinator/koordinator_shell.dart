@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
@@ -83,14 +84,45 @@ class _CoordinatorSummaryTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final op = controller.operationSnapshot;
-    final report = controller.primaryReport;
+    final dash = controller.dashboard;
+    final op = controller.activeOperation;
+    final report = controller.latestReport;
+    final residents = controller.scopedResidents;
+    final communityLabel =
+        controller.session.communityLabel ?? 'Komunitas terdaftar';
+
+    final shelterCount = residents
+        .where((r) => r.whereabouts == WhereaboutsStatus.verifiedShelter)
+        .length;
+    final assemblyCount = residents
+        .where((r) => r.whereabouts == WhereaboutsStatus.verifiedAssembly)
+        .length;
+    final departedCount = residents
+        .where((r) => r.whereabouts == WhereaboutsStatus.verifiedDeparted)
+        .length;
+    final transitCount = residents
+        .where((r) => r.whereabouts == WhereaboutsStatus.reportedInTransit)
+        .length;
+    final unknownCount = residents
+        .where((r) => r.whereabouts == WhereaboutsStatus.unknown)
+        .length;
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 10),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 10),
+          ],
           if (controller.isDrillMode)
             Container(
               margin: const EdgeInsets.only(bottom: 12),
@@ -111,12 +143,9 @@ class _CoordinatorSummaryTab extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Desa Umbulharjo, Cangkringan', style: tt.bodySmall),
+                    Text(communityLabel, style: tt.bodySmall),
                     Text('Ringkasan', style: tt.headlineMedium),
-                    Text(
-                      'Koordinator Hendra Wijaya, Kinahrejo dan Kaliadem',
-                      style: tt.bodySmall,
-                    ),
+                    Text(controller.roleDisplayName, style: tt.bodySmall),
                   ],
                 ),
               ),
@@ -142,10 +171,13 @@ class _CoordinatorSummaryTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(report.volcanoName, style: tt.titleLarge),
+                Text(
+                  report?.volcanoName ?? 'Belum ada data gunung api',
+                  style: tt.titleLarge,
+                ),
                 const SizedBox(height: 4),
                 Text(
-                  'Status aktivitas resmi ${report.activityLevelText}',
+                  'Status aktivitas ${report?.levelRaw ?? "Tidak tersedia pada data ini"}',
                   style: tt.bodyMedium,
                 ),
                 Divider(color: c.borderHairline, height: 22),
@@ -161,7 +193,7 @@ class _CoordinatorSummaryTab extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${op.cycleConfirmedHouseholds}/${op.cycleTotalHouseholds}',
+                          '${dash.confirmedHouseholds}/${dash.snapshotHouseholds}',
                           style: tt.displaySmall?.copyWith(color: c.primary),
                         ),
                       ],
@@ -170,8 +202,10 @@ class _CoordinatorSummaryTab extends StatelessWidget {
                   ],
                 ),
                 JagaSourceFooter(
-                  sourceText: report.sourceLabel,
-                  asOfText: op.asOfLabel,
+                  sourceText: report?.sourceLabel ?? 'Cache lokal',
+                  asOfText: dash.asOfUtc != null
+                      ? 'Per ${formatUtcTimestamp(dash.asOfUtc!)}'
+                      : null,
                 ),
               ],
             ),
@@ -181,30 +215,39 @@ class _CoordinatorSummaryTab extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                JagaStatusDot(label: 'Operasi aktif', color: c.primary),
+                JagaStatusDot(
+                  label: op != null
+                      ? 'Operasi aktif'
+                      : 'Belum ada operasi aktif',
+                  color: c.primary,
+                ),
                 const SizedBox(height: 8),
-                Text(op.name, style: tt.titleLarge),
-                Text(op.authorityRef, style: tt.bodySmall),
+                Text(
+                  op != null
+                      ? 'Operasi Evakuasi ${op.authorityRef}'
+                      : 'Tidak ada operasi evakuasi aktif',
+                  style: tt.titleLarge,
+                ),
+                if (op != null)
+                  Text(
+                    'Referensi otoritas ${op.authorityRef} (${op.authoritySource})',
+                    style: tt.bodySmall,
+                  ),
                 const SizedBox(height: 14),
                 Wrap(
                   spacing: 14,
                   runSpacing: 12,
                   children: [
-                    _BucketCount(label: 'Posko', count: op.verifiedShelter),
-                    _BucketCount(
-                      label: 'Titik kumpul',
-                      count: op.verifiedAssembly,
-                    ),
-                    _BucketCount(label: 'Berangkat', count: op.departed),
-                    _BucketCount(
-                      label: 'Perjalanan',
-                      count: op.reportedTransit,
-                    ),
+                    _BucketCount(label: 'Posko', count: shelterCount),
+                    _BucketCount(label: 'Titik kumpul', count: assemblyCount),
+                    _BucketCount(label: 'Berangkat', count: departedCount),
+                    _BucketCount(label: 'Perjalanan', count: transitCount),
                     _BucketCount(
                       label: 'Belum diketahui',
-                      count: op.unknown,
+                      count: unknownCount,
                       highlightColor: c.warningText,
                     ),
+                    _BucketCount(label: 'Pengunjung luar daftar', count: 0),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -286,59 +329,88 @@ class _CoordinatorRosterTab extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 10),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 10),
+          ],
           Text('Warga dan Prioritas', style: tt.headlineMedium),
           const SizedBox(height: 4),
           Text(
-            'Antrean prioritas pendampingan operasional Desa Umbulharjo, bukan triase medis.',
+            'Antrean prioritas pendampingan operasional, bukan triase medis.',
             style: tt.bodyMedium,
           ),
           const SizedBox(height: 16),
-          for (final person in residents)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: JagaSectionCard(
-                padding: const EdgeInsets.all(16),
-                radius: 20,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        JagaStatusDot(
-                          label: priorityLabel(person.priorityBand),
-                          color: priorityColor(context, person.priorityBand),
-                        ),
-                        Text(person.ageBand, style: tt.bodySmall),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        JagaInitialAvatar(name: person.name, size: 38),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(person.name, style: tt.titleMedium),
-                              Text(
-                                '${person.dusunRt}, ${person.householdName}',
-                                style: tt.bodySmall,
-                              ),
-                            ],
+          if (residents.isEmpty)
+            JagaSectionCard(
+              child: Text(
+                controller.isPrivateScopeLocked
+                    ? 'Daftar warga dikunci sampai sesi offline diverifikasi ulang.'
+                    : 'Belum ada data warga pada cakupan akun ini.',
+                style: tt.bodyMedium,
+              ),
+            )
+          else
+            for (final person in residents)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: JagaSectionCard(
+                  padding: const EdgeInsets.all(16),
+                  radius: 20,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          JagaStatusDot(
+                            label: priorityLabel(person.priorityBand),
+                            color: priorityColor(context, person.priorityBand),
                           ),
+                          Text(
+                            person.ageBand ?? 'Usia belum dicatat',
+                            style: tt.bodySmall,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          JagaInitialAvatar(name: person.displayName, size: 38),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(person.displayName, style: tt.titleMedium),
+                                Text(person.areaLabel, style: tt.bodySmall),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        whereaboutsLabel(person.whereabouts),
+                        style: tt.bodyMedium,
+                      ),
+                      if (person.needCodes.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Kebutuhan tercatat: ${person.needCodes.join(", ")}',
+                          style: tt.bodySmall,
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(person.whereaboutsDetail, style: tt.bodyMedium),
-                    const SizedBox(height: 4),
-                    Text(person.priorityReason, style: tt.bodySmall),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
         ],
       ),
     );
@@ -353,13 +425,24 @@ class _CoordinatorOperationTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final op = controller.operationSnapshot;
+    final op = controller.activeOperation;
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 10),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 10),
+          ],
           Text('Operasi Evakuasi', style: tt.headlineMedium),
           const SizedBox(height: 4),
           Text(
@@ -368,24 +451,38 @@ class _CoordinatorOperationTab extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           JagaSectionCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(op.name, style: tt.titleLarge),
-                const SizedBox(height: 4),
-                Text(op.authorityRef, style: tt.bodySmall),
-                const SizedBox(height: 12),
-                Text(
-                  'Sasaran ${op.totalTargets} warga aktif di Dusun Kinahrejo RT 01 dan Dusun Kaliadem RT 02.',
-                  style: tt.bodyMedium,
-                ),
-                const SizedBox(height: 12),
-                JagaStatusDot(
-                  label: '${op.openConflicts} konflik kedatangan perlu tinjau',
-                  color: c.dangerText,
-                ),
-              ],
-            ),
+            child: op == null
+                ? Text(
+                    'Belum ada operasi evakuasi aktif pada cakupan akun ini.',
+                    style: tt.bodyMedium,
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Operasi Evakuasi ${op.authorityRef}',
+                        style: tt.titleLarge,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Referensi ${op.authorityRef} (${op.authoritySource})',
+                        style: tt.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Sasaran ${op.targetPersonCount} warga aktif · Terverifikasi ${op.verifiedCount} individu.',
+                        style: tt.bodyMedium,
+                      ),
+                      const SizedBox(height: 12),
+                      JagaStatusDot(
+                        label:
+                            '${op.conflictCount} konflik kedatangan perlu tinjau',
+                        color: op.conflictCount > 0
+                            ? c.dangerText
+                            : c.successText,
+                      ),
+                    ],
+                  ),
           ),
           const SizedBox(height: 16),
           JagaSectionCard(
@@ -396,7 +493,9 @@ class _CoordinatorOperationTab extends StatelessWidget {
                 'Uji alur evakuasi tanpa mengirim notifikasi ke operasi nyata',
               ),
               value: controller.isDrillMode,
-              onChanged: controller.setDrillMode,
+              onChanged: controller.isPrivateScopeLocked
+                  ? null
+                  : controller.setDrillMode,
             ),
           ),
         ],

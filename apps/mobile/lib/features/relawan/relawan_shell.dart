@@ -2,21 +2,33 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 class RelawanShell extends StatefulWidget {
-  const RelawanShell({super.key, required this.controller});
+  const RelawanShell({
+    super.key,
+    required this.controller,
+    this.initialTab = 0,
+  });
 
   final AppController controller;
+  final int initialTab;
 
   @override
   State<RelawanShell> createState() => _RelawanShellState();
 }
 
 class _RelawanShellState extends State<RelawanShell> {
-  int _tabIndex = 0;
+  late int _tabIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabIndex = widget.initialTab;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -72,26 +84,37 @@ class _VolunteerTasksTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final tasks = controller.volunteerTasks;
+    final tasks = controller.scopedTasks;
+    final communityLabel =
+        controller.session.communityLabel ?? 'Komunitas terdaftar';
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 12),
+          ],
           Row(
             children: [
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Desa Umbulharjo, Cangkringan', style: tt.bodySmall),
-                    Text('Tugas Relawan', style: tt.headlineMedium),
-                    Text(
-                      'Relawan Rina Kusuma, Posko Balai Desa',
-                      style: tt.bodySmall,
-                    ),
+                    Text(communityLabel, style: tt.bodySmall),
+                    Text('Tugas Lapangan', style: tt.headlineMedium),
+                    Text(controller.roleDisplayName, style: tt.bodySmall),
                   ],
                 ),
               ),
@@ -113,40 +136,50 @@ class _VolunteerTasksTab extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          for (final task in tasks)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: JagaSectionCard(
-                padding: const EdgeInsets.all(16),
-                radius: 20,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        JagaStatusDot(
-                          label: priorityLabel(task.priorityBand),
-                          color: priorityColor(context, task.priorityBand),
-                        ),
-                        Text(task.statusLabel, style: tt.bodySmall),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(task.subjectName, style: tt.titleMedium),
-                    Text(
-                      '${task.dusunRt}, ${task.category}',
-                      style: tt.bodySmall,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(task.reason, style: tt.bodyMedium),
-                  ],
+          if (tasks.isEmpty)
+            JagaSectionCard(
+              child: Text(
+                controller.isPrivateScopeLocked
+                    ? 'Daftar tugas dikunci sampai sesi offline diverifikasi ulang.'
+                    : 'Tidak ada tugas penugasan pada cakupan peran ini.',
+                style: tt.bodyMedium,
+              ),
+            )
+          else
+            for (final task in tasks)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: JagaSectionCard(
+                  padding: const EdgeInsets.all(16),
+                  radius: 20,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          JagaStatusDot(label: task.kind, color: c.primary),
+                          Text(
+                            task.hasPendingLocalUpdate
+                                ? '${task.status} (pending lokal)'
+                                : task.status,
+                            style: tt.bodySmall,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(task.subjectLabel, style: tt.titleMedium),
+                      Text(
+                        'Subjek ${task.subjectKind} · Versi ${task.version}',
+                        style: tt.bodySmall,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           JagaSourceFooter(
             sourceText:
-                'Antrean kerja operasional Desa Umbulharjo (bukan triase medis)',
+                'Antrean kerja operasional $communityLabel (bukan triase medis)',
             asOfText:
                 'Tersimpan di perangkat ${controller.pendingCount} catatan',
           ),
@@ -169,18 +202,21 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
   final Set<String> _selectedIds = {};
   String _query = '';
   String? _receiptMessage;
+  String? _errorMessage;
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
+    final shelterSite = widget.controller.publicSites
+        .where((s) => s.kind == SiteKind.shelter)
+        .firstOrNull;
     final residents = widget.controller.scopedResidents
         .where((r) {
           if (_query.trim().isEmpty) return true;
           final q = _query.toLowerCase();
-          return r.name.toLowerCase().contains(q) ||
-              r.dusunRt.toLowerCase().contains(q) ||
-              r.householdName.toLowerCase().contains(q);
+          return r.displayName.toLowerCase().contains(q) ||
+              r.areaLabel.toLowerCase().contains(q);
         })
         .toList(growable: false);
 
@@ -191,25 +227,41 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (widget.controller.isFixtureMode) ...[
+              const JagaSimulationBanner(compact: true),
+              const SizedBox(height: 10),
+            ],
+            if (widget.controller.isPrivateScopeLocked) ...[
+              JagaPrivateScopeLockedBanner(
+                leaseStatus: widget.controller.session.leaseStatus,
+                onReverify: () => widget.controller.refreshBootstrap(),
+              ),
+              const SizedBox(height: 10),
+            ],
             Row(
               children: [
                 Expanded(
                   child: Text('Rapid Check-In', style: tt.headlineMedium),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+                if (shelterSite != null)
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.brandTint,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        shelterSite.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: tt.labelMedium?.copyWith(color: c.primary),
+                      ),
+                    ),
                   ),
-                  decoration: BoxDecoration(
-                    color: c.brandTint,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    'Posko Balai Desa',
-                    style: tt.labelMedium?.copyWith(color: c.primary),
-                  ),
-                ),
               ],
             ),
             const SizedBox(height: 8),
@@ -224,12 +276,33 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
               onChanged: (v) => setState(() => _query = v),
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search),
-                hintText: 'Cari nama warga atau dusun',
+                hintText: 'Cari nama warga atau wilayah RT',
               ),
             ),
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: const ValueKey('rapid-checkin-error'),
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.dangerTint,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: c.dangerText.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: JagaStatusDot(
+                  label: _errorMessage!,
+                  color: c.dangerText,
+                ),
+              ),
+            ],
             if (_receiptMessage != null) ...[
               const SizedBox(height: 10),
               Container(
+                key: const ValueKey('rapid-checkin-receipt'),
+                width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: c.warningTint,
@@ -246,99 +319,133 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
             ],
             const SizedBox(height: 10),
             Expanded(
-              child: ListView(
-                children: [
-                  for (final person in residents)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Material(
-                        color: _selectedIds.contains(person.id)
-                            ? c.brandTint.withValues(alpha: 0.5)
-                            : c.card,
-                        borderRadius: BorderRadius.circular(18),
-                        child: InkWell(
-                          onTap: () {
-                            setState(() {
-                              if (_selectedIds.contains(person.id)) {
-                                _selectedIds.remove(person.id);
-                              } else {
-                                _selectedIds.add(person.id);
-                              }
-                            });
-                          },
-                          borderRadius: BorderRadius.circular(18),
-                          child: Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
+              child: residents.isEmpty
+                  ? Center(
+                      child: Text(
+                        widget.controller.isPrivateScopeLocked
+                            ? 'Daftar warga dikunci sampai sesi offline diverifikasi ulang.'
+                            : 'Tidak ada warga pada daftar cakupan.',
+                        style: tt.bodyMedium,
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : ListView(
+                      children: [
+                        for (final person in residents)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Material(
+                              color: _selectedIds.contains(person.id)
+                                  ? c.brandTint.withValues(alpha: 0.5)
+                                  : c.card,
                               borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: _selectedIds.contains(person.id)
-                                    ? c.primary
-                                    : c.borderHairline,
-                                width: _selectedIds.contains(person.id)
-                                    ? 1.5
-                                    : 1,
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                Checkbox(
-                                  value: _selectedIds.contains(person.id),
-                                  onChanged: (_) {
-                                    setState(() {
-                                      if (_selectedIds.contains(person.id)) {
-                                        _selectedIds.remove(person.id);
-                                      } else {
-                                        _selectedIds.add(person.id);
-                                      }
-                                    });
-                                  },
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                              child: InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    if (_selectedIds.contains(person.id)) {
+                                      _selectedIds.remove(person.id);
+                                    } else {
+                                      _selectedIds.add(person.id);
+                                    }
+                                  });
+                                },
+                                borderRadius: BorderRadius.circular(18),
+                                child: Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(
+                                      color: _selectedIds.contains(person.id)
+                                          ? c.primary
+                                          : c.borderHairline,
+                                      width: _selectedIds.contains(person.id)
+                                          ? 1.5
+                                          : 1,
+                                    ),
+                                  ),
+                                  child: Row(
                                     children: [
-                                      Text(person.name, style: tt.titleMedium),
-                                      Text(
-                                        '${person.ageBand}, ${person.dusunRt}',
-                                        style: tt.bodySmall,
+                                      Checkbox(
+                                        value: _selectedIds.contains(person.id),
+                                        onChanged: (_) {
+                                          setState(() {
+                                            if (_selectedIds.contains(
+                                              person.id,
+                                            )) {
+                                              _selectedIds.remove(person.id);
+                                            } else {
+                                              _selectedIds.add(person.id);
+                                            }
+                                          });
+                                        },
                                       ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        person.whereaboutsDetail,
-                                        style: tt.bodySmall,
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              person.displayName,
+                                              style: tt.titleMedium,
+                                            ),
+                                            Text(
+                                              '${person.ageBand ?? "Usia belum dicatat"}, ${person.areaLabel}',
+                                              style: tt.bodySmall,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              whereaboutsLabel(
+                                                person.whereabouts,
+                                              ),
+                                              style: tt.bodySmall,
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
-                      ),
+                      ],
                     ),
-                ],
-              ),
             ),
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
                 key: const ValueKey('rapid-checkin-submit'),
-                onPressed: _selectedIds.isEmpty || widget.controller.isBusy
+                onPressed:
+                    _selectedIds.isEmpty ||
+                        widget.controller.isBusy ||
+                        shelterSite == null
                     ? null
                     : () async {
+                        final selected = _selectedIds.toList(growable: false);
                         final count = await widget.controller
                             .recordRapidCheckIn(
-                              siteName: 'Posko Balai Desa Umbulharjo',
-                              residentIds: _selectedIds.toList(),
+                              siteId: shelterSite.id,
+                              residentIds: selected,
                             );
+                        if (!mounted) return;
+                        final error = widget.controller.lastError;
                         setState(() {
-                          _selectedIds.clear();
-                          _receiptMessage =
-                              '$count individu tercatat di perangkat, menunggu sinkronisasi server.';
+                          if (count > 0 && error == null) {
+                            _selectedIds.clear();
+                            _errorMessage = null;
+                            _receiptMessage =
+                                '$count individu tercatat di perangkat, menunggu sinkronisasi server.';
+                          } else if (count > 0 && error != null) {
+                            _receiptMessage =
+                                '$count dari ${selected.length} individu tercatat di perangkat.';
+                            _errorMessage = error;
+                          } else {
+                            _receiptMessage = null;
+                            _errorMessage =
+                                error ?? 'Catatan kedatangan gagal disimpan.';
+                          }
                         });
                       },
                 child: Text(
@@ -369,6 +476,17 @@ class _QrOfflineTab extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 12),
+          ],
           Text('Ekspor QR Offline', style: tt.headlineMedium),
           const SizedBox(height: 6),
           Text(

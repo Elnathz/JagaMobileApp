@@ -3,9 +3,11 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/jaga_tokens.dart';
-import '../data/merapi_fixture_repository.dart';
-import '../models/jaga_models.dart';
+import '../../core/models/models.dart';
 import 'jaga_motion.dart';
+
+const String jagaOfficialDisclaimer =
+    'JAGA bukan kanal peringatan resmi PVMBG.';
 
 class JagaLogoMark extends StatelessWidget {
   const JagaLogoMark({super.key, this.size = 76, this.borderRadius = 22});
@@ -41,6 +43,99 @@ class JagaLogoMark extends StatelessWidget {
             fit: BoxFit.cover,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Persistent fixture mode indicator required whenever [DataMode.fixture] is active.
+class JagaSimulationBanner extends StatelessWidget {
+  const JagaSimulationBanner({super.key, this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      key: const ValueKey('simulasi-mode-banner'),
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 14,
+        vertical: compact ? 8 : 10,
+      ),
+      decoration: BoxDecoration(
+        color: c.warningTint,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.warningText.withValues(alpha: 0.45)),
+      ),
+      child: JagaStatusDot(
+        label: compact
+            ? 'SIMULASI · Data sintetis, bukan data resmi PVMBG'
+            : 'MODE SIMULASI · Seluruh data di layar bersifat sintetis dan bukan data resmi MAGMA Indonesia, PVMBG.',
+        color: c.warningText,
+        textStyle: tt.bodySmall?.copyWith(
+          color: c.warningText,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown on private shells when offline lease expired/revoked or clock is uncertain.
+class JagaPrivateScopeLockedBanner extends StatelessWidget {
+  const JagaPrivateScopeLockedBanner({
+    super.key,
+    required this.leaseStatus,
+    this.onReverify,
+  });
+
+  final LeaseStatus leaseStatus;
+  final VoidCallback? onReverify;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final reason = switch (leaseStatus) {
+      LeaseStatus.expired => 'Masa berlaku akses offline berakhir.',
+      LeaseStatus.revoked => 'Akses perangkat telah dicabut oleh koordinator.',
+      LeaseStatus.clockUncertain =>
+        'Jam perangkat tidak tepercaya sehingga akses privat dikunci.',
+      _ => 'Akses data privat sedang terkunci.',
+    };
+    return Container(
+      key: const ValueKey('private-scope-locked-banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.dangerTint,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.dangerText.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          JagaStatusDot(label: 'Akses privat terkunci', color: c.dangerText),
+          const SizedBox(height: 6),
+          Text(
+            '$reason Data publik tetap dapat dibuka, namun aksi lapangan dan daftar warga dikunci hingga verifikasi ulang saat online.',
+            style: tt.bodySmall?.copyWith(color: c.textPrimary),
+          ),
+          if (onReverify != null) ...[
+            const SizedBox(height: 10),
+            OutlinedButton(
+              onPressed: onReverify,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: c.dangerText,
+                side: BorderSide(color: c.dangerText.withValues(alpha: 0.5)),
+              ),
+              child: const Text('Verifikasi ulang sesi'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -191,7 +286,7 @@ class JagaSourceFooter extends StatelessWidget {
         ),
         const SizedBox(height: 2),
         Text(
-          InMemoryJagaFixtureRepository.officialDisclaimer,
+          jagaOfficialDisclaimer,
           style: Theme.of(
             context,
           ).textTheme.bodySmall?.copyWith(color: c.textSecondary),
@@ -205,10 +300,12 @@ class JagaVolcanoCard extends StatelessWidget {
   const JagaVolcanoCard({
     super.key,
     required this.report,
+    this.distanceKm,
     required this.onOpenDetail,
   });
 
-  final VolcanoReport report;
+  final ReportVersionView report;
+  final double? distanceKm;
   final VoidCallback onOpenDetail;
 
   @override
@@ -216,6 +313,19 @@ class JagaVolcanoCard extends StatelessWidget {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isFixture = report.dataMode == DataMode.fixture;
+    final levelText = (report.levelRaw == null || report.levelRaw!.isEmpty)
+        ? 'Tidak tersedia pada data ini'
+        : report.levelRaw!;
+    final issuedText = report.issuedAtUtc == null
+        ? 'Tidak tersedia'
+        : formatUtcTimestamp(report.issuedAtUtc!);
+    final fetchedText = report.fetchedAtUtc == null
+        ? freshnessLabel(report.freshness)
+        : '${freshnessLabel(report.freshness)} · Diperbarui ${formatUtcTimestamp(report.fetchedAtUtc!)}';
+    final badgeText = distanceKm != null
+        ? 'Jarak ${distanceKm!.toStringAsFixed(1)} km garis lurus'
+        : (isFixture ? 'Data SIMULASI' : freshnessLabel(report.freshness));
 
     return Container(
       width: double.infinity,
@@ -283,16 +393,20 @@ class JagaVolcanoCard extends StatelessWidget {
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: c.card.withValues(alpha: 0.90),
+                      color: isFixture
+                          ? c.warningTint.withValues(alpha: 0.95)
+                          : c.card.withValues(alpha: 0.90),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
-                        color: c.borderHairline.withValues(alpha: 0.8),
+                        color: isFixture
+                            ? c.warningText.withValues(alpha: 0.45)
+                            : c.borderHairline.withValues(alpha: 0.8),
                       ),
                     ),
                     child: Text(
-                      report.distanceLabel,
+                      badgeText,
                       style: tt.bodySmall?.copyWith(
-                        color: c.textPrimary,
+                        color: isFixture ? c.warningText : c.textPrimary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -309,16 +423,16 @@ class JagaVolcanoCard extends StatelessWidget {
                 Row(
                   children: [
                     JagaStatusDot(
-                      label: 'Informasi MAGMA',
-                      color: c.primary,
+                      label: isFixture ? 'Data SIMULASI' : 'Informasi MAGMA',
+                      color: isFixture ? c.warningText : c.primary,
                       textStyle: tt.labelMedium?.copyWith(
-                        color: c.primary,
+                        color: isFixture ? c.warningText : c.primary,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     const Spacer(),
                     Text(
-                      report.cycleVersionLabel,
+                      'Versi #${report.versionSeq}',
                       style: tt.bodySmall?.copyWith(color: c.textMuted),
                     ),
                   ],
@@ -349,12 +463,12 @@ class JagaVolcanoCard extends StatelessWidget {
                           children: [
                             _MetricCell(
                               label: 'Status aktivitas',
-                              value: report.activityLevelText,
+                              value: levelText,
                             ),
                             Divider(color: c.borderHairline, height: 18),
                             _MetricCell(
                               label: 'Waktu terbit',
-                              value: report.issuedAtLabel,
+                              value: issuedText,
                             ),
                           ],
                         );
@@ -367,7 +481,7 @@ class JagaVolcanoCard extends StatelessWidget {
                               flex: 3,
                               child: _MetricCell(
                                 label: 'Status aktivitas',
-                                value: report.activityLevelText,
+                                value: levelText,
                               ),
                             ),
                             VerticalDivider(
@@ -379,7 +493,7 @@ class JagaVolcanoCard extends StatelessWidget {
                               flex: 2,
                               child: _MetricCell(
                                 label: 'Waktu terbit',
-                                value: report.issuedAtLabel,
+                                value: issuedText,
                               ),
                             ),
                           ],
@@ -405,7 +519,7 @@ class JagaVolcanoCard extends StatelessWidget {
                 ),
                 JagaSourceFooter(
                   sourceText: report.sourceLabel,
-                  asOfText: report.asOfLabel,
+                  asOfText: fetchedText,
                 ),
               ],
             ),
@@ -588,7 +702,7 @@ Color priorityColor(BuildContext context, PriorityBand band) {
   final c = context.jaga;
   return switch (band) {
     PriorityBand.urgentReview => c.dangerText,
-    PriorityBand.assistance => c.warningText,
+    PriorityBand.assistancePriority => c.warningText,
     PriorityBand.unassessed => c.neutralText,
     PriorityBand.followUp => c.infoText,
     PriorityBand.routine => c.successText,
@@ -598,9 +712,60 @@ Color priorityColor(BuildContext context, PriorityBand band) {
 String priorityLabel(PriorityBand band) {
   return switch (band) {
     PriorityBand.urgentReview => 'Tinjau segera',
-    PriorityBand.assistance => 'Butuh pendampingan',
+    PriorityBand.assistancePriority => 'Butuh pendampingan',
     PriorityBand.unassessed => 'Profil belum dinilai',
     PriorityBand.followUp => 'Tindak lanjut',
     PriorityBand.routine => 'Mandiri tercatat',
   };
+}
+
+String whereaboutsLabel(WhereaboutsStatus status) {
+  return switch (status) {
+    WhereaboutsStatus.unknown => 'Belum diketahui',
+    WhereaboutsStatus.reportedHome => 'Lapor mandiri di rumah',
+    WhereaboutsStatus.reportedElsewhere => 'Lapor mandiri di lokasi lain',
+    WhereaboutsStatus.reportedInTransit => 'Lapor mandiri dalam perjalanan',
+    WhereaboutsStatus.verifiedDeparted => 'Terverifikasi berangkat',
+    WhereaboutsStatus.verifiedAssembly => 'Terverifikasi di titik kumpul',
+    WhereaboutsStatus.verifiedShelter => 'Terverifikasi di posko',
+    WhereaboutsStatus.verifiedElsewhere => 'Terverifikasi di lokasi lain',
+    WhereaboutsStatus.verifiedCheckedOut => 'Terverifikasi keluar posko',
+    WhereaboutsStatus.verifiedReturned => 'Terverifikasi kembali',
+  };
+}
+
+String siteKindLabel(SiteKind kind) {
+  return switch (kind) {
+    SiteKind.shelter => 'Posko pengungsian',
+    SiteKind.assembly => 'Titik kumpul',
+    SiteKind.health => 'Fasilitas kesehatan',
+    SiteKind.coordination => 'Pos koordinasi',
+  };
+}
+
+String siteStatusLabel(SiteStatus status) {
+  return switch (status) {
+    SiteStatus.open => 'Terbuka',
+    SiteStatus.limited => 'Terbatas',
+    SiteStatus.closed => 'Tutup',
+    SiteStatus.unknown => 'Status belum diketahui',
+  };
+}
+
+String freshnessLabel(FreshnessState freshness) {
+  return switch (freshness) {
+    FreshnessState.fresh => 'Terkini',
+    FreshnessState.stale => 'Data cache kedaluwarsa',
+    FreshnessState.partial => 'Data sebagian',
+    FreshnessState.unavailable => 'Data tidak tersedia',
+  };
+}
+
+String formatUtcTimestamp(DateTime utc) {
+  final local = utc.toUtc().add(const Duration(hours: 7));
+  final day = local.day.toString().padLeft(2, '0');
+  final month = local.month.toString().padLeft(2, '0');
+  final hour = local.hour.toString().padLeft(2, '0');
+  final minute = local.minute.toString().padLeft(2, '0');
+  return '$day/$month $hour:$minute WIB';
 }

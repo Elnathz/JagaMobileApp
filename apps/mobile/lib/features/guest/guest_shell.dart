@@ -94,14 +94,19 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final reports = widget.controller.publicReports;
-    final report = reports[_filter.clamp(0, reports.length - 1)];
+    final report = widget.controller.latestReport;
+    final volcanoes = widget.controller.publicVolcanoes;
+    final primaryVolcano = volcanoes.isNotEmpty ? volcanoes.first : null;
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 118),
         children: [
+          if (widget.controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
           Row(
             children: [
               const JagaLogoMark(size: 38, borderRadius: 11),
@@ -174,24 +179,40 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
           ),
           Divider(color: c.borderHairline, height: 1),
           const SizedBox(height: 18),
-          JagaAnimatedSwitcher(
-            durationMs: 180,
-            child: JagaVolcanoCard(
-              key: ValueKey(report.id),
-              report: report,
-              onOpenDetail: () {
-                Navigator.of(context).push(
-                  jagaPageRoute<void>(
-                    context,
-                    ReportDetailScreen(
-                      controller: widget.controller,
-                      report: report,
+          if (report != null)
+            JagaAnimatedSwitcher(
+              durationMs: 180,
+              child: JagaVolcanoCard(
+                key: ValueKey('${report.id}-$_filter'),
+                report: report,
+                distanceKm: primaryVolcano?.distanceKm,
+                onOpenDetail: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      ReportDetailScreen(
+                        controller: widget.controller,
+                        report: report,
+                      ),
                     ),
+                  );
+                },
+              ),
+            )
+          else
+            JagaSectionCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Belum ada laporan tersedia', style: tt.titleMedium),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Data gunung api belum tersedia pada cache lokal saat ini.',
+                    style: tt.bodyMedium,
                   ),
-                );
-              },
+                ],
+              ),
             ),
-          ),
           const SizedBox(height: 16),
           JagaSectionCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),

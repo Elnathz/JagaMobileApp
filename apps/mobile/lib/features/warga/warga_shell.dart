@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
@@ -81,9 +82,33 @@ class _WargaHomeTab extends StatelessWidget {
   void _openAssistanceSheet(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final noteCtrl = TextEditingController();
-    var selectedMember = 'Mbah Supardi';
-    var selectedCategory = 'Bantuan mobilitas dan kendaraan';
+    final members = controller.scopedResidents;
+    final ownHousehold = controller.households.isNotEmpty
+        ? controller.households.first
+        : null;
+    if (members.isEmpty && ownHousehold == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Data rumah tangga terkunci atau belum tersedia pada sesi ini.',
+          ),
+        ),
+      );
+      return;
+    }
+    var selectedSubjectId = members.isNotEmpty
+        ? members.first.id
+        : ownHousehold!.id;
+    var selectedSubjectKind = members.isNotEmpty
+        ? SubjectKind.resident
+        : SubjectKind.household;
+    var selectedCategory = 'mobility';
+
+    const categories = <(String, String)>[
+      ('mobility', 'Bantuan mobilitas dan kendaraan'),
+      ('care_support', 'Pendampingan lansia atau anak'),
+      ('information_access', 'Akses informasi titik kumpul'),
+    ];
 
     showModalBottomSheet<void>(
       context: context,
@@ -92,15 +117,15 @@ class _WargaHomeTab extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (context) {
+      builder: (sheetContext) {
         return StatefulBuilder(
-          builder: (context, setModalState) {
+          builder: (sheetContext, setModalState) {
             return Padding(
               padding: EdgeInsets.fromLTRB(
                 24,
                 20,
                 24,
-                MediaQuery.of(context).viewInsets.bottom + 28,
+                MediaQuery.of(sheetContext).viewInsets.bottom + 28,
               ),
               child: SingleChildScrollView(
                 child: Column(
@@ -114,22 +139,35 @@ class _WargaHomeTab extends StatelessWidget {
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 16),
-                    Text('Anggota keluarga', style: tt.labelLarge),
+                    Text('Subjek anggota keluarga', style: tt.labelLarge),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        for (final name in [
-                          'Mbah Supardi',
-                          'Ani Wijaya',
-                          'Budi Santoso',
-                        ])
+                        for (final member in members)
                           ChoiceChip(
-                            label: Text(name),
-                            selected: selectedMember == name,
-                            onSelected: (_) =>
-                                setModalState(() => selectedMember = name),
+                            label: Text(member.displayName),
+                            selected:
+                                selectedSubjectKind == SubjectKind.resident &&
+                                selectedSubjectId == member.id,
+                            onSelected: (_) => setModalState(() {
+                              selectedSubjectKind = SubjectKind.resident;
+                              selectedSubjectId = member.id;
+                            }),
+                          ),
+                        if (ownHousehold != null)
+                          ChoiceChip(
+                            label: Text(
+                              'Rumah tangga ${ownHousehold.localCode}',
+                            ),
+                            selected:
+                                selectedSubjectKind == SubjectKind.household &&
+                                selectedSubjectId == ownHousehold.id,
+                            onSelected: (_) => setModalState(() {
+                              selectedSubjectKind = SubjectKind.household;
+                              selectedSubjectId = ownHousehold.id;
+                            }),
                           ),
                       ],
                     ),
@@ -140,48 +178,43 @@ class _WargaHomeTab extends StatelessWidget {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        for (final cat in [
-                          'Bantuan mobilitas dan kendaraan',
-                          'Pendampingan lansia atau balita',
-                          'Informasi rute titik kumpul',
-                        ])
+                        for (final entry in categories)
                           ChoiceChip(
-                            label: Text(cat),
-                            selected: selectedCategory == cat,
-                            onSelected: (_) =>
-                                setModalState(() => selectedCategory = cat),
+                            label: Text(entry.$2),
+                            selected: selectedCategory == entry.$1,
+                            onSelected: (_) => setModalState(
+                              () => selectedCategory = entry.$1,
+                            ),
                           ),
                       ],
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: noteCtrl,
-                      maxLines: 2,
-                      decoration: const InputDecoration(
-                        hintText: 'Catatan tambahan singkat (opsional)',
-                      ),
                     ),
                     const SizedBox(height: 18),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
-                        onPressed: () async {
-                          await controller.submitAssistanceRequest(
-                            memberName: selectedMember,
-                            category: selectedCategory,
-                            note: noteCtrl.text.trim(),
-                          );
-                          if (context.mounted) {
-                            Navigator.of(context).pop();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Permintaan tersimpan di perangkat, menunggu sinkronisasi server.',
-                                ),
-                              ),
-                            );
-                          }
-                        },
+                        onPressed: controller.isBusy
+                            ? null
+                            : () async {
+                                final ok = await controller
+                                    .submitAssistanceRequest(
+                                      subjectKind: selectedSubjectKind,
+                                      subjectId: selectedSubjectId,
+                                      category: selectedCategory,
+                                    );
+                                if (!sheetContext.mounted) return;
+                                Navigator.of(sheetContext).pop();
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? 'Permintaan tersimpan di perangkat, menunggu sinkronisasi server.'
+                                          : (controller.lastError ??
+                                                'Permintaan pendampingan gagal disimpan.'),
+                                    ),
+                                  ),
+                                );
+                              },
                         child: const Text('Kirim permintaan pendampingan'),
                       ),
                     ),
@@ -199,29 +232,49 @@ class _WargaHomeTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final report = controller.primaryReport;
+    final report = controller.latestReport;
+    final ownHousehold = controller.households.isNotEmpty
+        ? controller.households.first
+        : null;
+    final members = controller.scopedResidents;
+    final communityLabel =
+        controller.session.communityLabel ?? 'Komunitas terdaftar';
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 12),
+          ],
           Row(
             children: [
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Desa Umbulharjo, Cangkringan', style: tt.bodySmall),
+                    Text(communityLabel, style: tt.bodySmall),
                     Text('Beranda', style: tt.headlineMedium),
                     Text(
-                      'Dusun Kinahrejo RT 01, Keluarga Budi Santoso',
+                      ownHousehold != null
+                          ? '${ownHousehold.areaLabel} · ${ownHousehold.localCode}'
+                          : controller.roleDisplayName,
                       style: tt.bodySmall,
                     ),
                   ],
                 ),
               ),
               IconButton.outlined(
+                key: const ValueKey('open-sync-center-button'),
                 tooltip: 'Pusat Sinkronisasi',
                 onPressed: () {
                   Navigator.of(context).push(
@@ -239,73 +292,85 @@ class _WargaHomeTab extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          JagaVolcanoCard(
-            report: report,
-            onOpenDetail: () {
-              Navigator.of(context).push(
-                jagaPageRoute<void>(
-                  context,
-                  ReportDetailScreen(controller: controller),
-                ),
-              );
-            },
-          ),
+          if (report != null)
+            JagaVolcanoCard(
+              report: report,
+              onOpenDetail: () {
+                Navigator.of(context).push(
+                  jagaPageRoute<void>(
+                    context,
+                    ReportDetailScreen(controller: controller, report: report),
+                  ),
+                );
+              },
+            ),
           const SizedBox(height: 16),
-          InkWell(
-            onTap: () => onSwitchTab(2),
-            borderRadius: BorderRadius.circular(20),
-            child: JagaSectionCard(
-              padding: const EdgeInsets.all(16),
-              radius: 20,
-              child: Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: c.brandTint,
-                      borderRadius: BorderRadius.circular(14),
+          if (!controller.isPrivateScopeLocked) ...[
+            InkWell(
+              onTap: () => onSwitchTab(2),
+              borderRadius: BorderRadius.circular(20),
+              child: JagaSectionCard(
+                padding: const EdgeInsets.all(16),
+                radius: 20,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: c.brandTint,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(Icons.groups_outlined, color: c.primary),
                     ),
-                    child: Icon(Icons.groups_outlined, color: c.primary),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Keluarga Budi Santoso', style: tt.titleMedium),
-                        Text(
-                          'Budi Santoso, Ani Wijaya, Mbah Supardi',
-                          style: tt.bodySmall,
-                        ),
-                      ],
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            ownHousehold != null
+                                ? 'Rumah Tangga ${ownHousehold.localCode}'
+                                : 'Anggota Keluarga',
+                            style: tt.titleMedium,
+                          ),
+                          Text(
+                            members.isEmpty
+                                ? 'Belum ada anggota tercatat'
+                                : members.map((m) => m.displayName).join(', '),
+                            style: tt.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Icon(Icons.chevron_right, color: c.textMuted),
-                ],
+                    Icon(Icons.chevron_right, color: c.textMuted),
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 14),
+            const SizedBox(height: 14),
+          ],
           JagaSectionCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             radius: 20,
             child: Column(
               children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    Icons.volunteer_activism_outlined,
-                    color: c.primary,
+                if (!controller.isPrivateScopeLocked) ...[
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.volunteer_activism_outlined,
+                      color: c.primary,
+                    ),
+                    title: const Text('Ajukan Pendampingan'),
+                    subtitle: const Text(
+                      'Koordinasi bantuan mobilitas dan relawan',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _openAssistanceSheet(context),
                   ),
-                  title: const Text('Ajukan Pendampingan'),
-                  subtitle: const Text(
-                    'Koordinasi bantuan mobilitas dan relawan',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _openAssistanceSheet(context),
-                ),
-                Divider(color: c.borderHairline, height: 1),
+                  Divider(color: c.borderHairline, height: 1),
+                ],
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.menu_book_outlined, color: c.primary),
@@ -341,59 +406,88 @@ class _FamilyTab extends StatelessWidget {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     final members = controller.scopedResidents;
+    final ownHousehold = controller.households.isNotEmpty
+        ? controller.households.first
+        : null;
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: controller.session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 12),
+          ],
           Text('Status Keluarga', style: tt.headlineMedium),
           const SizedBox(height: 4),
           Text(
-            'Keluarga Budi Santoso, Dusun Kinahrejo RT 01. Status kedatangan terpisah dari konfirmasi informasi.',
+            ownHousehold != null
+                ? '${ownHousehold.localCode}, ${ownHousehold.areaLabel}. Status kedatangan terpisah dari konfirmasi informasi.'
+                : 'Status kedatangan terpisah dari konfirmasi informasi.',
             style: tt.bodyMedium,
           ),
           const SizedBox(height: 16),
-          for (final member in members)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: JagaSectionCard(
-                padding: const EdgeInsets.all(16),
-                radius: 20,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        JagaInitialAvatar(name: member.name, size: 38),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(member.name, style: tt.titleMedium),
-                              Text(member.ageBand, style: tt.bodySmall),
-                            ],
+          if (members.isEmpty)
+            JagaSectionCard(
+              child: Text(
+                controller.isPrivateScopeLocked
+                    ? 'Daftar anggota keluarga dikunci sampai sesi offline diverifikasi ulang.'
+                    : 'Belum ada anggota keluarga pada cakupan akun ini.',
+                style: tt.bodyMedium,
+              ),
+            )
+          else
+            for (final member in members)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: JagaSectionCard(
+                  padding: const EdgeInsets.all(16),
+                  radius: 20,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          JagaInitialAvatar(name: member.displayName, size: 38),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(member.displayName, style: tt.titleMedium),
+                                Text(
+                                  member.ageBand ??
+                                      'Kelompok usia belum dicatat',
+                                  style: tt.bodySmall,
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    JagaStatusDot(
-                      label: member.whereaboutsDetail,
-                      color: c.primary,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(member.priorityReason, style: tt.bodySmall),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Pembaruan terakhir ${member.lastObservedLabel}',
-                      style: tt.bodySmall,
-                    ),
-                  ],
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      JagaStatusDot(
+                        label: whereaboutsLabel(member.whereabouts),
+                        color: c.primary,
+                      ),
+                      const SizedBox(height: 6),
+                      JagaStatusDot(
+                        label:
+                            '${priorityLabel(member.priorityBand)} (bukan triase medis)',
+                        color: priorityColor(context, member.priorityBand),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
         ],
       ),
     );

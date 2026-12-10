@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
-import '../../shared/models/jaga_models.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
 class GuidesScreen extends StatelessWidget {
@@ -10,7 +10,7 @@ class GuidesScreen extends StatelessWidget {
 
   final AppController controller;
 
-  void _openGuideDetail(BuildContext context, GuideItem guide) {
+  void _openGuideDetail(BuildContext context, GuideItemView guide) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     showModalBottomSheet<void>(
@@ -34,36 +34,13 @@ class GuidesScreen extends StatelessWidget {
                 Text(guide.title, style: tt.headlineMedium),
                 const SizedBox(height: 6),
                 Text(
-                  '${guide.sourceLabel}, ${guide.reviewedDate}',
+                  '${guide.sourceLabel} · Diverifikasi ${formatUtcTimestamp(guide.verifiedAtUtc)}',
                   style: tt.bodySmall,
                 ),
                 Divider(color: c.borderHairline, height: 24),
-                for (var i = 0; i < guide.steps.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          width: 26,
-                          height: 26,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: c.brandTint,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '${i + 1}',
-                            style: tt.labelLarge?.copyWith(color: c.primary),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(guide.steps[i], style: tt.bodyLarge),
-                        ),
-                      ],
-                    ),
-                  ),
+                Text(guide.body, style: tt.bodyLarge),
+                const SizedBox(height: 16),
+                JagaSourceFooter(sourceText: guide.sourceLabel),
               ],
             );
           },
@@ -76,13 +53,17 @@ class GuidesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final guides = controller.offlineGuides;
+    final guides = controller.publicGuides;
 
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 110),
         children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
           Text('Panduan Kesiapsiagaan', style: tt.headlineMedium),
           const SizedBox(height: 4),
           Text(
@@ -117,7 +98,7 @@ class GuidesScreen extends StatelessWidget {
                           children: [
                             Text(guide.title, style: tt.titleMedium),
                             const SizedBox(height: 4),
-                            Text(guide.subtitle, style: tt.bodySmall),
+                            Text(guide.summary, style: tt.bodySmall),
                           ],
                         ),
                       ),

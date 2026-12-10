@@ -2,21 +2,40 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
-import '../../shared/models/jaga_models.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
 class ReportDetailScreen extends StatelessWidget {
   const ReportDetailScreen({super.key, required this.controller, this.report});
 
   final AppController controller;
-  final VolcanoReport? report;
+  final ReportVersionView? report;
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final currentReport = report ?? controller.primaryReport;
-    final canAck = controller.session?.role == JagaRole.warga;
+    final currentReport = report ?? controller.latestReport;
+    final canAck =
+        controller.session.role == UserRole.warga &&
+        !controller.isPrivateScopeLocked;
+
+    if (currentReport == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Detail Laporan')),
+        body: Center(
+          child: Text('Laporan belum tersedia.', style: tt.bodyLarge),
+        ),
+      );
+    }
+
+    final levelText =
+        (currentReport.levelRaw == null || currentReport.levelRaw!.isEmpty)
+        ? 'Tidak tersedia pada data ini'
+        : currentReport.levelRaw!;
+    final ownHousehold = controller.households.isNotEmpty
+        ? controller.households.first
+        : null;
 
     return AnimatedBuilder(
       animation: controller,
@@ -27,6 +46,10 @@ class ReportDetailScreen extends StatelessWidget {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
+              if (currentReport.dataMode == DataMode.fixture) ...[
+                const JagaSimulationBanner(),
+                const SizedBox(height: 12),
+              ],
               JagaSectionCard(
                 padding: EdgeInsets.zero,
                 child: Column(
@@ -74,14 +97,14 @@ class ReportDetailScreen extends StatelessWidget {
                             children: [
                               Flexible(
                                 child: Text(
-                                  currentReport.cycleVersionLabel,
+                                  'Versi #${currentReport.versionSeq}',
                                   style: tt.labelLarge?.copyWith(
                                     color: c.primary,
                                   ),
                                 ),
                               ),
                               Text(
-                                currentReport.distanceLabel,
+                                freshnessLabel(currentReport.freshness),
                                 style: tt.bodySmall,
                               ),
                             ],
@@ -91,6 +114,10 @@ class ReportDetailScreen extends StatelessWidget {
                             currentReport.volcanoName,
                             style: tt.headlineMedium,
                           ),
+                          if (currentReport.title != null) ...[
+                            const SizedBox(height: 4),
+                            Text(currentReport.title!, style: tt.bodyMedium),
+                          ],
                           const SizedBox(height: 12),
                           Container(
                             width: double.infinity,
@@ -103,50 +130,30 @@ class ReportDetailScreen extends StatelessWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  'Status aktivitas resmi',
-                                  style: tt.bodySmall,
-                                ),
+                                Text('Status aktivitas', style: tt.bodySmall),
                                 const SizedBox(height: 4),
-                                Text(
-                                  currentReport.activityLevelText,
-                                  style: tt.titleMedium,
-                                ),
+                                Text(levelText, style: tt.titleMedium),
                               ],
                             ),
                           ),
-                          const SizedBox(height: 16),
-                          Text(currentReport.summaryText, style: tt.bodyMedium),
-                          const SizedBox(height: 16),
-                          Text('Arahan kesiapsiagaan', style: tt.titleMedium),
-                          const SizedBox(height: 10),
-                          for (final rec in currentReport.recommendations)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 7),
-                                    child: Container(
-                                      width: 6,
-                                      height: 6,
-                                      decoration: BoxDecoration(
-                                        color: c.primary,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(rec, style: tt.bodyMedium),
-                                  ),
-                                ],
-                              ),
+                          if (currentReport.recommendationRaw != null &&
+                              currentReport.recommendationRaw!.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Text(
+                              'Rekomendasi pada data',
+                              style: tt.titleMedium,
                             ),
+                            const SizedBox(height: 8),
+                            Text(
+                              currentReport.recommendationRaw!,
+                              style: tt.bodyMedium,
+                            ),
+                          ],
                           JagaSourceFooter(
                             sourceText: currentReport.sourceLabel,
-                            asOfText: currentReport.asOfLabel,
+                            asOfText: currentReport.fetchedAtUtc != null
+                                ? 'Diperbarui ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
+                                : null,
                           ),
                         ],
                       ),
@@ -166,7 +173,7 @@ class ReportDetailScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Catatan berlaku untuk Keluarga Budi Santoso pada ${currentReport.cycleVersionLabel}.',
+                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Catatan berlaku untuk rumah tangga ${ownHousehold?.localCode ?? "-"} pada Versi #${currentReport.versionSeq}.',
                         style: tt.bodyMedium,
                       ),
                       const SizedBox(height: 14),
@@ -183,7 +190,9 @@ class ReportDetailScreen extends StatelessWidget {
                           ),
                           child: JagaStatusDot(
                             label:
-                                'Tersimpan di perangkat, belum diterima server',
+                                ownHousehold?.acknowledgedCurrentCycle == true
+                                ? 'Terkonfirmasi pada siklus aktif'
+                                : 'Tersimpan di perangkat, belum diterima server',
                             color: c.warningText,
                           ),
                         )
@@ -195,8 +204,18 @@ class ReportDetailScreen extends StatelessWidget {
                             onPressed: controller.isBusy
                                 ? null
                                 : () async {
-                                    await controller
+                                    final ok = await controller
                                         .confirmInformationReceipt();
+                                    if (!context.mounted) return;
+                                    if (!ok && controller.lastError != null) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(controller.lastError!),
+                                        ),
+                                      );
+                                    }
                                   },
                             child: const Text(
                               'Konfirmasi penerimaan informasi',
