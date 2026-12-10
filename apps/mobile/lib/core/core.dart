@@ -13,6 +13,7 @@ export 'maps/location_service.dart';
 export 'maps/position_source.dart';
 export 'models/models.dart';
 export 'network/api_client.dart';
+export 'network/auth_api.dart';
 export 'network/public_api.dart';
 export 'providers/core_providers.dart';
 export 'repository/fake_jaga_repository.dart';

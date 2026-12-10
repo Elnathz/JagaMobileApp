@@ -70,6 +70,32 @@ class ApiClient {
     }
   }
 
+  Future<ApiEnvelope> post(
+    String path, {
+    Object? body,
+    String? accessToken,
+    Map<String, String>? headers,
+  }) async {
+    try {
+      final response = await _dio.post<Object?>(
+        path,
+        data: body,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            if (accessToken != null) 'Authorization': 'Bearer $accessToken',
+            ...?headers,
+          },
+        ),
+      );
+      return _parseEnvelope(response);
+    } on DioException catch (error) {
+      throw _mapDioException(error);
+    } on FormatException {
+      throw AppFailure.malformedPayload();
+    }
+  }
+
   ApiEnvelope _parseEnvelope(Response<Object?> response) {
     final body = response.data;
     if (body is! Map) {
