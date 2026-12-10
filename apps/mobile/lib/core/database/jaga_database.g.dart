@@ -4,7 +4,7 @@ part of 'jaga_database.dart';
 
 // ignore_for_file: type=lint
 class $PublicVolcanoesTable extends PublicVolcanoes
-    with TableInfo<$PublicVolcanoesTable, PublicVolcanoe> {
+    with TableInfo<$PublicVolcanoesTable, PublicVolcanoRow> {
   @override
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
@@ -127,7 +127,7 @@ class $PublicVolcanoesTable extends PublicVolcanoes
   static const String $name = 'public_volcanoes';
   @override
   VerificationContext validateIntegrity(
-    Insertable<PublicVolcanoe> instance, {
+    Insertable<PublicVolcanoRow> instance, {
     bool isInserting = false,
   }) {
     final context = VerificationContext();
@@ -208,9 +208,9 @@ class $PublicVolcanoesTable extends PublicVolcanoes
   @override
   Set<GeneratedColumn> get $primaryKey => {id};
   @override
-  PublicVolcanoe map(Map<String, dynamic> data, {String? tablePrefix}) {
+  PublicVolcanoRow map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
-    return PublicVolcanoe(
+    return PublicVolcanoRow(
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}id'],
@@ -256,7 +256,8 @@ class $PublicVolcanoesTable extends PublicVolcanoes
   }
 }
 
-class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
+class PublicVolcanoRow extends DataClass
+    implements Insertable<PublicVolcanoRow> {
   final String id;
   final String sourceKey;
   final String name;
@@ -266,7 +267,7 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
   final double? longitude;
   final String? latestLevelRaw;
   final DateTime cachedAtUtc;
-  const PublicVolcanoe({
+  const PublicVolcanoRow({
     required this.id,
     required this.sourceKey,
     required this.name,
@@ -318,12 +319,12 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
     );
   }
 
-  factory PublicVolcanoe.fromJson(
+  factory PublicVolcanoRow.fromJson(
     Map<String, dynamic> json, {
     ValueSerializer? serializer,
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
-    return PublicVolcanoe(
+    return PublicVolcanoRow(
       id: serializer.fromJson<String>(json['id']),
       sourceKey: serializer.fromJson<String>(json['sourceKey']),
       name: serializer.fromJson<String>(json['name']),
@@ -351,7 +352,7 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
     };
   }
 
-  PublicVolcanoe copyWith({
+  PublicVolcanoRow copyWith({
     String? id,
     String? sourceKey,
     String? name,
@@ -361,7 +362,7 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
     Value<double?> longitude = const Value.absent(),
     Value<String?> latestLevelRaw = const Value.absent(),
     DateTime? cachedAtUtc,
-  }) => PublicVolcanoe(
+  }) => PublicVolcanoRow(
     id: id ?? this.id,
     sourceKey: sourceKey ?? this.sourceKey,
     name: name ?? this.name,
@@ -374,8 +375,8 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
         : this.latestLevelRaw,
     cachedAtUtc: cachedAtUtc ?? this.cachedAtUtc,
   );
-  PublicVolcanoe copyWithCompanion(PublicVolcanoesCompanion data) {
-    return PublicVolcanoe(
+  PublicVolcanoRow copyWithCompanion(PublicVolcanoesCompanion data) {
+    return PublicVolcanoRow(
       id: data.id.present ? data.id.value : this.id,
       sourceKey: data.sourceKey.present ? data.sourceKey.value : this.sourceKey,
       name: data.name.present ? data.name.value : this.name,
@@ -396,7 +397,7 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
 
   @override
   String toString() {
-    return (StringBuffer('PublicVolcanoe(')
+    return (StringBuffer('PublicVolcanoRow(')
           ..write('id: $id, ')
           ..write('sourceKey: $sourceKey, ')
           ..write('name: $name, ')
@@ -425,7 +426,7 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      (other is PublicVolcanoe &&
+      (other is PublicVolcanoRow &&
           other.id == this.id &&
           other.sourceKey == this.sourceKey &&
           other.name == this.name &&
@@ -437,7 +438,7 @@ class PublicVolcanoe extends DataClass implements Insertable<PublicVolcanoe> {
           other.cachedAtUtc == this.cachedAtUtc);
 }
 
-class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoe> {
+class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
   final Value<String> id;
   final Value<String> sourceKey;
   final Value<String> name;
@@ -476,7 +477,7 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoe> {
        name = Value(name),
        dataMode = Value(dataMode),
        cachedAtUtc = Value(cachedAtUtc);
-  static Insertable<PublicVolcanoe> custom({
+  static Insertable<PublicVolcanoRow> custom({
     Expression<String>? id,
     Expression<String>? sourceKey,
     Expression<String>? name,
@@ -684,6 +685,21 @@ class $PublicReportsTable extends PublicReports
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _isCurrentMeta = const VerificationMeta(
+    'isCurrent',
+  );
+  @override
+  late final GeneratedColumn<bool> isCurrent = GeneratedColumn<bool>(
+    'is_current',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("is_current" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
   static const VerificationMeta _dataModeMeta = const VerificationMeta(
     'dataMode',
   );
@@ -750,6 +766,7 @@ class $PublicReportsTable extends PublicReports
     recommendationRaw,
     sourceLabel,
     freshness,
+    isCurrent,
     dataMode,
     issuedAtUtc,
     updatedAtUtc,
@@ -840,6 +857,12 @@ class $PublicReportsTable extends PublicReports
     } else if (isInserting) {
       context.missing(_freshnessMeta);
     }
+    if (data.containsKey('is_current')) {
+      context.handle(
+        _isCurrentMeta,
+        isCurrent.isAcceptableOrUnknown(data['is_current']!, _isCurrentMeta),
+      );
+    }
     if (data.containsKey('data_mode')) {
       context.handle(
         _dataModeMeta,
@@ -929,6 +952,10 @@ class $PublicReportsTable extends PublicReports
         DriftSqlType.string,
         data['${effectivePrefix}freshness'],
       )!,
+      isCurrent: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}is_current'],
+      )!,
       dataMode: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}data_mode'],
@@ -968,6 +995,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
   final String? recommendationRaw;
   final String sourceLabel;
   final String freshness;
+  final bool isCurrent;
   final String dataMode;
   final DateTime? issuedAtUtc;
   final DateTime? updatedAtUtc;
@@ -983,6 +1011,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     this.recommendationRaw,
     required this.sourceLabel,
     required this.freshness,
+    required this.isCurrent,
     required this.dataMode,
     this.issuedAtUtc,
     this.updatedAtUtc,
@@ -1007,6 +1036,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     }
     map['source_label'] = Variable<String>(sourceLabel);
     map['freshness'] = Variable<String>(freshness);
+    map['is_current'] = Variable<bool>(isCurrent);
     map['data_mode'] = Variable<String>(dataMode);
     if (!nullToAbsent || issuedAtUtc != null) {
       map['issued_at_utc'] = Variable<DateTime>(issuedAtUtc);
@@ -1040,6 +1070,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
           : Value(recommendationRaw),
       sourceLabel: Value(sourceLabel),
       freshness: Value(freshness),
+      isCurrent: Value(isCurrent),
       dataMode: Value(dataMode),
       issuedAtUtc: issuedAtUtc == null && nullToAbsent
           ? const Value.absent()
@@ -1073,6 +1104,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
       ),
       sourceLabel: serializer.fromJson<String>(json['sourceLabel']),
       freshness: serializer.fromJson<String>(json['freshness']),
+      isCurrent: serializer.fromJson<bool>(json['isCurrent']),
       dataMode: serializer.fromJson<String>(json['dataMode']),
       issuedAtUtc: serializer.fromJson<DateTime?>(json['issuedAtUtc']),
       updatedAtUtc: serializer.fromJson<DateTime?>(json['updatedAtUtc']),
@@ -1093,6 +1125,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
       'recommendationRaw': serializer.toJson<String?>(recommendationRaw),
       'sourceLabel': serializer.toJson<String>(sourceLabel),
       'freshness': serializer.toJson<String>(freshness),
+      'isCurrent': serializer.toJson<bool>(isCurrent),
       'dataMode': serializer.toJson<String>(dataMode),
       'issuedAtUtc': serializer.toJson<DateTime?>(issuedAtUtc),
       'updatedAtUtc': serializer.toJson<DateTime?>(updatedAtUtc),
@@ -1111,6 +1144,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     Value<String?> recommendationRaw = const Value.absent(),
     String? sourceLabel,
     String? freshness,
+    bool? isCurrent,
     String? dataMode,
     Value<DateTime?> issuedAtUtc = const Value.absent(),
     Value<DateTime?> updatedAtUtc = const Value.absent(),
@@ -1128,6 +1162,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
         : this.recommendationRaw,
     sourceLabel: sourceLabel ?? this.sourceLabel,
     freshness: freshness ?? this.freshness,
+    isCurrent: isCurrent ?? this.isCurrent,
     dataMode: dataMode ?? this.dataMode,
     issuedAtUtc: issuedAtUtc.present ? issuedAtUtc.value : this.issuedAtUtc,
     updatedAtUtc: updatedAtUtc.present ? updatedAtUtc.value : this.updatedAtUtc,
@@ -1153,6 +1188,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
           ? data.sourceLabel.value
           : this.sourceLabel,
       freshness: data.freshness.present ? data.freshness.value : this.freshness,
+      isCurrent: data.isCurrent.present ? data.isCurrent.value : this.isCurrent,
       dataMode: data.dataMode.present ? data.dataMode.value : this.dataMode,
       issuedAtUtc: data.issuedAtUtc.present
           ? data.issuedAtUtc.value
@@ -1181,6 +1217,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
           ..write('recommendationRaw: $recommendationRaw, ')
           ..write('sourceLabel: $sourceLabel, ')
           ..write('freshness: $freshness, ')
+          ..write('isCurrent: $isCurrent, ')
           ..write('dataMode: $dataMode, ')
           ..write('issuedAtUtc: $issuedAtUtc, ')
           ..write('updatedAtUtc: $updatedAtUtc, ')
@@ -1201,6 +1238,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     recommendationRaw,
     sourceLabel,
     freshness,
+    isCurrent,
     dataMode,
     issuedAtUtc,
     updatedAtUtc,
@@ -1220,6 +1258,7 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
           other.recommendationRaw == this.recommendationRaw &&
           other.sourceLabel == this.sourceLabel &&
           other.freshness == this.freshness &&
+          other.isCurrent == this.isCurrent &&
           other.dataMode == this.dataMode &&
           other.issuedAtUtc == this.issuedAtUtc &&
           other.updatedAtUtc == this.updatedAtUtc &&
@@ -1237,6 +1276,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
   final Value<String?> recommendationRaw;
   final Value<String> sourceLabel;
   final Value<String> freshness;
+  final Value<bool> isCurrent;
   final Value<String> dataMode;
   final Value<DateTime?> issuedAtUtc;
   final Value<DateTime?> updatedAtUtc;
@@ -1253,6 +1293,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     this.recommendationRaw = const Value.absent(),
     this.sourceLabel = const Value.absent(),
     this.freshness = const Value.absent(),
+    this.isCurrent = const Value.absent(),
     this.dataMode = const Value.absent(),
     this.issuedAtUtc = const Value.absent(),
     this.updatedAtUtc = const Value.absent(),
@@ -1270,6 +1311,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     this.recommendationRaw = const Value.absent(),
     required String sourceLabel,
     required String freshness,
+    this.isCurrent = const Value.absent(),
     required String dataMode,
     this.issuedAtUtc = const Value.absent(),
     this.updatedAtUtc = const Value.absent(),
@@ -1293,6 +1335,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     Expression<String>? recommendationRaw,
     Expression<String>? sourceLabel,
     Expression<String>? freshness,
+    Expression<bool>? isCurrent,
     Expression<String>? dataMode,
     Expression<DateTime>? issuedAtUtc,
     Expression<DateTime>? updatedAtUtc,
@@ -1310,6 +1353,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
       if (recommendationRaw != null) 'recommendation_raw': recommendationRaw,
       if (sourceLabel != null) 'source_label': sourceLabel,
       if (freshness != null) 'freshness': freshness,
+      if (isCurrent != null) 'is_current': isCurrent,
       if (dataMode != null) 'data_mode': dataMode,
       if (issuedAtUtc != null) 'issued_at_utc': issuedAtUtc,
       if (updatedAtUtc != null) 'updated_at_utc': updatedAtUtc,
@@ -1329,6 +1373,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     Value<String?>? recommendationRaw,
     Value<String>? sourceLabel,
     Value<String>? freshness,
+    Value<bool>? isCurrent,
     Value<String>? dataMode,
     Value<DateTime?>? issuedAtUtc,
     Value<DateTime?>? updatedAtUtc,
@@ -1346,6 +1391,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
       recommendationRaw: recommendationRaw ?? this.recommendationRaw,
       sourceLabel: sourceLabel ?? this.sourceLabel,
       freshness: freshness ?? this.freshness,
+      isCurrent: isCurrent ?? this.isCurrent,
       dataMode: dataMode ?? this.dataMode,
       issuedAtUtc: issuedAtUtc ?? this.issuedAtUtc,
       updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
@@ -1385,6 +1431,9 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     if (freshness.present) {
       map['freshness'] = Variable<String>(freshness.value);
     }
+    if (isCurrent.present) {
+      map['is_current'] = Variable<bool>(isCurrent.value);
+    }
     if (dataMode.present) {
       map['data_mode'] = Variable<String>(dataMode.value);
     }
@@ -1418,6 +1467,7 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
           ..write('recommendationRaw: $recommendationRaw, ')
           ..write('sourceLabel: $sourceLabel, ')
           ..write('freshness: $freshness, ')
+          ..write('isCurrent: $isCurrent, ')
           ..write('dataMode: $dataMode, ')
           ..write('issuedAtUtc: $issuedAtUtc, ')
           ..write('updatedAtUtc: $updatedAtUtc, ')
@@ -12200,21 +12250,21 @@ class $$PublicVolcanoesTableTableManager
         RootTableManager<
           _$JagaDatabase,
           $PublicVolcanoesTable,
-          PublicVolcanoe,
+          PublicVolcanoRow,
           $$PublicVolcanoesTableFilterComposer,
           $$PublicVolcanoesTableOrderingComposer,
           $$PublicVolcanoesTableAnnotationComposer,
           $$PublicVolcanoesTableCreateCompanionBuilder,
           $$PublicVolcanoesTableUpdateCompanionBuilder,
           (
-            PublicVolcanoe,
+            PublicVolcanoRow,
             BaseReferences<
               _$JagaDatabase,
               $PublicVolcanoesTable,
-              PublicVolcanoe
+              PublicVolcanoRow
             >,
           ),
-          PublicVolcanoe,
+          PublicVolcanoRow,
           PrefetchHooks Function()
         > {
   $$PublicVolcanoesTableTableManager(
@@ -12281,11 +12331,11 @@ class $$PublicVolcanoesTableTableManager
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable<$PublicVolcanoesTable, PublicVolcanoe>(table),
+                  e.readTable<$PublicVolcanoesTable, PublicVolcanoRow>(table),
                   BaseReferences<
                     _$JagaDatabase,
                     $PublicVolcanoesTable,
-                    PublicVolcanoe
+                    PublicVolcanoRow
                   >(db, table, e),
                 ),
               )
@@ -12299,17 +12349,17 @@ typedef $$PublicVolcanoesTableProcessedTableManager =
     ProcessedTableManager<
       _$JagaDatabase,
       $PublicVolcanoesTable,
-      PublicVolcanoe,
+      PublicVolcanoRow,
       $$PublicVolcanoesTableFilterComposer,
       $$PublicVolcanoesTableOrderingComposer,
       $$PublicVolcanoesTableAnnotationComposer,
       $$PublicVolcanoesTableCreateCompanionBuilder,
       $$PublicVolcanoesTableUpdateCompanionBuilder,
       (
-        PublicVolcanoe,
-        BaseReferences<_$JagaDatabase, $PublicVolcanoesTable, PublicVolcanoe>,
+        PublicVolcanoRow,
+        BaseReferences<_$JagaDatabase, $PublicVolcanoesTable, PublicVolcanoRow>,
       ),
-      PublicVolcanoe,
+      PublicVolcanoRow,
       PrefetchHooks Function()
     >;
 typedef $$PublicReportsTableCreateCompanionBuilder =
@@ -12323,6 +12373,7 @@ typedef $$PublicReportsTableCreateCompanionBuilder =
       Value<String?> recommendationRaw,
       required String sourceLabel,
       required String freshness,
+      Value<bool> isCurrent,
       required String dataMode,
       Value<DateTime?> issuedAtUtc,
       Value<DateTime?> updatedAtUtc,
@@ -12341,6 +12392,7 @@ typedef $$PublicReportsTableUpdateCompanionBuilder =
       Value<String?> recommendationRaw,
       Value<String> sourceLabel,
       Value<String> freshness,
+      Value<bool> isCurrent,
       Value<String> dataMode,
       Value<DateTime?> issuedAtUtc,
       Value<DateTime?> updatedAtUtc,
@@ -12400,6 +12452,11 @@ class $$PublicReportsTableFilterComposer
 
   ColumnFilters<String> get freshness => $composableBuilder(
     column: $table.freshness,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get isCurrent => $composableBuilder(
+    column: $table.isCurrent,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -12483,6 +12540,11 @@ class $$PublicReportsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get isCurrent => $composableBuilder(
+    column: $table.isCurrent,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get dataMode => $composableBuilder(
     column: $table.dataMode,
     builder: (column) => ColumnOrderings(column),
@@ -12553,6 +12615,9 @@ class $$PublicReportsTableAnnotationComposer
   GeneratedColumn<String> get freshness =>
       $composableBuilder(column: $table.freshness, builder: (column) => column);
 
+  GeneratedColumn<bool> get isCurrent =>
+      $composableBuilder(column: $table.isCurrent, builder: (column) => column);
+
   GeneratedColumn<String> get dataMode =>
       $composableBuilder(column: $table.dataMode, builder: (column) => column);
 
@@ -12617,6 +12682,7 @@ class $$PublicReportsTableTableManager
                 Value<String?> recommendationRaw = const Value.absent(),
                 Value<String> sourceLabel = const Value.absent(),
                 Value<String> freshness = const Value.absent(),
+                Value<bool> isCurrent = const Value.absent(),
                 Value<String> dataMode = const Value.absent(),
                 Value<DateTime?> issuedAtUtc = const Value.absent(),
                 Value<DateTime?> updatedAtUtc = const Value.absent(),
@@ -12633,6 +12699,7 @@ class $$PublicReportsTableTableManager
                 recommendationRaw: recommendationRaw,
                 sourceLabel: sourceLabel,
                 freshness: freshness,
+                isCurrent: isCurrent,
                 dataMode: dataMode,
                 issuedAtUtc: issuedAtUtc,
                 updatedAtUtc: updatedAtUtc,
@@ -12651,6 +12718,7 @@ class $$PublicReportsTableTableManager
                 Value<String?> recommendationRaw = const Value.absent(),
                 required String sourceLabel,
                 required String freshness,
+                Value<bool> isCurrent = const Value.absent(),
                 required String dataMode,
                 Value<DateTime?> issuedAtUtc = const Value.absent(),
                 Value<DateTime?> updatedAtUtc = const Value.absent(),
@@ -12667,6 +12735,7 @@ class $$PublicReportsTableTableManager
                 recommendationRaw: recommendationRaw,
                 sourceLabel: sourceLabel,
                 freshness: freshness,
+                isCurrent: isCurrent,
                 dataMode: dataMode,
                 issuedAtUtc: issuedAtUtc,
                 updatedAtUtc: updatedAtUtc,

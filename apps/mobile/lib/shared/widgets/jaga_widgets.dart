@@ -754,6 +754,8 @@ String siteStatusLabel(SiteStatus status) {
 
 String freshnessLabel(FreshnessState freshness) {
   return switch (freshness) {
+    FreshnessState.live => 'Data langsung dari sumber',
+    FreshnessState.cached => 'Data cache, belum diverifikasi ulang',
     FreshnessState.fresh => 'Terkini',
     FreshnessState.stale => 'Data cache kedaluwarsa',
     FreshnessState.partial => 'Data sebagian',

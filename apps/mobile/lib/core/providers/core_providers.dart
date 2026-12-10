@@ -1,13 +1,44 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../config/app_config.dart';
+import '../database/jaga_database.dart';
 import '../models/models.dart';
+import '../network/api_client.dart';
 import '../repository/fake_jaga_repository.dart';
+import '../repository/http_jaga_repository.dart';
 import '../repository/jaga_repository.dart';
 
-/// Root repository provider. Defaults to [FakeJagaRepository] (explicit SIMULASI)
-/// until wired to Drift + Dio implementation in WBS 1.07 / 2.06.
+final appConfigProvider = Provider<AppConfig>(
+  (ref) => AppConfig.fromEnvironment(),
+);
+
+final jagaDatabaseProvider = Provider<JagaDatabase>((ref) {
+  final db = JagaDatabase();
+  ref.onDispose(db.close);
+  return db;
+});
+
+/// Picks the repository from build configuration.
+///
+/// Without `API_URL` the app runs on [FakeJagaRepository] and stays labelled
+/// SIMULASI. With it, the public catalogue is served by the real backend and
+/// every unimplemented capability fails closed instead of mixing fixture data
+/// into a server-backed session.
 final jagaRepositoryProvider = Provider<JagaRepository>((ref) {
-  final repo = FakeJagaRepository();
+  final config = ref.watch(appConfigProvider);
+  final JagaRepository repo;
+  if (config.hasApi) {
+    repo = HttpJagaRepository(
+      client: ApiClient.forBaseUrl(
+        baseUrl: config.apiBaseUrl!,
+        connectTimeout: config.connectTimeout,
+        receiveTimeout: config.receiveTimeout,
+      ),
+      database: ref.watch(jagaDatabaseProvider),
+    );
+  } else {
+    repo = FakeJagaRepository();
+  }
   ref.onDispose(repo.dispose);
   return repo;
 });

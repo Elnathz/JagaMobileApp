@@ -13,6 +13,7 @@ enum AppFailureKind {
   conflict,
   validation,
   rateLimited,
+  unavailable,
   storageFailure,
   unexpected,
 }
