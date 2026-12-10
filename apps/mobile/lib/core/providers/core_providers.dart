@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../config/app_config.dart';
 import '../database/jaga_database.dart';
+import '../maps/location_service.dart';
 import '../models/models.dart';
 import '../network/api_client.dart';
 import '../repository/fake_jaga_repository.dart';
@@ -10,6 +11,12 @@ import '../repository/jaga_repository.dart';
 
 final appConfigProvider = Provider<AppConfig>(
   (ref) => AppConfig.fromEnvironment(),
+);
+
+/// One-shot location service. Presentation asks for a fix on user action only;
+/// the returned coordinate is transient and never persisted.
+final locationServiceProvider = Provider<LocationService>(
+  (ref) => LocationService(),
 );
 
 final jagaDatabaseProvider = Provider<JagaDatabase>((ref) {
