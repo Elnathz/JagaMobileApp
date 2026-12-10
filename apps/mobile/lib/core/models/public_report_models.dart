@@ -1,7 +1,11 @@
 import 'session_models.dart';
 
-/// Freshness classification for official MAGMA data (PRD v0.5 FR02).
-enum FreshnessState { fresh, stale, partial, unavailable }
+/// Freshness classification for official MAGMA data (PRD FR02).
+///
+/// Values mirror the backend `Freshness` enum (`snake_case`): `live`, `partial`,
+/// `cached`, `stale`, `unavailable`. [fresh] is reserved for locally-verified
+/// fixture data and is never produced by the HTTP path.
+enum FreshnessState { live, cached, fresh, stale, partial, unavailable }
 
 class VolcanoView {
   const VolcanoView({
@@ -39,6 +43,7 @@ class ReportVersionView {
     required this.sourceLabel,
     required this.freshness,
     required this.dataMode,
+    this.isCurrent = true,
     this.title,
     this.levelRaw,
     this.recommendationRaw,
@@ -55,6 +60,10 @@ class ReportVersionView {
   final String sourceLabel;
   final FreshnessState freshness;
   final DataMode dataMode;
+
+  /// Server-authoritative: `false` for a delayed/`out_of_order_chronology`
+  /// report. A historical version must never be rendered as the current one.
+  final bool isCurrent;
   final String? title;
   final String? levelRaw;
   final String? recommendationRaw;

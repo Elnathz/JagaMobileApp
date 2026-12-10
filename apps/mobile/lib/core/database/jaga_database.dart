@@ -35,7 +35,7 @@ class JagaDatabase extends _$JagaDatabase {
     : super(executor ?? _openDefaultConnection());
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -44,6 +44,9 @@ class JagaDatabase extends _$JagaDatabase {
     },
     onUpgrade: (m, from, to) async {
       // Expand-only migrations: never drop outbox_events or event_receipts.
+      if (from < 2) {
+        await m.addColumn(publicReports, publicReports.isCurrent);
+      }
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
