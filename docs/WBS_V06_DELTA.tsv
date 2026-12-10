@@ -1,0 +1,10 @@
+ID	PIC	Milestone	FR	Task	Hours	Dependency	Acceptance
+2.19	Iqbal	M2	FR32–33	Graph seed/version + route endpoint (Dijkstra)	5	1.04,1.11	Valid directed graph; 500/800/no route
+2.20	Iqbal	M2	FR34–36	Road report/review restriction + revision/inbox	5	2.19,2.17	CAS, mode, idempotent closure/reopen
+2.21	Satria	M2	FR33,37	GPS/manual origin, route client, snapshot/version	4	2.16,2.19	No invented connector, permission denied
+3.17	Satria	M3	FR34,37	Draft/cache/invalidation + SSE pull	4	2.20,2.21,2.18	Offline stale, lost hint, no false accepted
+3.18	Farros	M3	FR33,38	Map polyline + route detail/no-route UI	4	2.21	UI51–52/55, fixture and accessibility
+3.19	Farros	M3	FR34–35	Road report/verification UI	4	2.20	UI53–54 scope + error states
+2.22	Iqbal	M2	FR39–41	Recovery schema, carry-over + scoped summary API	5	2.13,2.12	No auto return/resolve; CAS, aggregate
+3.20	Farros	M3	FR39–41	Lifecycle and recovery/evaluation UI	5	2.22	UI56–60, role and as-of
+3.21	Satria	M3	FR39–41	Recovery repository/view state and cross-mode tests	2	2.22	No mode leak, pending/accepted split
