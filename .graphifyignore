@@ -1,0 +1,21 @@
+# JAGA graphify exclusion rules
+# Exclude boilerplate platform icons, binary branding assets, lockfiles, and generated files
+
+# Flutter default Android/iOS icons and launch assets
+apps/mobile/android/app/src/main/res/
+apps/mobile/ios/Runner/Assets.xcassets/
+apps/mobile/ios/Runner/Base.lproj/
+
+# Binary visual assets (no vision token spend on static branding/UI assets)
+apps/mobile/assets/branding/
+apps/mobile/assets/illustrations/
+apps/mobile/assets/fonts/
+
+# Generated code & lockfiles
+*.g.dart
+*.freezed.dart
+*.gr.dart
+*.mocks.dart
+pubspec.lock
+Cargo.lock
+*.iml
