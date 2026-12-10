@@ -200,7 +200,6 @@ pub async fn list_help_requests(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let is_resident = member.role == "resident";
     let rows = sqlx::query_as::<_, HelpRequestRow>(
         r#"
         SELECT
@@ -215,9 +214,36 @@ pub async fn list_help_requests(
           AND hr.mode = $2
           AND ($3::TEXT IS NULL OR hr.status = $3)
           AND (
-              (NOT $4 AND ($5::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $5))
+              (
+                  $4 = 'coordinator'
+                  AND ($5::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $5)
+              )
               OR (
-                  $4 AND (
+                  $4 = 'volunteer'
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = hr.community_id
+                            AND t.request_id = hr.id
+                            AND t.assignee_membership_id = $7
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = hr.community_id
+                            AND g.membership_id = $7
+                            AND g.mode = hr.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
+                            AND ($5::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $5)
+                            AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
+                            AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
+                      )
+                  )
+              )
+              OR (
+                  $4 = 'resident'
+                  AND (
                       COALESCE(hr.household_id, r.household_id) = $6
                       OR EXISTS (
                           SELECT 1 FROM account_subjects asub
@@ -239,7 +265,7 @@ pub async fn list_help_requests(
     .bind(member.community_id)
     .bind(mode)
     .bind(status_filter)
-    .bind(is_resident)
+    .bind(&member.role)
     .bind(member.area_id)
     .bind(member.household_id)
     .bind(member.membership_id)
@@ -420,7 +446,17 @@ pub async fn list_tasks(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let assignee_only = query.assignee_only.unwrap_or(member.role == "volunteer");
+    if member.role == "volunteer" && query.assignee_only == Some(false) {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Relawan hanya dapat melihat daftar tugas yang ditugaskan kepada dirinya.".to_string(),
+        ));
+    }
+    let assignee_only = if member.role == "volunteer" {
+        true
+    } else {
+        query.assignee_only.unwrap_or(false)
+    };
 
     let rows = sqlx::query_as::<_, TaskRow>(
         r#"
@@ -615,9 +651,25 @@ pub async fn create_task(
         ));
     }
 
-    if let Some(req_id) = req.request_id {
-        let hr_row: Option<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-            "SELECT status, household_id, resident_id FROM help_requests WHERE id = $1 AND community_id = $2 AND mode = $3 FOR UPDATE",
+    let effective_hh_id = if req.subject_kind == "household" {
+        resolved_hh_id
+    } else {
+        req.household_id
+    };
+
+    #[derive(sqlx::FromRow)]
+    struct HelpRequestTargetRow {
+        status: String,
+        subject_kind: String,
+        household_id: Option<Uuid>,
+        resident_id: Option<Uuid>,
+        cycle_id: Option<Uuid>,
+        operation_id: Option<Uuid>,
+    }
+
+    let (effective_cycle_id, effective_op_id) = if let Some(req_id) = req.request_id {
+        let hr_row = sqlx::query_as::<_, HelpRequestTargetRow>(
+            "SELECT status, subject_kind, household_id, resident_id, cycle_id, operation_id FROM help_requests WHERE id = $1 AND community_id = $2 AND mode = $3 FOR UPDATE",
         )
         .bind(req_id)
         .bind(member.community_id)
@@ -625,23 +677,30 @@ pub async fn create_task(
         .fetch_optional(&mut *tx)
         .await?;
 
-        let Some((status, hr_hh, hr_res)) = hr_row else {
+        let Some(hr) = hr_row else {
             return Err(AppError::NotFound);
         };
-        if status == "RESOLVED" || status == "CANCELLED" {
+        if hr.status == "RESOLVED" || hr.status == "CANCELLED" {
             return Err(AppError::Conflict(
                 "REQUEST_ALREADY_CLOSED",
                 "Permintaan bantuan sudah ditutup.".to_string(),
             ));
         }
-        if (hr_res.is_some() && req.resident_id.is_some() && hr_res != req.resident_id)
-            || (hr_hh.is_some() && resolved_hh_id.is_some() && hr_hh != resolved_hh_id)
-        {
+        let target_mismatch = hr.subject_kind != req.subject_kind
+            || hr.resident_id != req.resident_id
+            || if hr.subject_kind == "household" {
+                hr.household_id != resolved_hh_id
+            } else {
+                hr.household_id.is_some() && hr.household_id != effective_hh_id
+            }
+            || (req.cycle_id.is_some() && hr.cycle_id != req.cycle_id)
+            || (req.operation_id.is_some() && hr.operation_id != req.operation_id);
+        if target_mismatch {
             return Err(AppError::InvalidInput(
-                "Sasaran tugas tidak cocok dengan help_request terkait.".to_string(),
+                "Sasaran atau konteks tugas tidak cocok dengan help_request terkait.".to_string(),
             ));
         }
-        if status == "OPEN" {
+        if hr.status == "OPEN" {
             let new_hr_ver: i64 = sqlx::query_scalar(
                 "UPDATE help_requests SET status = 'ASSIGNED', version = version + 1, updated_at = NOW() WHERE id = $1 RETURNING version",
             )
@@ -663,12 +722,12 @@ pub async fn create_task(
             )
             .await?;
         }
-    }
-
-    let effective_hh_id = if req.subject_kind == "household" {
-        resolved_hh_id
+        (
+            req.cycle_id.or(hr.cycle_id),
+            req.operation_id.or(hr.operation_id),
+        )
     } else {
-        req.household_id
+        (req.cycle_id, req.operation_id)
     };
 
     let task_id = Uuid::new_v4();
@@ -695,8 +754,8 @@ pub async fn create_task(
     .bind(&req.subject_kind)
     .bind(effective_hh_id)
     .bind(req.resident_id)
-    .bind(req.cycle_id)
-    .bind(req.operation_id)
+    .bind(effective_cycle_id)
+    .bind(effective_op_id)
     .bind(req.assignee_membership_id)
     .bind(member.account_id)
     .fetch_one(&mut *tx)

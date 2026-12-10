@@ -12,16 +12,20 @@ use uuid::Uuid;
 use crate::{
     api::{
         cycles::{
-            append_community_change_tx, append_inbox_item_tx, format_utc, parse_cycle_mode,
-            ChangeLogEntry, InboxItemInput,
+            append_community_change_tx, append_inbox_item_tx, format_utc, hex_encode,
+            parse_cycle_mode, ChangeLogEntry, InboxItemInput,
         },
         envelope::{wrap_response, ApiEnvelope},
     },
     app_state::AppState,
     error::AppError,
     middleware::auth::ActiveMember,
-    sync::{canonical_hash_sha256, verify_jaga2_signature, MAX_CANONICAL_BODY_BYTES},
+    sync::{
+        canonical_hash_sha256, parse_strict_canonical_jcs_object, verify_jaga2_signature,
+        EnvelopeError, MAX_CANONICAL_BODY_BYTES,
+    },
 };
+use time::{Duration, UtcOffset};
 
 const MAX_SYNC_BATCH: usize = 25;
 
@@ -98,9 +102,12 @@ struct TaskOutcomePayload {
 #[derive(Debug, Serialize)]
 pub struct EventReceiptDto {
     pub event_id: Uuid,
+    pub body_sha256_hex: String,
     pub result: String,
     pub applied: bool,
+    pub duplicate: bool,
     pub code: String,
+    pub server_received_at: String,
     pub change_seq: Option<i64>,
     pub resource_version: Option<i64>,
 }
@@ -113,15 +120,27 @@ pub struct SubmitEventsData {
 #[derive(Debug, sqlx::FromRow)]
 struct DeviceAuthRow {
     public_key: Vec<u8>,
+    status: String,
+    revoked_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct LeaseAuthRow {
+    scope_epoch: i64,
+    issued_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
+    revoked_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
 struct ExistingReceiptRow {
     canonical_hash: Vec<u8>,
     result: String,
+    applied: bool,
     code: String,
     change_seq: Option<i64>,
     resource_version: Option<i64>,
+    server_received_at: OffsetDateTime,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -141,6 +160,7 @@ pub struct ChangesQuery {
     pub mode: Option<String>,
     pub since: Option<i64>,
     pub epoch: Option<i64>,
+    pub scope_epoch: Option<i64>,
     pub limit: Option<i64>,
 }
 
@@ -221,40 +241,30 @@ impl EventOutcome {
             resource_version: None,
         }
     }
+
+    fn review_required(code: &'static str) -> Self {
+        Self {
+            result: "review_required",
+            applied: false,
+            code,
+            change_seq: None,
+            resource_version: None,
+        }
+    }
 }
 
-pub async fn submit_sync_events(
-    State(state): State<AppState>,
-    member: ActiveMember,
-    Json(req): Json<SubmitEventsRequest>,
-) -> Result<(StatusCode, Json<ApiEnvelope<SubmitEventsData>>), AppError> {
-    if req.events.is_empty() || req.events.len() > MAX_SYNC_BATCH {
-        return Err(AppError::InvalidInput(format!(
-            "Jumlah event per batch harus 1-{MAX_SYNC_BATCH}."
-        )));
-    }
-
-    let mut receipts = Vec::with_capacity(req.events.len());
-    for item in &req.events {
-        let receipt = process_single_event(&state, &member, item).await?;
-        receipts.push(receipt);
-    }
-
-    Ok((
-        StatusCode::OK,
-        Json(wrap_response(
-            SubmitEventsData { receipts },
-            state.magma_mode,
-            Some(member.scope_epoch),
-        )),
-    ))
+struct ValidatedEventInput {
+    body_bytes: Vec<u8>,
+    sig_bytes: Vec<u8>,
+    canonical_hash: [u8; 32],
+    body: JagaEventBody,
+    occurred_at: OffsetDateTime,
 }
 
-async fn process_single_event(
-    state: &AppState,
+fn validate_event_input(
     member: &ActiveMember,
     submission: &SignedEventSubmission,
-) -> Result<EventReceiptDto, AppError> {
+) -> Result<ValidatedEventInput, AppError> {
     let body_bytes = URL_SAFE_NO_PAD
         .decode(&submission.body_b64)
         .map_err(|_| AppError::InvalidInput("body_b64 bukan base64url valid.".to_string()))?;
@@ -273,7 +283,20 @@ async fn process_single_event(
         ));
     }
 
-    let body: JagaEventBody = serde_json::from_slice(&body_bytes)
+    let canonical_val =
+        parse_strict_canonical_jcs_object(&body_bytes).map_err(|err| match err {
+            EnvelopeError::DuplicateJsonKey => AppError::InvalidInput(
+                "Canonical body event memiliki kunci JSON duplikat.".to_string(),
+            ),
+            EnvelopeError::NonCanonicalJson => AppError::InvalidInput(
+                "Body event wajib berbentuk RFC 8785 JCS canonical bytes.".to_string(),
+            ),
+            _ => AppError::InvalidInput(
+                "Canonical body event harus berupa JSON object UTF-8 valid.".to_string(),
+            ),
+        })?;
+
+    let body: JagaEventBody = serde_json::from_value(canonical_val)
         .map_err(|err| AppError::InvalidInput(format!("Schema event tidak valid: {err}")))?;
 
     if body.schema_version != 2 {
@@ -286,8 +309,24 @@ async fn process_single_event(
             "mode event harus 'operational' atau 'drill'.".to_string(),
         ));
     }
+    if body.expected_version.is_some_and(|v| v < 1) {
+        return Err(AppError::InvalidInput(
+            "expected_version minimal 1.".to_string(),
+        ));
+    }
+    if !body.payload.is_object() {
+        return Err(AppError::InvalidInput(
+            "payload event harus berupa JSON object.".to_string(),
+        ));
+    }
+
     let occurred_at = OffsetDateTime::parse(&body.occurred_at, &Rfc3339)
         .map_err(|_| AppError::InvalidInput("occurred_at harus format RFC3339 UTC.".to_string()))?;
+    if occurred_at.offset() != UtcOffset::UTC {
+        return Err(AppError::InvalidInput(
+            "occurred_at harus menggunakan UTC ('Z').".to_string(),
+        ));
+    }
 
     if body.community_id != member.community_id || body.actor_id != member.account_id {
         return Err(AppError::Forbidden(
@@ -297,20 +336,186 @@ async fn process_single_event(
     }
 
     let canonical_hash = canonical_hash_sha256(&body_bytes);
+    Ok(ValidatedEventInput {
+        body_bytes,
+        sig_bytes,
+        canonical_hash,
+        body,
+        occurred_at,
+    })
+}
+
+async fn verify_batch_auth_precommit(
+    state: &AppState,
+    member: &ActiveMember,
+    items: &[ValidatedEventInput],
+) -> Result<(), AppError> {
+    for item in items {
+        let device_row = sqlx::query_as::<_, DeviceAuthRow>(
+            r#"
+            SELECT public_key, status, revoked_at
+            FROM devices
+            WHERE id = $1
+              AND community_id = $2
+              AND membership_id = $3
+              AND account_id = $4
+              AND key_id = $5
+            "#,
+        )
+        .bind(item.body.device_id)
+        .bind(member.community_id)
+        .bind(member.membership_id)
+        .bind(member.account_id)
+        .bind(item.body.key_id)
+        .fetch_optional(&state.db)
+        .await?;
+
+        let Some(device) = device_row else {
+            return Err(AppError::Forbidden(
+                "DEVICE_REVOKED_OR_INVALID",
+                "Perangkat atau key_id tidak aktif.".to_string(),
+            ));
+        };
+        if device.status != "active" || device.revoked_at.is_some() {
+            return Err(AppError::Forbidden(
+                "DEVICE_REVOKED_OR_INVALID",
+                "Perangkat atau key_id telah dicabut.".to_string(),
+            ));
+        }
+
+        let pub_key: [u8; 32] = device
+            .public_key
+            .try_into()
+            .map_err(|_| AppError::InternalMsg("invalid stored device public key length".into()))?;
+        verify_jaga2_signature(&pub_key, &item.body_bytes, &item.sig_bytes).map_err(|_| {
+            AppError::Unauthorized(
+                "INVALID_SIGNATURE",
+                "Tanda tangan JAGA2 tidak valid.".to_string(),
+            )
+        })?;
+
+        let lease_row = sqlx::query_as::<_, LeaseAuthRow>(
+            r#"
+            SELECT scope_epoch, issued_at, expires_at, revoked_at
+            FROM leases
+            WHERE id = $1
+              AND community_id = $2
+              AND device_id = $3
+              AND membership_id = $4
+            "#,
+        )
+        .bind(item.body.lease_id)
+        .bind(member.community_id)
+        .bind(item.body.device_id)
+        .bind(member.membership_id)
+        .fetch_optional(&state.db)
+        .await?;
+
+        let Some(lease) = lease_row else {
+            return Err(AppError::Forbidden(
+                "LEASE_INVALID_OR_EXPIRED",
+                "Lease perangkat tidak ditemukan.".to_string(),
+            ));
+        };
+        if lease.revoked_at.is_some()
+            || lease.expires_at <= OffsetDateTime::now_utc()
+            || lease.scope_epoch != member.scope_epoch
+        {
+            return Err(AppError::Forbidden(
+                "LEASE_INVALID_OR_EXPIRED",
+                "Lease perangkat tidak valid, kadaluarsa, atau scope_epoch usang.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub async fn submit_sync_events(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Json(req): Json<SubmitEventsRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<SubmitEventsData>>), AppError> {
+    if req.events.is_empty() || req.events.len() > MAX_SYNC_BATCH {
+        return Err(AppError::InvalidInput(format!(
+            "Jumlah event per batch harus 1-{MAX_SYNC_BATCH}."
+        )));
+    }
+
+    // Validate entire batch structure, strict JCS bytes, duplicate keys, signatures,
+    // and device/lease state BEFORE committing any item so a 4xx never follows partial commits.
+    let mut validated = Vec::with_capacity(req.events.len());
+    for submission in &req.events {
+        validated.push(validate_event_input(&member, submission)?);
+    }
+    verify_batch_auth_precommit(&state, &member, &validated).await?;
+
+    let mut receipts = Vec::with_capacity(validated.len());
+    for (idx, item) in validated.iter().enumerate() {
+        let receipt = process_single_event(&state, &member, item, idx > 0).await?;
+        receipts.push(receipt);
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            SubmitEventsData { receipts },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+async fn process_single_event(
+    state: &AppState,
+    member: &ActiveMember,
+    input: &ValidatedEventInput,
+    prior_items_committed: bool,
+) -> Result<EventReceiptDto, AppError> {
+    let body = &input.body;
+    let body_hash_hex = hex_encode(&input.canonical_hash);
     let mut tx = state.db.begin().await?;
+
+    // Lock hierarchy per TDD §2: memberships -> devices -> leases -> domain rows -> community_seq.
+    // Use FOR SHARE so concurrent revocations / scope updates serialize cleanly.
+    let mem_row: Option<(bool, i64)> = sqlx::query_as(
+        "SELECT active, scope_epoch FROM memberships WHERE id = $1 AND community_id = $2 FOR SHARE",
+    )
+    .bind(member.membership_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let scope_valid = mem_row.is_some_and(|(active, epoch)| active && epoch == member.scope_epoch);
+    if !scope_valid {
+        if !prior_items_committed {
+            return Err(AppError::Forbidden(
+                "SCOPE_REVOKED",
+                "Keanggotaan atau scope_epoch berubah saat pemrosesan.".to_string(),
+            ));
+        }
+        return Ok(EventReceiptDto {
+            event_id: body.event_id,
+            body_sha256_hex: body_hash_hex,
+            result: "review_required".to_string(),
+            applied: false,
+            duplicate: false,
+            code: "SCOPE_REVOKED".to_string(),
+            server_received_at: format_utc(OffsetDateTime::now_utc()),
+            change_seq: None,
+            resource_version: None,
+        });
+    }
 
     let device_row = sqlx::query_as::<_, DeviceAuthRow>(
         r#"
-        SELECT public_key
+        SELECT public_key, status, revoked_at
         FROM devices
         WHERE id = $1
           AND community_id = $2
           AND membership_id = $3
           AND account_id = $4
           AND key_id = $5
-          AND status = 'active'
-          AND revoked_at IS NULL
-        FOR KEY SHARE
+        FOR SHARE
         "#,
     )
     .bind(body.device_id)
@@ -322,57 +527,117 @@ async fn process_single_event(
     .await?;
 
     let Some(device) = device_row else {
-        return Err(AppError::Forbidden(
-            "DEVICE_REVOKED_OR_INVALID",
-            "Perangkat atau key_id tidak aktif.".to_string(),
-        ));
+        if !prior_items_committed {
+            return Err(AppError::Forbidden(
+                "DEVICE_REVOKED_OR_INVALID",
+                "Perangkat atau key_id tidak aktif.".to_string(),
+            ));
+        }
+        return Ok(EventReceiptDto {
+            event_id: body.event_id,
+            body_sha256_hex: body_hash_hex,
+            result: "review_required".to_string(),
+            applied: false,
+            duplicate: false,
+            code: "DEVICE_REVOKED_OR_INVALID".to_string(),
+            server_received_at: format_utc(OffsetDateTime::now_utc()),
+            change_seq: None,
+            resource_version: None,
+        });
     };
+
+    if device.status != "active" || device.revoked_at.is_some() {
+        if !prior_items_committed {
+            return Err(AppError::Forbidden(
+                "DEVICE_REVOKED_OR_INVALID",
+                "Perangkat atau key_id telah dicabut.".to_string(),
+            ));
+        }
+        return Ok(EventReceiptDto {
+            event_id: body.event_id,
+            body_sha256_hex: body_hash_hex,
+            result: "review_required".to_string(),
+            applied: false,
+            duplicate: false,
+            code: "DEVICE_REVOKED_OR_INVALID".to_string(),
+            server_received_at: format_utc(OffsetDateTime::now_utc()),
+            change_seq: None,
+            resource_version: None,
+        });
+    }
 
     let pub_key: [u8; 32] = device
         .public_key
         .try_into()
         .map_err(|_| AppError::InternalMsg("invalid stored device public key length".into()))?;
-    verify_jaga2_signature(&pub_key, &body_bytes, &sig_bytes).map_err(|_| {
+    verify_jaga2_signature(&pub_key, &input.body_bytes, &input.sig_bytes).map_err(|_| {
         AppError::Unauthorized(
             "INVALID_SIGNATURE",
             "Tanda tangan JAGA2 tidak valid.".to_string(),
         )
     })?;
 
-    let valid_lease: bool = sqlx::query_scalar(
+    let lease_row = sqlx::query_as::<_, LeaseAuthRow>(
         r#"
-        SELECT EXISTS(
-            SELECT 1
-            FROM leases
-            WHERE id = $1
-              AND community_id = $2
-              AND device_id = $3
-              AND membership_id = $4
-              AND scope_epoch = $5
-              AND revoked_at IS NULL
-              AND expires_at > NOW()
-        )
+        SELECT scope_epoch, issued_at, expires_at, revoked_at
+        FROM leases
+        WHERE id = $1
+          AND community_id = $2
+          AND device_id = $3
+          AND membership_id = $4
+        FOR SHARE
         "#,
     )
     .bind(body.lease_id)
     .bind(member.community_id)
     .bind(body.device_id)
     .bind(member.membership_id)
-    .bind(member.scope_epoch)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    if !valid_lease {
-        return Err(AppError::Forbidden(
-            "LEASE_INVALID_OR_EXPIRED",
-            "Lease perangkat tidak valid, kadaluarsa, atau scope_epoch usang.".to_string(),
-        ));
-    }
+    let Some(lease) = lease_row else {
+        if !prior_items_committed {
+            return Err(AppError::Forbidden(
+                "LEASE_INVALID_OR_EXPIRED",
+                "Lease perangkat tidak ditemukan.".to_string(),
+            ));
+        }
+        return Ok(EventReceiptDto {
+            event_id: body.event_id,
+            body_sha256_hex: body_hash_hex,
+            result: "review_required".to_string(),
+            applied: false,
+            duplicate: false,
+            code: "LEASE_INVALID_OR_EXPIRED".to_string(),
+            server_received_at: format_utc(OffsetDateTime::now_utc()),
+            change_seq: None,
+            resource_version: None,
+        });
+    };
 
-    sqlx::query("UPDATE devices SET last_seen_at = NOW() WHERE id = $1")
-        .bind(body.device_id)
-        .execute(&mut *tx)
-        .await?;
+    let now_utc = OffsetDateTime::now_utc();
+    if lease.revoked_at.is_some()
+        || lease.expires_at <= now_utc
+        || lease.scope_epoch != member.scope_epoch
+    {
+        if !prior_items_committed {
+            return Err(AppError::Forbidden(
+                "LEASE_INVALID_OR_EXPIRED",
+                "Lease perangkat tidak valid, kadaluarsa, atau scope_epoch usang.".to_string(),
+            ));
+        }
+        return Ok(EventReceiptDto {
+            event_id: body.event_id,
+            body_sha256_hex: body_hash_hex,
+            result: "review_required".to_string(),
+            applied: false,
+            duplicate: false,
+            code: "LEASE_INVALID_OR_EXPIRED".to_string(),
+            server_received_at: format_utc(now_utc),
+            change_seq: None,
+            resource_version: None,
+        });
+    }
 
     let inserted = sqlx::query(
         r#"
@@ -396,90 +661,158 @@ async fn process_single_event(
     .bind(body.lease_id)
     .bind(&body.subject_kind)
     .bind(body.subject_id)
-    .bind(canonical_hash.as_slice())
-    .bind(&body_bytes)
-    .bind(&sig_bytes)
-    .bind(occurred_at)
+    .bind(input.canonical_hash.as_slice())
+    .bind(&input.body_bytes)
+    .bind(&input.sig_bytes)
+    .bind(input.occurred_at)
     .execute(&mut *tx)
     .await?;
 
     if inserted.rows_affected() == 0 {
         let existing = sqlx::query_as::<_, ExistingReceiptRow>(
             r#"
-            SELECT canonical_hash, result, code, change_seq, resource_version
+            SELECT canonical_hash, result, applied, code, change_seq, resource_version, server_received_at
             FROM receipts
             WHERE event_id = $1
+            FOR SHARE
             "#,
         )
         .bind(body.event_id)
         .fetch_optional(&mut *tx)
         .await?;
-        tx.commit().await?;
 
-        return match existing {
-            Some(prev) if prev.canonical_hash.as_slice() != canonical_hash.as_slice() => {
-                Ok(EventReceiptDto {
-                    event_id: body.event_id,
-                    result: "rejected".to_string(),
-                    applied: false,
-                    code: "EVENT_ID_PAYLOAD_CONFLICT".to_string(),
-                    change_seq: None,
-                    resource_version: None,
-                })
-            }
-            Some(prev) => Ok(EventReceiptDto {
+        let Some(prev) = existing else {
+            return Err(AppError::InternalMsg(
+                "missing persisted receipt for existing event_id".to_string(),
+            ));
+        };
+
+        if prev.canonical_hash.as_slice() != input.canonical_hash.as_slice() {
+            sqlx::query(
+                r#"
+                INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+                VALUES ($1, $2, $3, 'sync.event_hash_conflict', 'event', $4, 'EVENT_ID_PAYLOAD_CONFLICT', 'rejected')
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(member.community_id)
+            .bind(member.account_id)
+            .bind(body.event_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            return Ok(EventReceiptDto {
                 event_id: body.event_id,
-                result: prev.result,
+                body_sha256_hex: body_hash_hex,
+                result: "rejected".to_string(),
                 applied: false,
-                code: format!("DUPLICATE:{}", prev.code),
-                change_seq: prev.change_seq,
-                resource_version: prev.resource_version,
-            }),
-            None => Ok(EventReceiptDto {
-                event_id: body.event_id,
-                result: "accepted".to_string(),
-                applied: false,
-                code: "DUPLICATE_EVENT".to_string(),
+                duplicate: false,
+                code: "EVENT_ID_PAYLOAD_CONFLICT".to_string(),
+                server_received_at: format_utc(OffsetDateTime::now_utc()),
                 change_seq: None,
                 resource_version: None,
-            }),
-        };
+            });
+        }
+
+        tx.commit().await?;
+        return Ok(EventReceiptDto {
+            event_id: body.event_id,
+            body_sha256_hex: hex_encode(&prev.canonical_hash),
+            result: prev.result,
+            applied: prev.applied,
+            duplicate: true,
+            code: prev.code,
+            server_received_at: format_utc(prev.server_received_at),
+            change_seq: prev.change_seq,
+            resource_version: prev.resource_version,
+        });
     }
 
-    let outcome = match body.event_type.as_str() {
-        "ACK_RECEIVED" => handle_ack_received(&mut tx, member, &body, occurred_at).await?,
-        "DISTRIBUTION_RECORDED" => handle_distribution_recorded(&mut tx, member, &body).await?,
-        "HELP_REQUESTED" => handle_help_requested(&mut tx, member, &body).await?,
-        "TASK_STARTED" => handle_task_started(&mut tx, member, &body).await?,
-        "TASK_OUTCOME" => handle_task_outcome(&mut tx, member, &body).await?,
-        _ => EventOutcome::rejected("UNSUPPORTED_EVENT_TYPE"),
+    sqlx::query("UPDATE devices SET last_seen_at = NOW() WHERE id = $1")
+        .bind(body.device_id)
+        .execute(&mut *tx)
+        .await?;
+
+    // Check occurred_at within lease capture window [issued_at_sec, expires_at_sec] and not >5m in future.
+    let issued_sec = lease
+        .issued_at
+        .replace_nanosecond(0)
+        .unwrap_or(lease.issued_at);
+    let expires_sec = lease
+        .expires_at
+        .replace_nanosecond(0)
+        .unwrap_or(lease.expires_at);
+    let clock_anomaly_code: Option<&'static str> = if input.occurred_at < issued_sec {
+        Some("CLOCK_BEFORE_LEASE_ISSUE")
+    } else if input.occurred_at > expires_sec {
+        Some("LEASE_EXPIRED_AT_CAPTURE")
+    } else if input.occurred_at > now_utc + Duration::minutes(5) {
+        Some("CLOCK_IN_FUTURE")
+    } else {
+        None
     };
 
-    sqlx::query(
+    let outcome = if let Some(review_code) = clock_anomaly_code {
+        sqlx::query(
+            r#"
+            INSERT INTO review_cases (
+                id, community_id, mode, kind, subject_kind, subject_id,
+                expected_version, status
+            )
+            VALUES ($1, $2, $3, 'expired_lease', $4, $5, $6, 'OPEN')
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(&body.subject_kind)
+        .bind(body.subject_id)
+        .bind(body.expected_version)
+        .execute(&mut *tx)
+        .await?;
+
+        EventOutcome::review_required(review_code)
+    } else {
+        match body.event_type.as_str() {
+            "ACK_RECEIVED" => handle_ack_received(&mut tx, member, body, input.occurred_at).await?,
+            "DISTRIBUTION_RECORDED" => handle_distribution_recorded(&mut tx, member, body).await?,
+            "HELP_REQUESTED" => handle_help_requested(&mut tx, member, body).await?,
+            "TASK_STARTED" => handle_task_started(&mut tx, member, body).await?,
+            "TASK_OUTCOME" => handle_task_outcome(&mut tx, member, body).await?,
+            _ => EventOutcome::rejected("UNSUPPORTED_EVENT_TYPE"),
+        }
+    };
+
+    let server_received_at: OffsetDateTime = sqlx::query_scalar(
         r#"
         INSERT INTO receipts (
             event_id, canonical_hash, result, applied, code, change_seq, resource_version
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING server_received_at
         "#,
     )
     .bind(body.event_id)
-    .bind(canonical_hash.as_slice())
+    .bind(input.canonical_hash.as_slice())
     .bind(outcome.result)
     .bind(outcome.applied)
     .bind(outcome.code)
     .bind(outcome.change_seq)
     .bind(outcome.resource_version)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     tx.commit().await?;
 
     Ok(EventReceiptDto {
         event_id: body.event_id,
+        body_sha256_hex: body_hash_hex,
         result: outcome.result.to_string(),
         applied: outcome.applied,
+        duplicate: false,
         code: outcome.code.to_string(),
+        server_received_at: format_utc(server_received_at),
         change_seq: outcome.change_seq,
         resource_version: outcome.resource_version,
     })
@@ -513,12 +846,29 @@ async fn has_household_subject_access(
     Ok(has_grant)
 }
 
-fn can_staff_act_in_area(member: &ActiveMember, target_area_id: Uuid) -> bool {
-    if member.can_manage_area(Some(target_area_id)) {
-        return true;
+async fn has_staff_outreach_grant_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    mode: &str,
+    area_id: Option<Uuid>,
+    operation_id: Option<Uuid>,
+    capabilities: &[&str],
+) -> Result<bool, AppError> {
+    if member.can_manage_area(area_id) {
+        return Ok(true);
     }
-    member.role == "volunteer"
-        && (member.area_id.is_none() || member.area_id == Some(target_area_id))
+    if member.role != "volunteer" {
+        return Ok(false);
+    }
+    for cap in capabilities {
+        if member
+            .has_scoped_capability_exec(&mut **tx, cap, Some(mode), area_id, None, operation_id)
+            .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn handle_ack_received(
@@ -551,6 +901,7 @@ async fn handle_ack_received(
         SELECT status, report_version_id
         FROM info_cycles
         WHERE id = $1 AND community_id = $2 AND mode = $3
+        FOR SHARE
         "#,
     )
     .bind(cycle_id)
@@ -586,38 +937,111 @@ async fn handle_ack_received(
         return Ok(EventOutcome::rejected("HOUSEHOLD_NOT_IN_CYCLE"));
     };
 
-    let authorized = if payload.confirmation_method == "self" {
-        has_household_subject_access(tx, member, body.subject_id).await?
-    } else {
-        (member.role == "volunteer" || member.role == "coordinator")
-            && can_staff_act_in_area(member, area_id_snapshot)
-    };
-    if !authorized {
-        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    #[derive(sqlx::FromRow)]
+    struct AckTaskTargetRow {
+        assignee_membership_id: Uuid,
+        household_id: Option<Uuid>,
+        resident_id: Option<Uuid>,
+        cycle_id: Option<Uuid>,
+        status: String,
     }
 
-    if let Some(task_id) = payload.task_id {
-        let task_ok: bool = sqlx::query_scalar(
+    let task_row: Option<AckTaskTargetRow> = if let Some(task_id) = payload.task_id {
+        let row = sqlx::query_as::<_, AckTaskTargetRow>(
             r#"
-            SELECT EXISTS(
-                SELECT 1
-                FROM tasks
-                WHERE id = $1
-                  AND community_id = $2
-                  AND mode = $3
-                  AND (household_id IS NULL OR household_id = $4)
-            )
+            SELECT t.assignee_membership_id, t.household_id, t.resident_id, t.cycle_id, t.status
+            FROM tasks t
+            WHERE t.id = $1
+              AND t.community_id = $2
+              AND t.mode = $3
+            FOR SHARE
             "#,
         )
         .bind(task_id)
         .bind(member.community_id)
         .bind(&body.mode)
-        .bind(body.subject_id)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        if !task_ok {
+        let Some(task) = row else {
+            return Ok(EventOutcome::rejected("TASK_NOT_FOUND"));
+        };
+        if task.cycle_id.is_some() && task.cycle_id != Some(cycle_id) {
             return Ok(EventOutcome::rejected("TASK_NOT_FOUND"));
         }
+        let household_matches = if task.household_id == Some(body.subject_id) {
+            true
+        } else if task.household_id.is_none() {
+            if let Some(rid) = task.resident_id {
+                sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM residents WHERE id = $1 AND community_id = $2 AND household_id = $3)",
+                )
+                .bind(rid)
+                .bind(member.community_id)
+                .bind(body.subject_id)
+                .fetch_one(&mut **tx)
+                .await?
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !household_matches {
+            return Ok(EventOutcome::rejected("TASK_NOT_FOUND"));
+        }
+        Some(task)
+    } else {
+        None
+    };
+
+    let authorized = if payload.confirmation_method == "self" {
+        payload.task_id.is_none()
+            && has_household_subject_access(tx, member, body.subject_id).await?
+    } else if member.can_manage_area(Some(area_id_snapshot)) {
+        true
+    } else if member.role == "volunteer" {
+        let has_grant = has_staff_outreach_grant_tx(
+            tx,
+            member,
+            &body.mode,
+            Some(area_id_snapshot),
+            None,
+            &["verify_whereabouts"],
+        )
+        .await?;
+        if let Some(task) = task_row {
+            (task.assignee_membership_id == member.membership_id && task.status != "CANCELLED")
+                || has_grant
+        } else if has_grant {
+            true
+        } else {
+            sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM tasks t
+                    LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+                    WHERE t.community_id = $1
+                      AND t.mode = $2
+                      AND t.assignee_membership_id = $3
+                      AND t.status != 'CANCELLED'
+                      AND (t.cycle_id IS NULL OR t.cycle_id = $4)
+                      AND COALESCE(t.household_id, r.household_id) = $5
+                )
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(&body.mode)
+            .bind(member.membership_id)
+            .bind(cycle_id)
+            .bind(body.subject_id)
+            .fetch_one(&mut **tx)
+            .await?
+        }
+    } else {
+        false
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
     }
 
     let ack_id = Uuid::new_v4();
@@ -709,7 +1133,7 @@ async fn handle_distribution_recorded(
     };
 
     let cycle_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM info_cycles WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        "SELECT EXISTS(SELECT 1 FROM info_cycles WHERE id = $1 AND community_id = $2 AND mode = $3 FOR SHARE)",
     )
     .bind(cycle_id)
     .bind(member.community_id)
@@ -718,6 +1142,48 @@ async fn handle_distribution_recorded(
     .await?;
     if !cycle_exists {
         return Ok(EventOutcome::rejected("CYCLE_NOT_FOUND"));
+    }
+
+    let authorized = if member.role == "coordinator" {
+        true
+    } else if member.role == "volunteer" {
+        let has_grant = has_staff_outreach_grant_tx(
+            tx,
+            member,
+            &body.mode,
+            member.area_id,
+            body.operation_id,
+            &[
+                "verify_whereabouts",
+                "transcribe_paper",
+                "contingency_record",
+            ],
+        )
+        .await?;
+        let has_cycle_task: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM tasks
+                WHERE community_id = $1
+                  AND mode = $2
+                  AND assignee_membership_id = $3
+                  AND cycle_id = $4
+                  AND status != 'CANCELLED'
+            )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(member.membership_id)
+        .bind(cycle_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        has_grant || has_cycle_task
+    } else {
+        false
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
     }
 
     let dist_id = Uuid::new_v4();
@@ -824,7 +1290,7 @@ async fn handle_help_requested(
 
     if let Some(cycle_id) = body.cycle_id {
         let cycle_ok: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM info_cycles WHERE id = $1 AND community_id = $2 AND mode = $3)",
+            "SELECT EXISTS(SELECT 1 FROM info_cycles WHERE id = $1 AND community_id = $2 AND mode = $3 FOR SHARE)",
         )
         .bind(cycle_id)
         .bind(member.community_id)
@@ -837,7 +1303,7 @@ async fn handle_help_requested(
     }
     if let Some(operation_id) = body.operation_id {
         let op_ok: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3)",
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3 FOR SHARE)",
         )
         .bind(operation_id)
         .bind(member.community_id)
@@ -877,8 +1343,52 @@ async fn handle_help_requested(
         } else {
             false
         }
+    } else if member.can_manage_area(Some(area_id)) {
+        true
+    } else if member.role == "volunteer" {
+        let has_grant = has_staff_outreach_grant_tx(
+            tx,
+            member,
+            &body.mode,
+            Some(area_id),
+            body.operation_id,
+            &[
+                "verify_whereabouts",
+                "transcribe_paper",
+                "contingency_record",
+            ],
+        )
+        .await?;
+        let has_subject_task: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM tasks t
+                LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+                WHERE t.community_id = $1
+                  AND t.mode = $2
+                  AND t.assignee_membership_id = $3
+                  AND t.status IN ('ASSIGNED', 'IN_PROGRESS')
+                  AND ($4::UUID IS NULL OR t.cycle_id IS NULL OR t.cycle_id = $4)
+                  AND ($5::UUID IS NULL OR t.operation_id IS NULL OR t.operation_id = $5)
+                  AND (
+                      ($6::UUID IS NOT NULL AND COALESCE(t.household_id, r.household_id) = $6)
+                      OR ($7::UUID IS NOT NULL AND t.resident_id = $7)
+                  )
+            )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(member.membership_id)
+        .bind(body.cycle_id)
+        .bind(body.operation_id)
+        .bind(hh_opt)
+        .bind(res_opt)
+        .fetch_one(&mut **tx)
+        .await?;
+        has_grant || has_subject_task
     } else {
-        can_staff_act_in_area(member, area_id)
+        false
     };
     if !authorized {
         return Ok(EventOutcome::rejected("FORBIDDEN"));
@@ -1220,6 +1730,17 @@ pub async fn pull_sync_changes(
             ));
         }
     }
+    if let Some(client_scope_epoch) = query.scope_epoch {
+        if client_scope_epoch != member.scope_epoch {
+            return Err(AppError::Conflict(
+                "CURSOR_RESET_REQUIRED",
+                format!(
+                    "Scope epoch berubah menjadi {}; lakukan resync penuh.",
+                    member.scope_epoch
+                ),
+            ));
+        }
+    }
 
     let mut rows = if member.role == "resident" {
         sqlx::query_as::<_, ChangeDbRow>(
@@ -1287,7 +1808,7 @@ pub async fn pull_sync_changes(
         .bind(limit + 1)
         .fetch_all(&state.db)
         .await?
-    } else {
+    } else if member.is_desa_coordinator() {
         sqlx::query_as::<_, ChangeDbRow>(
             r#"
             SELECT seq, entity_kind, entity_id, op, entity_version,
@@ -1296,7 +1817,29 @@ pub async fn pull_sync_changes(
             WHERE community_id = $1
               AND mode = $2
               AND seq > $3
-              AND ($4::UUID IS NULL OR scope_area_id IS NULL OR scope_area_id = $4)
+            ORDER BY seq ASC
+            LIMIT $4
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(since)
+        .bind(limit + 1)
+        .fetch_all(&state.db)
+        .await?
+    } else if member.is_rt_coordinator() {
+        sqlx::query_as::<_, ChangeDbRow>(
+            r#"
+            SELECT seq, entity_kind, entity_id, op, entity_version,
+                   scope_area_id, scope_operation_id, scope_site_id, created_at
+            FROM changes
+            WHERE community_id = $1
+              AND mode = $2
+              AND seq > $3
+              AND (
+                  entity_kind = 'cycle'
+                  OR scope_area_id = $4
+              )
             ORDER BY seq ASC
             LIMIT $5
             "#,
@@ -1304,6 +1847,90 @@ pub async fn pull_sync_changes(
         .bind(member.community_id)
         .bind(mode)
         .bind(since)
+        .bind(member.area_id)
+        .bind(limit + 1)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, ChangeDbRow>(
+            r#"
+            SELECT c.seq, c.entity_kind, c.entity_id, c.op, c.entity_version,
+                   c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
+            FROM changes c
+            WHERE c.community_id = $1
+              AND c.mode = $2
+              AND c.seq > $3
+              AND (
+                  c.entity_kind = 'cycle'
+                  OR (
+                      c.entity_kind = 'task'
+                      AND EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = c.community_id
+                            AND t.id = c.entity_id
+                            AND t.assignee_membership_id = $4
+                      )
+                  )
+                  OR (
+                      c.entity_kind = 'help_request'
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = c.community_id
+                                AND t.request_id = c.entity_id
+                                AND t.assignee_membership_id = $4
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM staff_grants g
+                              WHERE g.community_id = c.community_id
+                                AND g.membership_id = $4
+                                AND g.mode = c.mode
+                                AND g.revoked_at IS NULL
+                                AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
+                                AND ($5::UUID IS NULL OR c.scope_area_id = $5)
+                                AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
+                                AND (g.operation_id IS NULL OR g.operation_id = c.scope_operation_id)
+                          )
+                      )
+                  )
+                  OR (
+                      c.entity_kind IN ('acknowledgement', 'distribution_log')
+                      AND (
+                          (
+                              c.entity_kind = 'acknowledgement'
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM acknowledgements a
+                                  JOIN tasks t ON t.community_id = a.community_id AND t.id = a.task_id
+                                  WHERE a.community_id = c.community_id
+                                    AND a.id = c.entity_id
+                                    AND t.assignee_membership_id = $4
+                              )
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM staff_grants g
+                              WHERE g.community_id = c.community_id
+                                AND g.membership_id = $4
+                                AND g.mode = c.mode
+                                AND g.revoked_at IS NULL
+                                AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record')
+                                AND ($5::UUID IS NULL OR c.scope_area_id = $5)
+                                AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
+                                AND (g.operation_id IS NULL OR g.operation_id = c.scope_operation_id)
+                          )
+                      )
+                  )
+              )
+            ORDER BY c.seq ASC
+            LIMIT $6
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(since)
+        .bind(member.membership_id)
         .bind(member.area_id)
         .bind(limit + 1)
         .fetch_all(&state.db)
