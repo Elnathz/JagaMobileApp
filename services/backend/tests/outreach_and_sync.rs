@@ -774,3 +774,362 @@ async fn t07_help_request_retry_task_outcome_no_auto_ack_or_resolve_and_changes_
 
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn t06_t07_scope_resident_isolation_fk_rejections_and_revoked_device() {
+    let db = TempDb::create().await;
+    let state = AppState::new(db.pool.clone(), MagmaMode::Fixture);
+    state.ensure_server_trust_key().await.expect("trust key");
+    let fx = seed_sync_fixture(&db.pool).await;
+    let app = build_router(state);
+
+    let area_rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, label FROM areas WHERE community_id = $1")
+            .bind(fx.community_id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let rt01_id = area_rows.iter().find(|(_, l)| l == "RT 01").unwrap().0;
+    let rt03_id = area_rows.iter().find(|(_, l)| l == "RT 03").unwrap().0;
+
+    let pw_hash = hash_password_sync("JagaSyncPass2026!").unwrap();
+    let koor_rt01_acc = Uuid::new_v4();
+    let koor_rt01_mem = Uuid::new_v4();
+    let warga2_acc = Uuid::new_v4();
+    let warga2_mem = Uuid::new_v4();
+    let hh_rt01_2 = Uuid::new_v4();
+    let koor_rt03_acc = Uuid::new_v4();
+    let koor_rt03_mem = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT01-002', TRUE)",
+    )
+    .bind(hh_rt01_2)
+    .bind(fx.community_id)
+    .bind(rt01_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    for (acc, mem, uname, role, area_opt, hh_opt) in [
+        (
+            koor_rt01_acc,
+            koor_rt01_mem,
+            "koor_rt01",
+            "coordinator",
+            Some(rt01_id),
+            None,
+        ),
+        (
+            koor_rt03_acc,
+            koor_rt03_mem,
+            "koor_rt03",
+            "coordinator",
+            Some(rt03_id),
+            None,
+        ),
+        (
+            warga2_acc,
+            warga2_mem,
+            "warga_rt01_2",
+            "resident",
+            Some(rt01_id),
+            Some(hh_rt01_2),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
+        )
+        .bind(mem)
+        .bind(acc)
+        .bind(fx.community_id)
+        .bind(role)
+        .bind(area_opt)
+        .bind(hh_opt)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    let koor_desa = login_and_provision_device(&app, "koor_desa", "JagaSyncPass2026!", 0x71).await;
+    let koor_rt01 = login_and_provision_device(&app, "koor_rt01", "JagaSyncPass2026!", 0x72).await;
+    let relawan = login_and_provision_device(&app, "relawan_rt01", "JagaSyncPass2026!", 0x73).await;
+    let warga1 = login_and_provision_device(&app, "warga_rt01", "JagaSyncPass2026!", 0x74).await;
+    let warga2 = login_and_provision_device(&app, "warga_rt01_2", "JagaSyncPass2026!", 0x75).await;
+
+    let (_, body_open) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/cycles",
+        Some(&koor_desa.access_token),
+        Some(json!({ "report_version_id": fx.report_id })),
+    )
+    .await;
+    let cycle_id = Uuid::parse_str(body_open["data"]["id"].as_str().unwrap()).unwrap();
+
+    // 1. Clean rejection receipts (no 500 FK violation) for bad cycle_id or bad task_id
+    let bad_help = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": Uuid::new_v4(),
+        "report_version_id": null,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga1.account_id,
+        "device_id": warga1.device_id,
+        "key_id": warga1.key_id,
+        "lease_id": warga1.lease_id,
+        "occurred_at": "2026-12-10T09:10:00Z",
+        "expected_version": null,
+        "payload": { "category": "transport", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let bad_ack = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "ACK_RECEIVED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga1.account_id,
+        "device_id": warga1.device_id,
+        "key_id": warga1.key_id,
+        "lease_id": warga1.lease_id,
+        "occurred_at": "2026-12-10T09:11:00Z",
+        "expected_version": null,
+        "payload": { "channel": "app", "confirmation_method": "self", "task_id": Uuid::new_v4() }
+    });
+    let (st_bad, body_bad) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga1.access_token),
+        Some(json!({ "events": [sign_event(&warga1, &bad_help), sign_event(&warga1, &bad_ack)] })),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::OK, "bad refs: {body_bad}");
+    assert_eq!(body_bad["data"]["receipts"][0]["result"], "rejected");
+    assert_eq!(body_bad["data"]["receipts"][0]["code"], "CYCLE_NOT_FOUND");
+    assert_eq!(body_bad["data"]["receipts"][1]["result"], "rejected");
+    assert_eq!(body_bad["data"]["receipts"][1]["code"], "TASK_NOT_FOUND");
+
+    // 2. Valid help_request + task on hh_rt01 + task on hh_rt03
+    let good_help = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HELP_REQUESTED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "household",
+        "subject_id": fx.hh_rt01,
+        "actor_id": warga1.account_id,
+        "device_id": warga1.device_id,
+        "key_id": warga1.key_id,
+        "lease_id": warga1.lease_id,
+        "occurred_at": "2026-12-10T09:12:00Z",
+        "expected_version": null,
+        "payload": { "category": "escort", "subject_ref_id": fx.hh_rt01, "task_id": null }
+    });
+    let (st_gh, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&warga1.access_token),
+        Some(json!({ "events": [sign_event(&warga1, &good_help)] })),
+    )
+    .await;
+    assert_eq!(st_gh, StatusCode::OK);
+
+    // Assigning task to resident rejected (400); RT01 coordinator assigning to RT03 staff rejected (403)
+    let (st_res_assign, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        Some(&koor_desa.access_token),
+        Some(json!({
+            "kind": "OUTREACH",
+            "subject_kind": "household",
+            "household_id": fx.hh_rt01,
+            "cycle_id": cycle_id,
+            "assignee_membership_id": warga2_mem
+        })),
+    )
+    .await;
+    assert_eq!(st_res_assign, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st_cross_staff, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        Some(&koor_rt01.access_token),
+        Some(json!({
+            "kind": "OUTREACH",
+            "subject_kind": "household",
+            "household_id": fx.hh_rt01,
+            "cycle_id": cycle_id,
+            "assignee_membership_id": koor_rt03_mem
+        })),
+    )
+    .await;
+    assert_eq!(st_cross_staff, StatusCode::FORBIDDEN);
+
+    // Desa coordinator creates task in RT 03, records outcome directly, and RT 01 coordinator tries to review -> 403!
+    let (st_t03, body_t03) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        Some(&koor_desa.access_token),
+        Some(json!({
+            "kind": "OUTREACH",
+            "subject_kind": "household",
+            "household_id": fx.hh_rt03,
+            "cycle_id": cycle_id,
+            "assignee_membership_id": koor_rt03_mem
+        })),
+    )
+    .await;
+    assert_eq!(st_t03, StatusCode::CREATED);
+    let task_rt03_id = Uuid::parse_str(body_t03["data"]["id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE tasks SET status = 'OUTCOME_RECORDED', version = 2 WHERE id = $1")
+        .bind(task_rt03_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let (st_rev_cross, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/tasks/{task_rt03_id}/review"),
+        Some(&koor_rt01.access_token),
+        Some(json!({ "expected_version": 2 })),
+    )
+    .await;
+    assert_eq!(st_rev_cross, StatusCode::FORBIDDEN);
+
+    // 3. Resident privacy isolation in GET /api/v1/sync/changes:
+    // warga_rt01_2 (same RT 01, different household) sees cycle, NEVER warga_rt01's help_request or tasks!
+    let (st_w2_chg, body_w2_chg) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sync/changes?since=0&limit=50",
+        Some(&warga2.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_w2_chg, StatusCode::OK);
+    let w2_kinds: Vec<&str> = body_w2_chg["data"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["entity_kind"].as_str().unwrap())
+        .collect();
+    assert!(w2_kinds.contains(&"cycle"));
+    assert!(!w2_kinds.contains(&"help_request"));
+    assert!(!w2_kinds.contains(&"task"));
+
+    // warga1 sees cycle + its own help_request, still never staff tasks!
+    let (st_w1_chg, body_w1_chg) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sync/changes?since=0&limit=50",
+        Some(&warga1.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_w1_chg, StatusCode::OK);
+    let w1_kinds: Vec<&str> = body_w1_chg["data"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["entity_kind"].as_str().unwrap())
+        .collect();
+    assert!(w1_kinds.contains(&"help_request"));
+    assert!(!w1_kinds.contains(&"task"));
+
+    // 4. Revoked volunteer device rejects old session (401) and fresh session using revoked device key (403)
+    let (st_rev_dev, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/devices/{}/revoke", relawan.device_id),
+        Some(&koor_desa.access_token),
+        Some(json!({ "reason": "alat diganti" })),
+    )
+    .await;
+    assert_eq!(st_rev_dev, StatusCode::OK);
+
+    let rev_ev = json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "DISTRIBUTION_RECORDED",
+        "community_id": fx.community_id,
+        "mode": "operational",
+        "cycle_id": cycle_id,
+        "report_version_id": fx.report_id,
+        "operation_id": null,
+        "journal_id": null,
+        "subject_kind": "cycle",
+        "subject_id": cycle_id,
+        "actor_id": relawan.account_id,
+        "device_id": relawan.device_id,
+        "key_id": relawan.key_id,
+        "lease_id": relawan.lease_id,
+        "occurred_at": "2026-12-10T09:30:00Z",
+        "expected_version": null,
+        "payload": { "channel": "radio", "distribution_ref": null }
+    });
+    let (st_rev_old_tok, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&relawan.access_token),
+        Some(json!({ "events": [sign_event(&relawan, &rev_ev)] })),
+    )
+    .await;
+    assert_eq!(st_rev_old_tok, StatusCode::UNAUTHORIZED);
+
+    let (st_relogin, body_relogin) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "relawan_rt01", "password": "JagaSyncPass2026!" })),
+    )
+    .await;
+    assert_eq!(st_relogin, StatusCode::OK);
+    let fresh_tok = body_relogin["data"]["access_token"].as_str().unwrap();
+
+    let (st_rev_sub, body_rev_sub) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(fresh_tok),
+        Some(json!({ "events": [sign_event(&relawan, &rev_ev)] })),
+    )
+    .await;
+    assert_eq!(st_rev_sub, StatusCode::FORBIDDEN);
+    assert_eq!(body_rev_sub["error"]["code"], "DEVICE_REVOKED_OR_INVALID");
+
+    db.cleanup().await;
+}

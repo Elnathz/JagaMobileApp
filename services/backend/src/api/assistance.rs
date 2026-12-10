@@ -224,7 +224,10 @@ pub async fn list_help_requests(
                           WHERE asub.community_id = $1
                             AND asub.membership_id = $7
                             AND asub.revoked_at IS NULL
-                            AND asub.household_id = COALESCE(hr.household_id, r.household_id)
+                            AND (
+                                asub.household_id = COALESCE(hr.household_id, r.household_id)
+                                OR asub.resident_id = hr.resident_id
+                            )
                       )
                   )
               )
@@ -504,46 +507,103 @@ pub async fn create_task(
 
     let mut tx = state.db.begin().await?;
 
-    let assignee_ok: bool = sqlx::query_scalar(
+    let assignee_meta: Option<(String, Option<Uuid>)> = sqlx::query_as(
         r#"
-        SELECT EXISTS(
-            SELECT 1 FROM memberships
-            WHERE id = $1 AND community_id = $2 AND active = TRUE
-        )
+        SELECT role, area_id
+        FROM memberships
+        WHERE id = $1 AND community_id = $2 AND active = TRUE
         "#,
     )
     .bind(req.assignee_membership_id)
     .bind(member.community_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if !assignee_ok {
+    let Some((assignee_role, assignee_area_id)) = assignee_meta else {
         return Err(AppError::InvalidInput(
             "assignee_membership_id tidak aktif pada komunitas ini.".to_string(),
         ));
+    };
+    if assignee_role == "resident" {
+        return Err(AppError::InvalidInput(
+            "Tugas lapangan tidak dapat diberikan ke akun warga.".to_string(),
+        ));
+    }
+    if member.is_rt_coordinator()
+        && assignee_area_id.is_some()
+        && assignee_area_id != member.area_id
+    {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Koordinator RT tidak dapat menugaskan staf dari wilayah lain.".to_string(),
+        ));
     }
 
-    let subject_area: Option<Uuid> = if let Some(res_id) = req.resident_id {
-        sqlx::query_scalar(
-            r#"
-            SELECT h.area_id
+    if let Some(cycle_id) = req.cycle_id {
+        let cycle_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM info_cycles WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(cycle_id)
+        .bind(member.community_id)
+        .bind(mode)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !cycle_ok {
+            return Err(AppError::NotFound);
+        }
+    }
+    if let Some(op_id) = req.operation_id {
+        let op_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(op_id)
+        .bind(member.community_id)
+        .bind(mode)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !op_ok {
+            return Err(AppError::NotFound);
+        }
+    }
+
+    let (resolved_hh_id, subject_area): (Option<Uuid>, Option<Uuid>) =
+        if let Some(res_id) = req.resident_id {
+            let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+                r#"
+            SELECT r.household_id, h.area_id
             FROM residents r
             JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
             WHERE r.id = $1 AND r.community_id = $2
             "#,
-        )
-        .bind(res_id)
-        .bind(member.community_id)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else if let Some(hh_id) = req.household_id {
-        sqlx::query_scalar("SELECT area_id FROM households WHERE id = $1 AND community_id = $2")
+            )
+            .bind(res_id)
+            .bind(member.community_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match row {
+                Some((res_hh, area)) => {
+                    if let Some(hh_id) = req.household_id {
+                        if hh_id != res_hh {
+                            return Err(AppError::InvalidInput(
+                                "household_id tidak sesuai dengan resident_id.".to_string(),
+                            ));
+                        }
+                    }
+                    (req.household_id.or(Some(res_hh)), Some(area))
+                }
+                None => (req.household_id, None),
+            }
+        } else if let Some(hh_id) = req.household_id {
+            let area: Option<Uuid> = sqlx::query_scalar(
+                "SELECT area_id FROM households WHERE id = $1 AND community_id = $2",
+            )
             .bind(hh_id)
             .bind(member.community_id)
             .fetch_optional(&mut *tx)
-            .await?
-    } else {
-        None
-    };
+            .await?;
+            (Some(hh_id), area)
+        } else {
+            (None, None)
+        };
 
     let Some(area_id) = subject_area else {
         return Err(AppError::NotFound);
@@ -556,8 +616,8 @@ pub async fn create_task(
     }
 
     if let Some(req_id) = req.request_id {
-        let hr_status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM help_requests WHERE id = $1 AND community_id = $2 AND mode = $3 FOR UPDATE",
+        let hr_row: Option<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT status, household_id, resident_id FROM help_requests WHERE id = $1 AND community_id = $2 AND mode = $3 FOR UPDATE",
         )
         .bind(req_id)
         .bind(member.community_id)
@@ -565,7 +625,7 @@ pub async fn create_task(
         .fetch_optional(&mut *tx)
         .await?;
 
-        let Some(status) = hr_status else {
+        let Some((status, hr_hh, hr_res)) = hr_row else {
             return Err(AppError::NotFound);
         };
         if status == "RESOLVED" || status == "CANCELLED" {
@@ -574,15 +634,42 @@ pub async fn create_task(
                 "Permintaan bantuan sudah ditutup.".to_string(),
             ));
         }
+        if (hr_res.is_some() && req.resident_id.is_some() && hr_res != req.resident_id)
+            || (hr_hh.is_some() && resolved_hh_id.is_some() && hr_hh != resolved_hh_id)
+        {
+            return Err(AppError::InvalidInput(
+                "Sasaran tugas tidak cocok dengan help_request terkait.".to_string(),
+            ));
+        }
         if status == "OPEN" {
-            sqlx::query(
-                "UPDATE help_requests SET status = 'ASSIGNED', version = version + 1, updated_at = NOW() WHERE id = $1",
+            let new_hr_ver: i64 = sqlx::query_scalar(
+                "UPDATE help_requests SET status = 'ASSIGNED', version = version + 1, updated_at = NOW() WHERE id = $1 RETURNING version",
             )
             .bind(req_id)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            append_community_change_tx(
+                &mut tx,
+                ChangeLogEntry {
+                    community_id: member.community_id,
+                    mode,
+                    entity_kind: "help_request",
+                    entity_id: req_id,
+                    op: "upsert",
+                    entity_version: Some(new_hr_ver),
+                    scope_area_id: Some(area_id),
+                },
+            )
             .await?;
         }
     }
+
+    let effective_hh_id = if req.subject_kind == "household" {
+        resolved_hh_id
+    } else {
+        req.household_id
+    };
 
     let task_id = Uuid::new_v4();
     let task = sqlx::query_as::<_, TaskRow>(
@@ -606,7 +693,7 @@ pub async fn create_task(
     .bind(&req.kind)
     .bind(req.request_id)
     .bind(&req.subject_kind)
-    .bind(req.household_id)
+    .bind(effective_hh_id)
     .bind(req.resident_id)
     .bind(req.cycle_id)
     .bind(req.operation_id)
@@ -656,6 +743,19 @@ pub async fn create_task(
     )
     .await?;
 
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, outcome)
+        VALUES ($1, $2, $3, 'task.create', 'task', $4, 'created')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(task.id)
+    .execute(&mut *tx)
+    .await?;
+
     tx.commit().await?;
 
     Ok((
@@ -680,6 +780,18 @@ pub async fn review_task(
             "expected_version minimal 1.".to_string(),
         ));
     }
+    let review_reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(r) = review_reason {
+        if r.chars().count() > 240 {
+            return Err(AppError::InvalidInput(
+                "reason maksimal 240 karakter.".to_string(),
+            ));
+        }
+    }
 
     let mut tx = state.db.begin().await?;
     let existing = sqlx::query_as::<_, TaskRow>(
@@ -702,6 +814,28 @@ pub async fn review_task(
     let Some(task) = existing else {
         return Err(AppError::NotFound);
     };
+
+    let task_area_opt: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(h.area_id, h_res.area_id)
+        FROM tasks t
+        LEFT JOIN households h ON h.community_id = t.community_id AND h.id = t.household_id
+        LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+        LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+        WHERE t.id = $1
+        "#,
+    )
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if !member.can_manage_area(task_area_opt) {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak memiliki akses wilayah untuk mereview tugas ini.".to_string(),
+        ));
+    }
+
     if task.status != "OUTCOME_RECORDED" {
         return Err(AppError::Conflict(
             "INVALID_TASK_STATUS",
@@ -736,24 +870,50 @@ pub async fn review_task(
 
     if req.resolve_request == Some(true) {
         if let Some(req_id) = updated.request_id {
-            let reason = req
-                .reason
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Diselesaikan setelah review tugas");
-            sqlx::query(
+            let resolve_reason = review_reason.unwrap_or("Diselesaikan setelah review tugas");
+            let resolved_ver: Option<i64> = sqlx::query_scalar(
                 r#"
                 UPDATE help_requests
                 SET status = 'RESOLVED', version = version + 1, close_reason = $2, resolved_by = $3, updated_at = NOW()
                 WHERE id = $1 AND status NOT IN ('RESOLVED', 'CANCELLED')
+                RETURNING version
                 "#,
             )
             .bind(req_id)
-            .bind(reason)
+            .bind(resolve_reason)
             .bind(member.account_id)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+
+            if let Some(hr_ver) = resolved_ver {
+                append_community_change_tx(
+                    &mut tx,
+                    ChangeLogEntry {
+                        community_id: member.community_id,
+                        mode: &updated.mode,
+                        entity_kind: "help_request",
+                        entity_id: req_id,
+                        op: "upsert",
+                        entity_version: Some(hr_ver),
+                        scope_area_id: task_area_opt,
+                    },
+                )
+                .await?;
+
+                sqlx::query(
+                    r#"
+                    INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+                    VALUES ($1, $2, $3, 'help_request.resolve', 'help_request', $4, $5, 'RESOLVED')
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(member.community_id)
+                .bind(member.account_id)
+                .bind(req_id)
+                .bind(resolve_reason)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
     }
 
@@ -766,9 +926,23 @@ pub async fn review_task(
             entity_id: updated.id,
             op: "upsert",
             entity_version: Some(updated.version),
-            scope_area_id: None,
+            scope_area_id: task_area_opt,
         },
     )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'task.review', 'task', $4, $5, 'REVIEWED')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(updated.id)
+    .bind(review_reason)
+    .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;

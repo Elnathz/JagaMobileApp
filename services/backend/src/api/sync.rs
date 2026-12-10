@@ -296,23 +296,29 @@ async fn process_single_event(
         ));
     }
 
+    let canonical_hash = canonical_hash_sha256(&body_bytes);
+    let mut tx = state.db.begin().await?;
+
     let device_row = sqlx::query_as::<_, DeviceAuthRow>(
         r#"
         SELECT public_key
         FROM devices
         WHERE id = $1
           AND community_id = $2
-          AND account_id = $3
-          AND key_id = $4
+          AND membership_id = $3
+          AND account_id = $4
+          AND key_id = $5
           AND status = 'active'
           AND revoked_at IS NULL
+        FOR KEY SHARE
         "#,
     )
     .bind(body.device_id)
     .bind(member.community_id)
+    .bind(member.membership_id)
     .bind(member.account_id)
     .bind(body.key_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some(device) = device_row else {
@@ -353,7 +359,7 @@ async fn process_single_event(
     .bind(body.device_id)
     .bind(member.membership_id)
     .bind(member.scope_epoch)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     if !valid_lease {
@@ -362,9 +368,6 @@ async fn process_single_event(
             "Lease perangkat tidak valid, kadaluarsa, atau scope_epoch usang.".to_string(),
         ));
     }
-
-    let canonical_hash = canonical_hash_sha256(&body_bytes);
-    let mut tx = state.db.begin().await?;
 
     sqlx::query("UPDATE devices SET last_seen_at = NOW() WHERE id = $1")
         .bind(body.device_id)
@@ -593,6 +596,30 @@ async fn handle_ack_received(
         return Ok(EventOutcome::rejected("FORBIDDEN"));
     }
 
+    if let Some(task_id) = payload.task_id {
+        let task_ok: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM tasks
+                WHERE id = $1
+                  AND community_id = $2
+                  AND mode = $3
+                  AND (household_id IS NULL OR household_id = $4)
+            )
+            "#,
+        )
+        .bind(task_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(body.subject_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !task_ok {
+            return Ok(EventOutcome::rejected("TASK_NOT_FOUND"));
+        }
+    }
+
     let ack_id = Uuid::new_v4();
     let res = sqlx::query(
         r#"
@@ -795,11 +822,60 @@ async fn handle_help_requested(
         return Ok(EventOutcome::rejected("SUBJECT_NOT_FOUND"));
     };
 
+    if let Some(cycle_id) = body.cycle_id {
+        let cycle_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM info_cycles WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(cycle_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !cycle_ok {
+            return Ok(EventOutcome::rejected("CYCLE_NOT_FOUND"));
+        }
+    }
+    if let Some(operation_id) = body.operation_id {
+        let op_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(operation_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !op_ok {
+            return Ok(EventOutcome::rejected("OPERATION_NOT_FOUND"));
+        }
+    }
+
     let _ref_id = payload.subject_ref_id;
     let authorized = if member.role == "resident" {
-        match hh_opt {
+        let hh_ok = match hh_opt {
             Some(hh_id) => has_household_subject_access(tx, member, hh_id).await?,
             None => false,
+        };
+        if hh_ok {
+            true
+        } else if let Some(res_id) = res_opt {
+            sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM account_subjects
+                    WHERE community_id = $1
+                      AND membership_id = $2
+                      AND resident_id = $3
+                      AND revoked_at IS NULL
+                )
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(member.membership_id)
+            .bind(res_id)
+            .fetch_one(&mut **tx)
+            .await?
+        } else {
+            false
         }
     } else {
         can_staff_act_in_area(member, area_id)
@@ -1145,26 +1221,94 @@ pub async fn pull_sync_changes(
         }
     }
 
-    let mut rows = sqlx::query_as::<_, ChangeDbRow>(
-        r#"
-        SELECT seq, entity_kind, entity_id, op, entity_version,
-               scope_area_id, scope_operation_id, scope_site_id, created_at
-        FROM changes
-        WHERE community_id = $1
-          AND mode = $2
-          AND seq > $3
-          AND ($4::UUID IS NULL OR scope_area_id IS NULL OR scope_area_id = $4)
-        ORDER BY seq ASC
-        LIMIT $5
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(mode)
-    .bind(since)
-    .bind(member.area_id)
-    .bind(limit + 1)
-    .fetch_all(&state.db)
-    .await?;
+    let mut rows = if member.role == "resident" {
+        sqlx::query_as::<_, ChangeDbRow>(
+            r#"
+            SELECT c.seq, c.entity_kind, c.entity_id, c.op, c.entity_version,
+                   c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
+            FROM changes c
+            WHERE c.community_id = $1
+              AND c.mode = $2
+              AND c.seq > $3
+              AND (
+                  c.entity_kind = 'cycle'
+                  OR (
+                      c.entity_kind = 'help_request'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM help_requests hr
+                          LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+                          WHERE hr.community_id = c.community_id
+                            AND hr.id = c.entity_id
+                            AND (
+                                COALESCE(hr.household_id, r.household_id) = $4
+                                OR EXISTS (
+                                    SELECT 1 FROM account_subjects asub
+                                    WHERE asub.community_id = c.community_id
+                                      AND asub.membership_id = $5
+                                      AND asub.revoked_at IS NULL
+                                      AND (
+                                          asub.household_id = COALESCE(hr.household_id, r.household_id)
+                                          OR asub.resident_id = hr.resident_id
+                                      )
+                                )
+                            )
+                      )
+                  )
+                  OR (
+                      c.entity_kind = 'acknowledgement'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM acknowledgements a
+                          WHERE a.community_id = c.community_id
+                            AND a.id = c.entity_id
+                            AND (
+                                a.household_id = $4
+                                OR EXISTS (
+                                    SELECT 1 FROM account_subjects asub
+                                    WHERE asub.community_id = c.community_id
+                                      AND asub.membership_id = $5
+                                      AND asub.revoked_at IS NULL
+                                      AND asub.household_id = a.household_id
+                                )
+                            )
+                      )
+                  )
+              )
+            ORDER BY c.seq ASC
+            LIMIT $6
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(since)
+        .bind(member.household_id)
+        .bind(member.membership_id)
+        .bind(limit + 1)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, ChangeDbRow>(
+            r#"
+            SELECT seq, entity_kind, entity_id, op, entity_version,
+                   scope_area_id, scope_operation_id, scope_site_id, created_at
+            FROM changes
+            WHERE community_id = $1
+              AND mode = $2
+              AND seq > $3
+              AND ($4::UUID IS NULL OR scope_area_id IS NULL OR scope_area_id = $4)
+            ORDER BY seq ASC
+            LIMIT $5
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(since)
+        .bind(member.area_id)
+        .bind(limit + 1)
+        .fetch_all(&state.db)
+        .await?
+    };
 
     let has_more = rows.len() > limit as usize;
     if has_more {
