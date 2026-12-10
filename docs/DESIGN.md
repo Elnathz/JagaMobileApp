@@ -1,29 +1,30 @@
-# JAGA v0.5 — DESIGN.md
-Quiet Resilience / Minimalist Civic Utility. Normative visual baseline, no generated Figma or implemented Flutter yet. 50 screen IDs (states may be variants, not 50 isolated navigation pages). English generation prompts, Bahasa Indonesia UI. PRD/TDD supersede all old tokens. Use UI UX Pro Max, Taste, Frontend Design, Motion as installed/verified; Superpowers + Graphify as applicable. Do not use real population or upstream restricted data in design tools.
+# JAGA v0.6 — DESIGN.md
+Open Editorial Civic Utility + Limited Modernist Glass Chrome. D-001 Civic Cobalt visual override from Farros UI PR #3 retained; baseline UI01–50 plus UI01B welcome, new UI51–60 (61 frame IDs, not 61 distinct navigation pages). Normative proposal, not implementation claim. UI in natural Indonesian, no em dash, emoji, decorative filler or real residents in mockups. PRD/TDD define logic, not prototype. Use approved design assets and verified skills.
 
 ## 1. Brand and design principles
-Monochrome-first white/black, selective Deep Teal. Functional, field-ready, humane; not a government official brand. Wordmark `JAGA` simple strong type; no copied PVMBG logos, no gradient, glass, excessive shadows, unnecessary illustrations, giant bento cards, floating nav, decorative charts. Whitespace and clear action hierarchy. Critical information, source, as-of, offline status, pending and conflict always visible. Never communicate safety via green. Avoid any protected Red Cross emblem; use neutral medical/heart-pulse icon. One coherent design system both themes.
+Civic Cobalt Blue #1E40AF, light canvas #F5F7FB, dark #0F172A. Official team JAGA mark in apps/mobile/assets/branding/jaga_logo_mark.png, Plus Jakarta Sans local. Open editorial spacing, minimal glass bottom nav only with solid fallback, mountain silhouettes/topographic contour accents; no card soup, official government brand, neon or 3D icons. Never use green to mean safe. Neutral medical icon, not protected Red Cross. Persistent SIMULASI, source, as-of, offline/pending/conflict on critical data. No real route implied by schematic illustration.
 
-## 2. Tokens (Figma variables and Flutter ThemeExtension)
+## 2. D-001 tokens
 | Token | Light | Dark |
 |---|---|---|
-| canvas | #FFFFFF | #101010 |
-| secondary surface | #F7F7F7 | #171717 |
-| card | #FFFFFF | #1C1C1C |
-| text primary | #111111 | #FAFAFA |
-| text secondary | #666666 | #A3A3A3 |
-| border | #E5E5E5 | #333333 |
-| CTA | #111111 | #FFFFFF |
-| CTA text | #FFFFFF | #111111 |
-| accent / focus | #176B62 | #78D5C3 |
-| accent surface | #E7F3F0 | #142E29 |
-| success text / tint | #24674A / #E6F2E9 | #92DBAD / #183425 |
-| warning text / tint | #8A5700 / #FFF1D6 | #F4C36D / #3A2A13 |
-| danger text / tint | #A52D32 / #FBE9E9 | #FF9A9E / #3D2023 |
-| info text / tint | #245F87 / #E7F0F7 | #9CC9F0 / #182D42 |
-| neutral label / tint | #525252 / #F2F2F2 | #C5C5C5 / #292929 |
+| canvas | #F5F7FB | #0F172A |
+| secondary surface | #EEF2F7 | #1E293B |
+| elevated/card | #FFFFFF | #1E293B |
+| text primary | #111827 | #F8FAFC |
+| text secondary | #4B5563 | #CBD5E1 |
+| muted | #6B7280 | #94A3B8 |
+| hairline | #E2E8F0 | #334155 |
+| control border | #CBD5E1 | #475569 |
+| primary CTA | #1E40AF | #60A5FA |
+| CTA text | #FFFFFF | #0F172A |
+| brand tint | #EBF2FF | #1E3A8A |
+| success text/tint | #15803D / #ECFDF3 | #86EFAC / #14532D |
+| warning text/tint | #A16207 / #FEF9E7 | #FDE047 / #422006 |
+| danger text/tint | #B91C1C / #FEF2F2 | #FCA5A5 / #450A0A |
+| info text/tint | #1D4ED8 / #EFF6FF | #93C5FD / #1E3A8A |
+| neutral text/tint | #4B5563 / #F1F5F9 | #CBD5E1 / #334155 |
 
-Plus Jakarta Sans locally bundled only with license record, system fallback. Weight 400/500/600/700, 32/40 display, 24/32 heading, 20/28 section, 16/24 body, 14/20 label, 12/18 metadata (critical body never 12). 4/8 grid spacing 4/8/12/16/20/24/32, 16–20 screen margins, 12 card radius, 10 button, 8 input, border 1dp, no shadow except minimal sheet elevation. Outline icon 20/24dp with 48dp touch target. Black/white primary button, secondary outlined, tertiary teal link, destructive explicit red with confirmation. Focus visible contrast, text AA target 4.5:1 normal 3:1 large; verify on actual tokens. Light/dark/system preference persistent, no theme flash. Motion 120–220ms noncritical, reduced-motion setting, no strobing or urgency animation.
+Plus Jakarta Sans static TTF 400/500/600/700 (SIL OFL-1.1, actual license check), 32/38 display, 24/30 heading, 18–20/26 section, 15–16/24 body, 14/20 label, 12/18 metadata. 4/8 grid, 20dp margins, 16dp inputs/buttons, 20–24dp focal cards, 28–32dp sheets/nav. Material Symbols Outlined, 48dp targets. 320dp/200% reflow, 120–220ms motion, reduced motion, accessible text contrast. No redesign of existing PR UI unless necessary for product behavior.
 
 ## 3. Frames and layout
 390×844 reference; 320,360,430dp, landscape optional; 200% font scaling, no truncated status/disclaimer, wrap/reflow single column, scrollable sheet, safe areas, keyboard avoidance. Bottom nav 4 tabs or guest 3, large targets and label; global sync and inbox on auth header; connection hint not proof. Sheet and modal accessible title/focus/escape; screen reader labels status/number/marker; list alternative for maps. Use loading, empty, error/retry, cached stale, partial, offline pending, unauthorized, conflict/review, drill and denied permission variants. No shimmer pretending current data. Offline write shows 'Tersimpan di perangkat · belum diterima server'. On accepted receipt update authoritative view; duplicate no extra count. Critical CTA fixed only if safe area+keyboard+text scale; otherwise scroll. Never require GPS, camera or notifications for access to public info. 
@@ -66,17 +67,17 @@ Guest Beranda/Peta/Panduan, login CTA. Warga Beranda/Peta/Keluarga/Profil, help/
 | RT | neutral/teal sequential + numeric ratio/label | administrative/coverage only, centroid if approved, no fake boundary |
 | KRB | official legend when verified and authorized (P1) | distinct hazard layer, version/source; no synthetic polygon as real |
 
-Map UI toolbar search, locate, layer, list, zoom accessible; legend sheet grouped Geologi / Fasilitas / Operasional. Marker tap bottom sheet with source, update time, state, detail; stale label persistent, unknown values explicit. No public personal marker, no name or health; suppress identifying aggregates. Cluster when dense. Basemap unavailable show neutral authorized markers with coordinates or list; source attribution always. Light/dark adapted marker contrast and labels; do not confuse brand teal with hazard status. No map route advice. 
+Map UI toolbar search, locate, layer, list, zoom accessible; legend sheet grouped Geologi / Fasilitas / Operasional. Marker tap bottom sheet with source, update time, state, detail; stale label persistent, unknown values explicit. No public personal marker, no name or health; suppress identifying aggregates. Cluster when dense. Basemap unavailable show neutral authorized markers with coordinates or list; source attribution always. Light/dark adapted marker contrast and labels; do not confuse brand cobalt with hazard status. Approved-corridor route detail only, with source, version, disclaimer and no route state (UI51–55). 
 
-## 7. Screen catalog (UI01–UI50)
-Frame name `UI-XX / Guest|Warga|Relawan|RT|Desa / Name / Light|Dark / State`. Use component variants, not arbitrary new features. All UI except optional P1 portions per PRD. Each row is visual brief and behavior; TDD authoritative.
+## 7. Screen catalog (UI01–UI50 + UI01B welcome)
+UI01B Welcome uses existing D-001 onboarding: brand/logo, Masuk and Buka Panduan Publik, persistent simulation state. Frame name `UI-XX / Guest|Warga|Relawan|RT|Desa / Name / Light|Dark / State`. Use component variants, not arbitrary new features. All UI except optional P1 portions per PRD. Each row is visual brief and behavior; TDD authoritative.
 | ID / frame | Hierarchy / controls | States and acceptance |
 |---|---|---|
 | UI01 · Splash | Wordmark JAGA kecil; status bootstrap aktual; CTA retry dan akses publik. | Session/scope checked before private UI; guest can view cached public; no fake progress. |
 | UI02 · Masuk / ubah sandi | Username dan sandi dari petugas, CTA Masuk; Lanjut tanpa akun; first-login password-change sheet current/new/confirm; reset melalui koordinator. | No social login, role picker or public signup. Generic 401, offline first login disabled; forced change before private data; no password screenshots. |
 | UI03 · Bootstrap & izin | Tiga tahap session, data dan izin perangkat; role/RT/site scope; GPS/notif optional contextual prompts. | No fake progress; failure locks private data, retry guest; permission denial never blocks info. |
 | UI04 · Laporan | List of available official report streams/versions; detail shows title, level verbatim or unavailable, timestamps, source footer, full official recommendation if present, version/history selector, official source link if validated. | Search/filter only supported data; refresh to server cache, not direct MAGMA; partial/stale/fixture/none/error variants; no invented official text, no summary presented as official; old version read-only unless explicitly active in a scoped task. |
-| UI05 · Panduan | Header, source/verification note, list of verified guides, configured contacts and meeting points with explicit local source; cards with title + short description. | UI12 detail and dialer when number valid; no navigation routing/prediction; cached offline and missing package states. Unverified content never becomes emergency advice. |
+| UI05 · Panduan | Header, source/verification note, list of verified guides, configured contacts and meeting points with explicit local source; cards with title + short description. | UI12 detail and dialer when number valid; no turn-by-turn navigation/prediction; cached offline and missing package states. Unverified content never becomes emergency advice. |
 | UI06 · Sync Center | Global entry: network/probe status, last sync, counts pending/relay/conflict/rejected; Sync now button; event list with filters, expandable reason, short pseudonymous ID and timestamps. | Retry single-flight; no silent discard or manual success override. QR entry according to role; reauth/lock banner; separate receipt and pending pull. Include queue empty, retry, conflict, rejected, expired roster, server unreachable and relay variants. |
 | UI07 · Profil & tema | Nama akun minimal, role/scope, theme Light/Dark/System, status perangkat, notifikasi, aksesibilitas, logout. | No role switch; revoke lock, pending warning; no external provider promise. |
 | UI08 · Beranda warga | Gunung terkait komunitas dan laporan terbaru, aktif cycle ack terpisah, kebutuhan keluarga, CTA peta/pendampingan/panduan. | Source/freshness; no active cycle, guest no mutation, local pending; family details only authorized. |
@@ -105,13 +106,13 @@ Frame name `UI-XX / Guest|Warga|Relawan|RT|Desa / Name / Light|Dark / State`. Us
 | UI31 · Inbox | Unread filter, official version, cycle, operation, task and review items; last server contact, SSE state. | Open exact scoped entity, mark read locally only; disconnected, stale, empty, expired; no guaranteed background delivery. |
 | UI32 · Guest home | Latest approved public report, nearby/relevant/latest tabs, map, guides, Masuk CTA | No resident or community operational data; offline cache/empty; disclaimer and source. |
 | UI33 · Peta gunung | Map/list toggle, locate button, search, nearby/community/latest views, marker mountain + level raw, distance and source sheet | Manual region on permission denial; no coords list only; tiles failed list; no safe radius. |
-| UI34 · Peta operasional | Layer toggles and accessible legend; RT coverage separate from hazard; shelter, assembly, health, office and aggregate assistance markers; selected marker bottom sheet | No invented polygon, no household points, role-specific layer, as-of, no automatic route. |
+| UI34 · Peta operasional | Layer toggles and accessible legend; RT coverage separate from hazard; shelter, assembly, health, office and aggregate assistance markers; selected marker bottom sheet | No invented polygon, no household points, role-specific layer, as-of, no automatic destination selection; UI51 route on explicit request. |
 | UI35 · Detail individu | Minimal name/ID, age band, household/RT, profile review/source, needs, priority with reasons, last observed and last verified, current cases | No public PII, no diagnosis, permission-aware, stale and unknown distinct; edit online. |
 | UI36 · Form roster & kebutuhan | Create/edit person, household, age band, optional needs categories and provenance, complete assessment, review/duplicate panel | No exact birthdate/NIK, unknown not routine, data access warning; no snapshot mutation without amendment. |
 | UI37 · Prioritas pendampingan | Queue filters operational bands, RT, case status; reason chips, PIC, assessed_at; unassessed explicit; override sheet reason/expiry | No numerical risk score or medical triage, no automatic dispatch; urgency referral; stale rule version. |
 | UI38 · Operasi evakuasi | Operation list, official reference, mode, targets, site selection, draft/open/close/amendment confirmation | Online authority gate, explicit snapshot, no automatic open from level; unresolved at close; drill distinct. |
 | UI39 · Keberadaan warga | Person list, verified location vs latest report, timestamps, conflict/pending; self-report/observer action if authorized | No permanent Aman, no unknown=missing; pending not authoritative. |
-| UI40 · Posko & fasilitas | Search and map, status unknown/open/limited/closed, capacity nullable, verified current occupancy, visitors, as-of, facilities and source | No auto reroute, no zero for missing capacity; closure warns current residents; public sanitized. |
+| UI40 · Posko & fasilitas | Search and map, status unknown/open/limited/closed, capacity nullable, verified current occupancy, visitors, as-of, facilities and source | No automatic relocation; invalidate selected destination if closed, no zero for missing capacity; closure warns current residents; public sanitized. |
 | UI41 · Rapid check-in | Cached search by person/RT/household, individual unchecked by default, physical observation checkbox for each, confirm count, result per person | No registration barrier, visitor flow; event each, partial result/retry; target <10s in test. |
 | UI42 · Checkout/transfer | Current verified site, intended site, explicit departure vs arrival, method/evidence, timestamp and pending receipt | Do not infer arrival from departure; version conflict review; site grant. |
 | UI43 · Rekonsiliasi & visitor | Conflict comparison (both evidence, observed vs received), unidentified visitor case, assign reviewer, match candidate, resolution reason | No auto merge, preserve evidence, current disputed bucket; online authorized resolution. |
@@ -130,4 +131,22 @@ Use exact source `MAGMA Indonesia, PVMBG`, official issue/update time, `JAGA buk
 Guest denied GPS -> manual region -> map list -> official report detail -> login; first password change -> bootstrap -> Warga; ack multichannel & assistance pending; RT create roster + needs -> priority review -> case assign; desa draft+open operation with authority ref -> target snapshot; relawan assigned observation offline -> rapid check-in individual -> restart -> QR relay -> server receipt -> counts; competing shelter arrivals -> review both -> correction; check-out/transfer and external verified site; contingency no open op -> provisional journal -> QR/pull -> approved mapping; visitor care without roster -> case match review; shift handover unresolved cases and pending; drill isolated; SSE hint -> pull -> inbox, app background no claim; map tiles fail -> list. Test light/dark, 320dp, 200% text, permission denied, stale and revoked.
 
 ## 10. Figma / Stitch / Flutter handoff
-Pages 00 Cover/Decisions, 01 Tokens (light/dark variables), 02 Components, 03 Guest/Shared, 04 Warga, 05 Relawan/Posko, 06 RT/Desa, 07 Map/Offline/Conflict, 08 Prototype, 09 QA. Auto Layout with text wrap, accessible names, semantic variables; no fake click interactions in final Figma. Map visuals schematic only. Export icons/assets permitted license, no remote font runtime. Implement using ThemeData + ThemeExtension, Riverpod typed state, go_router permission-aware, no direct HTTP in widgets; reusable widgets shared; Satria owns data/map/QR engine, Farros visual markers/sheets and screens, Iqbal contracts. Google Stitch prompts in STITCH_PROMPT.md, use one project, sequential batches, no assumption of automated import capability. UI QA screenshot device+size+theme+state, review contrast, scope, copy, data counts, no fake official logo, reduced motion, offline variants. Link evidence in PR and WBS. 
+Pages 00 Cover/Decisions, 01 Tokens (light/dark variables), 02 Components, 03 Guest/Shared, 04 Warga, 05 Relawan/Posko, 06 RT/Desa, 07 Map/Offline/Conflict, 08 Prototype, 09 QA. Auto Layout with text wrap, accessible names, semantic variables; no fake click interactions in final Figma. Map visuals schematic only. Export icons/assets permitted license, no remote font runtime. Implement using ThemeData + ThemeExtension, Riverpod typed state, go_router permission-aware, no direct HTTP in widgets; reusable widgets shared; Satria owns data/map/QR engine, Farros visual markers/sheets and screens, Iqbal contracts. Google Stitch prompts in STITCH_PROMPT.md, use one project, sequential batches, no assumption of automated import capability. UI QA screenshot device+size+theme+state, review contrast, scope, copy, data counts, no fake official logo, reduced motion, offline variants. Link evidence in PR and WBS.
+
+## 11. v0.6 screens and states (preserve UI01–50 + UI01B)
+New screen IDs are incremental, not a new navigation system. Existing Guest/Warga Peta links to route detail; Relawan Tugas/Posko and Koordinator Ringkasan/Peta expose reporting/verification by scope. Warga and guest may view authorized public corridor without login; report requires login. Recovery cards appear in Warga Beranda/Keluarga and coordinator Operasi. Explicit mode badges persist. Existing four presentation shells can share components but distinct role capabilities/site grants must be enforced; do not collapse RT/desa or relawan/posko authority.
+
+| ID | Layout | Behavior / variants |
+|---|---|---|
+| UI51 Rute ke posko | map/list, selected destination and verified start, mode/profile, route distance and source/version | GPS permission denied→manual verified node; outside graph/no connector→no route; no auto destination. |
+| UI52 Detail koridor | polyline + ordered segments, source/as-of, alternative and conditions | Cobalt line current eligible, amber dashed uncertain, red x blocked, gray stale; map schematic label for fixture; no green safety. |
+| UI53 Laporkan akses jalan | select edge/map pin, GPS optional, direction, category, observed time, note | pending/offline draft/retry; unknown edge review only; photo P1 optional; no encourage hazardous observation. |
+| UI54 Verifikasi akses | report queue, evidence comparison, current restriction and expected version, approve/reject/reopen | grant scoped, reason/source/review due required, stale conflict; no self approval by default. |
+| UI55 Rute berubah / tidak tersedia | invalidation sheet, previous path crossed out, recompute CTA, authority guidance | closure, changed graph, destination closed, stale/offline, NO_ROUTE; never automatic transfer; no stale route as current. |
+| UI56 Kesiapsiagaan | phase card, verified posko readiness, available corridor and guides | no alert inferred; checklist P1; source and review status. |
+| UI57 Pemulihan keluarga | return observation separate from needs, own scoped requests/history | checkout != return; unresolved support persists, no auto mark safe. |
+| UI58 Kasus pemulihan | coordinator queue, category, scope, PIC, status, next review | link to original request/op; assign/review with CAS, no public personal details. |
+| UI59 Detail tindak lanjut | source case, event timeline, evidence and resolution/reopen | independent whereabouts, note/actor/time, pending vs accepted; no fake success. |
+| UI60 Evaluasi operasi | aggregate information coverage, target whereabouts buckets, unresolved help, route changes and review latency | as-of, denominator, N/A, suppressed external small cells; no claim field outcome. |
+
+Microcopy: `Rute berdasarkan koridor terdaftar, bukan jaminan keselamatan`; `Akses dilaporkan terganggu, menunggu verifikasi`; `Rute sebelumnya tidak berlaku`; `Tidak ada rute yang memenuhi kondisi saat ini. Ikuti arahan petugas`; `Data rute terakhir tersimpan ...`; `Catatan kepulangan bukan penilaian kelayakan rumah`; `SIMULASI - bukan informasi resmi`. Use direct readable labels and icon/line patterns, not color alone. Add `RouteCard`, `RoadStatusChip`, `RouteInvalidationBanner`, `RoadReviewCard`, `LifecycleSection`, `RecoveryCaseRow` as shared widgets; all light/dark, loading/empty/error/stale/denied/conflict/fixture/drill variants. No destructive change to existing UI01–50; test 320dp, 200% text, actual device. Flow links in FLOWCHART.md.

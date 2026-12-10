@@ -8,10 +8,11 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::SigningKey;
 use jaga_backend::{
     app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
-    devices::verify_lease_signature,
+    devices::verify_lease_signature, middleware::auth::ActiveMember,
 };
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -450,6 +451,246 @@ async fn t01_t02_t03_auth_grants_refresh_and_device_lease_lifecycle() {
         .expect("server lease signature must verify");
     let claims_json: Value = serde_json::from_slice(&claims_bytes).unwrap();
     assert_eq!(claims_json["v"], 2);
+    let rv1 = prov["data"]["lease"]["roster_version"].as_i64().unwrap();
+    let prov_lease_id = prov["data"]["lease"]["lease_id"].as_str().unwrap();
+    assert!(rv1 >= 2);
+
+    // GET /api/v1/devices/trust must return roster_version + active lease_id & lease_expires_at
+    let (st, trust_1) = send_json(
+        &app,
+        "GET",
+        "/api/v1/devices/trust",
+        Some(&desa_access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trust_1["data"]["roster_version"], rv1);
+    let trust_devs = trust_1["data"]["devices"].as_array().unwrap();
+    assert_eq!(trust_devs.len(), 1);
+    assert_eq!(trust_devs[0]["lease_id"], prov_lease_id);
+    assert!(trust_devs[0]["lease_expires_at"].is_string());
+
+    // Provision a second device (RT01 coordinator) then revoke it -> roster_version must advance!
+    let rt_key_id = Uuid::new_v4();
+    let rt_pub = SigningKey::from_bytes(&[0x55; 32])
+        .verifying_key()
+        .to_bytes();
+    let (st, prov_rt) = send_json(
+        &app,
+        "POST",
+        "/api/v1/devices/provision",
+        Some(&rt_access),
+        Some(json!({
+            "key_id": rt_key_id,
+            "public_key_b64": URL_SAFE_NO_PAD.encode(rt_pub),
+            "label": "HP Koordinator RT01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rt_dev_id = prov_rt["data"]["device_id"].as_str().unwrap();
+    let rv2 = prov_rt["data"]["lease"]["roster_version"].as_i64().unwrap();
+    assert!(rv2 > rv1);
+
+    let (st, rev_rt) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/devices/{rt_dev_id}/revoke"),
+        Some(&desa_access),
+        Some(json!({"reason": "perangkat hilang"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rv3 = rev_rt["data"]["new_roster_version"].as_i64().unwrap();
+    assert!(rv3 > rv2);
+
+    let (st, trust_2) = send_json(
+        &app,
+        "GET",
+        "/api/v1/devices/trust",
+        Some(&desa_access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trust_2["data"]["roster_version"], rv3);
+    assert_eq!(trust_2["data"]["devices"].as_array().unwrap().len(), 1);
+
+    // Refresh RT01 access token after device revoke (since scope_epoch incremented)
+    let (st, rt_relogin) = send_json(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "rt01_first", "password": rt_new_pw})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_access_fresh = rt_relogin["data"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Grant scope & delegation guards:
+    // 1. Self-grant rejected (403)
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_access),
+        Some(json!({
+            "membership_id": desa_mem,
+            "capability": "verify_whereabouts"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Drill issue_grants holder cannot issue operational grant (403)
+    let (st, drill_grant_resp) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_access),
+        Some(json!({
+            "membership_id": rt01_coord_mem,
+            "capability": "issue_grants",
+            "area_id": rt01_id,
+            "mode": "drill"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let drill_grant_id = drill_grant_resp["data"]["grant_id"].as_str().unwrap();
+
+    // Create a volunteer in RT01 to test scoped delegation
+    let (st, vol_resp) = send_json(
+        &app,
+        "POST",
+        "/api/v1/accounts",
+        Some(&desa_access),
+        Some(json!({
+            "username": "relawan_rt01",
+            "initial_password": "TempPass123456!",
+            "role": "volunteer",
+            "area_id": rt01_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let vol_mem_id = vol_resp["data"]["membership_id"].as_str().unwrap();
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "verify_whereabouts",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Revoke drill grant, then give operational issue_grants in RT01 to rt01_coord
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{drill_grant_id}/revoke"),
+        Some(&desa_access),
+        Some(json!({"reason": "test"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, op_ig_resp) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_access),
+        Some(json!({
+            "membership_id": rt01_coord_mem,
+            "capability": "issue_grants",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let op_ig_id = op_ig_resp["data"]["grant_id"].as_str().unwrap();
+
+    // Scoped RT01 issue_grants holder cannot escalate to issue_grants or issue cross-RT (rt03_id)
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "issue_grants",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "verify_whereabouts",
+            "area_id": rt03_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Scoped RT01 issue_grants holder CAN issue verify_whereabouts in RT01 & revoke it
+    let (st, scoped_grant) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "verify_whereabouts",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let scoped_grant_id = scoped_grant["data"]["grant_id"].as_str().unwrap();
+
+    // RT01 cannot revoke desa-issued grant targeting itself (403), but CAN revoke its RT01 volunteer grant (200)
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{op_ig_id}/revoke"),
+        Some(&rt_access_fresh),
+        Some(json!({"reason": "self revoke blocked"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{scoped_grant_id}/revoke"),
+        Some(&rt_access_fresh),
+        Some(json!({"reason": "end shift"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     // Issue grant & disable resident account
     let (st, grant_resp) = send_json(
@@ -498,6 +739,353 @@ async fn t01_t02_t03_auth_grants_refresh_and_device_lease_lifecycle() {
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    temp_db.cleanup().await;
+}
+
+#[tokio::test]
+async fn t02_scoped_grant_containment_and_delegation_expiry() {
+    let temp_db = TempDb::create().await;
+    let pool = temp_db.pool.clone();
+    let state = AppState::new(pool.clone(), MagmaMode::Fixture);
+    state
+        .ensure_server_trust_key()
+        .await
+        .expect("seed trust key");
+    let app = build_router(state);
+
+    let c1_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let site_a = Uuid::new_v4();
+    let site_b = Uuid::new_v4();
+    let op_1 = Uuid::new_v4();
+    let op_2 = Uuid::new_v4();
+    let desa_acc = Uuid::new_v4();
+    let desa_mem = Uuid::new_v4();
+    let lead_vol_acc = Uuid::new_v4();
+    let lead_vol_mem = Uuid::new_v4();
+    let field_vol_acc = Uuid::new_v4();
+    let field_vol_mem = Uuid::new_v4();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).expect("argon2 hash");
+
+    sqlx::query("INSERT INTO communities (id, label) VALUES ($1, 'Desa Scoped')")
+        .bind(c1_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-scope', 'fixture', 'Gunung Simulasi')",
+    )
+    .bind(volcano_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, source) VALUES ($1, $3, 'SHELTER', 'Posko Simulasi A', 'SIMULASI'), ($2, $3, 'SHELTER', 'Posko Simulasi B', 'SIMULASI')",
+    )
+    .bind(site_a)
+    .bind(site_b)
+    .bind(c1_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'desa_s', $4, FALSE), ($2, 'lead_vol', $4, FALSE), ($3, 'field_vol', $4, FALSE)",
+    )
+    .bind(desa_acc)
+    .bind(lead_vol_acc)
+    .bind(field_vol_acc)
+    .bind(&pw_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id) VALUES ($1, $4, $7, 'coordinator', NULL), ($2, $5, $7, 'volunteer', NULL), ($3, $6, $7, 'volunteer', NULL)",
+    )
+    .bind(desa_mem)
+    .bind(lead_vol_mem)
+    .bind(field_vol_mem)
+    .bind(desa_acc)
+    .bind(lead_vol_acc)
+    .bind(field_vol_acc)
+    .bind(c1_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $3, 'operational', $4, 'SIM-OP-1', 'SIMULASI', NOW(), 'DRAFT', $5), ($2, $3, 'operational', $4, 'SIM-OP-2', 'SIMULASI', NOW(), 'DRAFT', $5)",
+    )
+    .bind(op_1)
+    .bind(op_2)
+    .bind(c1_id)
+    .bind(volcano_id)
+    .bind(desa_acc)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (st, desa_login) = send_json(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "desa_s", "password": pw})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let desa_token = desa_login["data"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Give lead_vol a narrow issue_grants grant tied strictly to site_a + op_1 with a +2h expiry.
+    let now = OffsetDateTime::now_utc();
+    let actor_exp = (now + TimeDuration::hours(2)).format(&Rfc3339).unwrap();
+    let valid_child_exp = (now + TimeDuration::hours(1)).format(&Rfc3339).unwrap();
+    let excess_child_exp = (now + TimeDuration::hours(5)).format(&Rfc3339).unwrap();
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_token),
+        Some(json!({
+            "membership_id": lead_vol_mem,
+            "capability": "issue_grants",
+            "site_id": site_a,
+            "operation_id": op_1,
+            "mode": "operational",
+            "expires_at": actor_exp
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // Direct ActiveMember check: narrow grant MUST fail closed for unscoped (None) or mismatched site/op!
+    let lead_member = ActiveMember {
+        session_id: Uuid::new_v4(),
+        family_id: Uuid::new_v4(),
+        account_id: lead_vol_acc,
+        device_id: None,
+        refresh_expires_at: now + TimeDuration::days(1),
+        membership_id: lead_vol_mem,
+        community_id: c1_id,
+        role: "volunteer".to_string(),
+        area_id: None,
+        household_id: None,
+        scope_epoch: 1,
+    };
+    assert!(
+        !lead_member
+            .has_capability(&pool, "issue_grants")
+            .await
+            .unwrap(),
+        "narrow site/op grant must NOT pass unscoped has_capability"
+    );
+    assert!(
+        !lead_member
+            .has_scoped_capability(
+                &pool,
+                "issue_grants",
+                Some("operational"),
+                None,
+                Some(site_a),
+                None
+            )
+            .await
+            .unwrap(),
+        "grant tied to op_1 must NOT pass when operation_id is None"
+    );
+    assert!(
+        !lead_member
+            .has_scoped_capability(
+                &pool,
+                "issue_grants",
+                Some("operational"),
+                None,
+                Some(site_b),
+                Some(op_1)
+            )
+            .await
+            .unwrap(),
+        "grant tied to site_a must NOT pass for site_b"
+    );
+    assert!(
+        lead_member
+            .has_scoped_capability(
+                &pool,
+                "issue_grants",
+                Some("operational"),
+                None,
+                Some(site_a),
+                Some(op_1)
+            )
+            .await
+            .unwrap(),
+        "exact site_a + op_1 scope must pass"
+    );
+
+    let (st, lead_login) = send_json(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "lead_vol", "password": pw})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let lead_token = lead_login["data"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Narrow actor cannot issue unscoped grant (missing site_id or operation_id) -> 403
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&lead_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "mode": "operational",
+            "expires_at": valid_child_exp
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&lead_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": site_a,
+            "mode": "operational",
+            "expires_at": valid_child_exp
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Narrow actor cannot issue for site_b or op_2 -> 403
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&lead_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": site_b,
+            "operation_id": op_1,
+            "mode": "operational",
+            "expires_at": valid_child_exp
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 3. Timed actor cannot issue child grant without expires_at or with expires_at > actor_exp -> 403
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&lead_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": site_a,
+            "operation_id": op_1,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&lead_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": site_a,
+            "operation_id": op_1,
+            "mode": "operational",
+            "expires_at": excess_child_exp
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 4. Valid child grant within exact site_a + op_1 + bounded expiry -> 201, and revocable by same actor -> 200
+    let (st, child_grant_ok) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&lead_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": site_a,
+            "operation_id": op_1,
+            "mode": "operational",
+            "expires_at": valid_child_exp
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let child_grant_id = child_grant_ok["data"]["grant_id"].as_str().unwrap();
+
+    // Actor cannot revoke an unscoped or site_b grant created by desa -> 403
+    let (st, wider_grant) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_token),
+        Some(json!({
+            "membership_id": field_vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": site_b,
+            "operation_id": op_1,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let wider_grant_id = wider_grant["data"]["grant_id"].as_str().unwrap();
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{wider_grant_id}/revoke"),
+        Some(&lead_token),
+        Some(json!({"reason": "out of scope"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{child_grant_id}/revoke"),
+        Some(&lead_token),
+        Some(json!({"reason": "valid scoped revoke"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     temp_db.cleanup().await;
 }

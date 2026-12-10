@@ -1,4 +1,4 @@
-# JAGA v0.5 — WBS snapshot and delivery gates
+# JAGA v0.6 — WBS baseline + incremental delivery gates
 Live source: https://docs.google.com/spreadsheets/d/141zLbLHAK9PeYVpmWcJ54qzKqVuq12sv4UGdLRddP0Y/edit . In-place revised 10 December 2026; preserve 40 old IDs and add 18. Six tabs Ringkasan, Milestone, WBS, Checklist, Timeline, Kebutuhan dan Gate. 58 tasks, 116 deliverables, 185 P0 hours + 14 P1 hours = 199 estimated person-hours, not results. All statuses initially Belum mulai on readback; status only changes with evidence. Progress weighted by checklist completion; Selesai requires reviewed PR and tests. P0/P1 here backlog, not resident priority. 
 
 | PIC | Tasks | Deliverables | P0 h | P1 h | Total h |
@@ -40,3 +40,20 @@ Live source: https://docs.google.com/spreadsheets/d/141zLbLHAK9PeYVpmWcJ54qzKqVu
 | 4.11 | Satria | M4 | Conditional push provider |
 
 Critical order (not a replacement for full WBS): M1 contracts → auth/guest/MAGMA report → roster and priority → operation target/authority → signed arrival → durable sync & QR → conflicting evidence + review/contingency → map and SSE → E2E & release. Use stub interface/fixture UI while contracts frozen; never claim stub/live integration. Farros owns acceptance and decides if scope change required, no unilateral removal. P1 conditional; if remote judge needs deployment, HTTPS mandatory. Gate G01 actual API unresolved; G14 privacy/SOP, G15 map source, G16 shared host, G17 contingency, G18 push approval, G19 rereview, G20 government compatibility. Use AGENTS GitHub workflow; update task status/evidence, reference actual WBS ID and FR. Do not put credentials/data warga in tracker.
+
+## v0.6 incremental work package (10 Dec 2026)
+The existing 58 tasks / 199h are historical baseline estimates, not current remaining effort. Preserve IDs and existing progress/evidence. New 9 P0 product-target tasks: 26h routing + 12h lifecycle/recovery =38h; 67 tasks, 237h total baseline estimate (223 P0 +14 P1). Farros +13h (84 total), Iqbal +15h (91 total), Satria +10h (62 total). These estimates assume core contracts/auth/SSE available and use synthetic graph, not real geographic coverage. No actual completion credited. At three days × 3 members × 8–10 productive h =72–90h capacity before subtracting existing work; do not treat 237h as remaining or commit to impossible schedule. Reestimate remaining work today; M2/M3 below are targets, not promise. If insufficient, preserve specification and mark gaps honestly; prioritize one complete route closure demo and one recovery case after existing core vertical slice. M4 reserve testing/video/submission, no uncontrolled scope growth.
+
+| ID | PIC | Target | FR | Task | h | Dependencies | Acceptance |
+|---|---|---|---|---|---:|---|---|
+| 2.19 | Iqbal | M2 | FR32–33 | Graph seed/version + route endpoint (Dijkstra) | 5 | 1.04,1.11 | Valid directed graph; 500/800/no route |
+| 2.20 | Iqbal | M2 | FR34–36 | Road report/review restriction + revision/inbox | 5 | 2.19,2.17 | CAS, mode, idempotent closure/reopen |
+| 2.21 | Satria | M2 | FR33,37 | GPS/manual origin, route client, snapshot/version | 4 | 2.16,2.19 | No invented connector, permission denied |
+| 3.17 | Satria | M3 | FR34,37 | Draft/cache/invalidation + SSE pull | 4 | 2.20,2.21,2.18 | Offline stale, lost hint, no false accepted |
+| 3.18 | Farros | M3 | FR33,38 | Map polyline + route detail/no-route UI | 4 | 2.21 | UI51–52/55, fixture and accessibility |
+| 3.19 | Farros | M3 | FR34–35 | Road report/verification UI | 4 | 2.20 | UI53–54 scope + error states |
+| 2.22 | Iqbal | M2 | FR39–41 | Recovery schema, carry-over + scoped summary API | 5 | 2.13,2.12 | No auto return/resolve; CAS, aggregate |
+| 3.20 | Farros | M3 | FR39–41 | Lifecycle and recovery/evaluation UI | 5 | 2.22 | UI56–60, role and as-of |
+| 3.21 | Satria | M3 | FR39–41 | Recovery repository/view state and cross-mode tests | 2 | 2.22 | No mode leak, pending/accepted split |
+
+Additional gates: G21 graph/source/authority and license; G22 routing/closure/expiry/false report/no-route tests; G23 return/recovery/scope and aggregate tests; G24 latest integration SHA, physical device and dependency audit. All pending. G01 MAGMA live mapping still separate. Existing M1 PRs remain scoped; use feature issues/new PR after contract review, no direct pushes. See TEST_PLAN T35–T47. The native sheet's original tabs remain historical baseline until actual reconciliation; use separate v0.6 work-package tab for new tasks, avoid overwriting statuses/formulas.

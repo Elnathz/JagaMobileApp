@@ -264,15 +264,41 @@ pub async fn change_password(
 
     let mut tx = state.db.begin().await?;
 
+    let locked_account: Option<(String, bool)> =
+        sqlx::query_as("SELECT password_hash, disabled FROM accounts WHERE id = $1 FOR UPDATE")
+            .bind(auth.account_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let Some((locked_hash, disabled)) = locked_account else {
+        return Err(AppError::Unauthorized(
+            "SESSION_EXPIRED",
+            "Akun tidak ditemukan.".to_string(),
+        ));
+    };
+    if disabled {
+        return Err(AppError::Unauthorized(
+            "SESSION_EXPIRED",
+            "Akun tidak aktif.".to_string(),
+        ));
+    }
+    if locked_hash != phc_hash {
+        return Err(AppError::Conflict(
+            "PASSWORD_CHANGE_CONFLICT",
+            "Kata sandi baru saja berubah; silakan ulangi permintaan.".to_string(),
+        ));
+    }
+
     sqlx::query(
         r#"
         UPDATE accounts
         SET password_hash = $2, must_change_password = FALSE, updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND password_hash = $3
         "#,
     )
     .bind(auth.account_id)
     .bind(&new_hash)
+    .bind(&phc_hash)
     .execute(&mut *tx)
     .await?;
 

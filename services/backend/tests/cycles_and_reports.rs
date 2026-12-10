@@ -333,6 +333,10 @@ async fn t05_report_version_idempotency_and_endpoints() {
     let items = body_list["data"].as_array().expect("reports array");
     assert_eq!(items.len(), 3);
     assert_eq!(items[0]["version_seq"], 3);
+    assert_eq!(items[0]["is_current"], true);
+    assert_eq!(items[0]["is_historical"], false);
+    assert_eq!(items[1]["is_current"], false);
+    assert_eq!(items[1]["is_historical"], true);
     assert_eq!(
         items[0]["disclaimer"],
         "JAGA bukan kanal peringatan resmi PVMBG"
@@ -348,9 +352,135 @@ async fn t05_report_version_idempotency_and_endpoints() {
     .await;
     assert_eq!(st_detail, StatusCode::OK);
     assert_eq!(body_detail["data"]["version_seq"], 2);
+    assert_eq!(body_detail["data"]["is_current"], false);
+    assert_eq!(body_detail["data"]["is_historical"], true);
     assert_eq!(
         body_detail["data"]["recommendation_raw"],
         "Perluas radius aman menjadi 7 km."
+    );
+
+    // Delayed older report (05:00 < 06:00) gets out_of_order_chronology, does NOT become current head
+    let mut delayed_report = sample_report("rep-delayed", "Imbauan tertunda 05:00.");
+    delayed_report.issued_at = Some("2026-12-10T05:00:00Z".to_string());
+    delayed_report.updated_at = Some("2026-12-10T05:00:00Z".to_string());
+    let (id_delayed, seq_delayed, _) = record_report_version_if_changed(
+        &db.pool,
+        ids.volcano_id,
+        MagmaMode::Fixture,
+        &delayed_report,
+    )
+    .await
+    .expect("insert delayed report");
+    assert_eq!(seq_delayed, 4);
+
+    let (st_list2, body_list2) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/reports?volcano_id={}", ids.volcano_id),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(st_list2, StatusCode::OK);
+    let items2 = body_list2["data"].as_array().expect("reports2 array");
+    assert_eq!(items2[0]["id"], id_a3.to_string());
+    assert_eq!(items2[0]["is_current"], true);
+    let delayed_item = items2
+        .iter()
+        .find(|x| x["id"] == id_delayed.to_string())
+        .expect("delayed item present");
+    assert_eq!(delayed_item["is_current"], false);
+    assert_eq!(delayed_item["is_historical"], true);
+    assert_eq!(
+        delayed_item["quality_flags"],
+        json!(["out_of_order_chronology"])
+    );
+
+    // Opening cycle with delayed/non-current report rejected by default (409 HISTORICAL_REPORT_REQUIRES_OVERRIDE)
+    let (st_rej_delayed, body_rej_delayed) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/cycles",
+        Some(&token),
+        Some(json!({ "report_version_id": id_delayed })),
+    )
+    .await;
+    assert_eq!(st_rej_delayed, StatusCode::CONFLICT);
+    assert_eq!(
+        body_rej_delayed["error"]["code"],
+        "HISTORICAL_REPORT_REQUIRES_OVERRIDE"
+    );
+
+    // Opening cycle with current head succeeds; superseding with historical v2 rejected without override, allowed with audit override
+    let (st_open_ok, body_open_ok) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/cycles",
+        Some(&token),
+        Some(json!({ "report_version_id": id_a3 })),
+    )
+    .await;
+    assert_eq!(st_open_ok, StatusCode::CREATED);
+    let cyc_id = body_open_ok["data"]["id"].as_str().unwrap();
+
+    let (st_sup_rej, body_sup_rej) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/cycles/{cyc_id}/supersede"),
+        Some(&token),
+        Some(json!({
+            "expected_version": 1,
+            "report_version_id": id_b
+        })),
+    )
+    .await;
+    assert_eq!(st_sup_rej, StatusCode::CONFLICT);
+    assert_eq!(
+        body_sup_rej["error"]["code"],
+        "HISTORICAL_REPORT_REQUIRES_OVERRIDE"
+    );
+
+    let (st_sup_ov, body_sup_ov) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/cycles/{cyc_id}/supersede"),
+        Some(&token),
+        Some(json!({
+            "expected_version": 1,
+            "report_version_id": id_b,
+            "allow_historical_override": true,
+            "override_reason": "Kembali ke v2 atas arahan BPBD"
+        })),
+    )
+    .await;
+    assert_eq!(st_sup_ov, StatusCode::CREATED);
+    let new_cyc_id = Uuid::parse_str(
+        body_sup_ov["data"]["new_cycle"]["id"]
+            .as_str()
+            .expect("new cycle id"),
+    )
+    .expect("valid uuid");
+    let old_cyc_uuid = Uuid::parse_str(cyc_id).expect("valid old cycle uuid");
+
+    let supersede_audit_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM audit_records WHERE action = 'cycle.supersede' AND entity_id = $1 ORDER BY server_at DESC LIMIT 1",
+    )
+    .bind(old_cyc_uuid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("fetch supersede audit");
+    assert!(supersede_audit_reason.is_some());
+
+    let override_audit_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM audit_records WHERE action = 'cycle.open' AND entity_id = $1 ORDER BY server_at DESC LIMIT 1",
+    )
+    .bind(new_cyc_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("fetch historical override audit on superseded new cycle");
+    assert_eq!(
+        override_audit_reason.as_deref(),
+        Some("historical_override: Kembali ke v2 atas arahan BPBD")
     );
 
     db.cleanup().await;
