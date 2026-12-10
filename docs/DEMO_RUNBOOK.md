@@ -1,8 +1,11 @@
-# JAGA v0.5 demo runbook (planned, not tested)
+# JAGA v0.6 demo runbook (planned, not tested)
 Use deterministic synthetic people/sites only. Show live MAGMA source only if official mapping/credentials verified; show stale/fixture honestly. Keep simulated operational authority clearly labelled, never fake evacuation alert. Confirm official video duration and cutoff. 
 1. Guest map/list, deny GPS and manual location; verified source/level/time or explicit unavailable.
 2. Login authorized RT (first-change), roster person without account, unmet functional need and priority reasons, no age-only priority.
 3. Desa selects documented synthetic authority, target snapshot 16; info cycle household 7/12 independent; WA/radio explicit acknowledgement, broadcast not ack; one person assigned assistance.
 4. Relawan/posko rapid check-in person with network off; app restart pending survives; QR JAGA2 relay, reconnect and accepted receipt, duplicate no increment. Show SSE update on coordinator connected.
 5. Conflicting site verification, reviewer compares evidence/correction; transfer departure vs arrival; visitor separate; map RT progress and shelter source/capacity. Show provisional journal before op in isolated fixture scenario (or state not implemented). Drill separate. 
-6. Show actual tests, limits, security/OSS licenses, documented handover; no unverified benchmark/field claim. Demo source repo, APK, README, dependencies, AI usage. If no deployment allowed use local demo; if online HTTPS mandatory. Check actual P0 completed vs incomplete. 
+6. Show actual tests, limits, security/OSS licenses, documented handover; no unverified benchmark/field claim. Demo source repo, APK, README, dependencies, AI usage. If no deployment allowed use local demo; if online HTTPS mandatory. Check actual P0 completed vs incomplete.
+
+## v0.6 planned additional demo (fixture only)
+Before: display MAGMA/cache honest source and preparedness roster, posko review and simulated corridor. During: select Posko Simulasi A, start node A, route 500m. Relawan report B–D closed, pending label. Authorized reviewer checks evidence, confirms closure; SSE/pull revision updates, route invalidation then 800m alternate if eligible. Close C–D, show NO_ROUTE. Reopen only after fresh reviewed observation. Offline stale route labelled last-known; no navigation/official instruction. After: authority return instruction reference, checkout vs verified return, one unresolved help case carries to recovery, assign/resolve with evidence, aggregate evaluation. Show actual test and deployment limits. If any path unavailable, explicitly state not implemented; never use fake real roads or fabricated MAGMA data.
