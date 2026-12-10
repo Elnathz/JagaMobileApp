@@ -1,39 +1,85 @@
-# Environment & secrets
+# JAGA Monorepo .gitignore (PRD §25.4, TDD §11.1, RULEBOOK §7.1)
+
+# Environment files & secrets (never commit credentials or tokens)
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Keys, certificates, signing keystores & restricted data
 *.pem
 *.key
+*.p12
+*.pfx
+*.cer
 *.crt
 *.jks
 *.keystore
-key.properties
+**/key.properties
+**/google-services.json
+**/GoogleService-Info.plist
+**/magma_token*
+**/lease_signing_key*
+fixtures/restricted/
+docs/restricted/
 
 # Local databases & dumps
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
+*.sql.dump
 *.dump
 
-# Rust / Cargo
-services/backend/target/
+# Rust / Cargo (services/backend)
+target/
 **/target/
+**/*.rs.bk
 
-# Flutter / Dart
+# Flutter / Dart (apps/mobile)
 .dart_tool/
+**/.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
 **/build/
+coverage/
+**/coverage/
+.flutter-plugins
+.flutter-plugins-dependencies
 **/.flutter-plugins
 **/.flutter-plugins-dependencies
+**/ios/Flutter/.last_build_id
 **/ios/Pods/
 **/ios/.symlinks/
 **/android/.gradle/
 **/android/local.properties
+**/android/app/debug
+**/android/app/profile
+**/android/app/release
+**/doc/api/
+app.*.symbols
+app.*.map.json
+.widget_preview/
 
-# IDE & OS
-.vscode/
+# IDE, editors & OS caches
 .idea/
+**/.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
 .DS_Store
 Thumbs.db
+Desktop.ini
+*.log
+*.swp
+*.tmp
 
-# Local knowledge graph output
+# Local knowledge graph cache and output (graphify)
 graphify-out/
+**/graphify-out/

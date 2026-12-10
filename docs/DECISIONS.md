@@ -1,6 +1,7 @@
 # Decisions and open gates — JAGA v0.5
 - D01 Approved scope: resident-centric preparedness + household versioned information + evacuation accountability. No safe label, GPS tracking, automatic triage/dispatch, predictions or routes.
-- D02 Quiet Resilience: monochrome light/dark/system + teal; Plus Jakarta Sans subject to license; no real data in mockups.
+- D02 Visual System Override (D-001 retained on v0.5): Project Lead Farros menetapkan warna, font, ikon, dan logo tetap memakai Civic Cobalt Blue (`#1E40AF`, tint `#EBF2FF`, light canvas `#F5F7FB`, dark canvas `#0F172A`, `Plus Jakarta Sans` offline bundled SIL OFL-1.1, logo `apps/mobile/assets/branding/jaga_logo_mark.png`, Open Editorial + floating translucent bottom nav, ikon 2D Material Symbols, zero em-dash/en-dash/colon-slop) menggantikan palet monochrome/teal Quiet Resilience pada draft v0.5, sementara seluruh cakupan fitur dan 50 layar `UI-01..50` v0.5 diadopsi penuh.
+- D13 Klarifikasi jadwal commit panitia (10 Des 2026): Panitia mengonfirmasi commit repository diperbolehkan mulai 6 Desember 2026.
 - D03 Rust/Axum modular monolith, PostgreSQL server, SQLite/Drift offline; exact dependencies pinned after spike. Shared VPS preflight; no modifications to Pulih. No PostGIS required for point-only maps; no Redis.
 - D04 Account provisioned by coordinator, first-change password, Argon2id/opaque rotation, explicit person and site grants. Guest read-only.
 - D05 JAGA2 signed Ed25519 exact canonical bytes, original actor retained, offline provisional journal and conflict review. P0 test golden vectors still pending.
