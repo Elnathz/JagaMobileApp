@@ -200,6 +200,14 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
     // Valid G01/G06 config -> parses cleanly, redacts credentials in Debug, and still keeps
     // live readiness fail-closed in M1 until the live adapter is wired.
     env_map.insert("MAGMA_BASE_URL", "https://magma.esdm.go.id/api");
+    env_map.insert(
+        "LEASE_SIGNING_KEY_ID",
+        "10000000-0000-4000-8000-000000000098",
+    );
+    env_map.insert(
+        "LEASE_SIGNING_KEY_HEX",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+    );
     let valid_live = Config::from_lookup(lookup_from_map(&env_map)).expect("valid live config");
     let debug_str = format!("{valid_live:?}");
     assert!(
@@ -207,6 +215,10 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         "Debug must redact secret_key"
     );
     assert!(!debug_str.contains("app-1"), "Debug must redact app_id");
+    assert!(
+        !debug_str.contains("jaga:pass"),
+        "Debug must redact database_url"
+    );
     assert!(
         !valid_live.is_live_gate_ready(),
         "live_gate_ready must stay false until live adapter is wired"

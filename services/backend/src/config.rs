@@ -1,6 +1,11 @@
 use std::{fmt, net::SocketAddr};
 
+use uuid::Uuid;
+
 use crate::magma::{LIVE_ADAPTER_WIRED, MIN_POLL_INTERVAL_SECONDS};
+
+pub const DEFAULT_FIXTURE_LEASE_KEY_ID: &str = "10000000-0000-4000-8000-000000000099";
+pub const DEFAULT_FIXTURE_LEASE_SEED: [u8; 32] = [0x22; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MagmaMode {
@@ -46,12 +51,27 @@ impl fmt::Debug for LiveMagmaConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub bind_addr: SocketAddr,
     pub database_url: String,
     pub magma_mode: MagmaMode,
     pub live_magma: Option<LiveMagmaConfig>,
+    pub lease_signing_key_id: Uuid,
+    pub lease_signing_seed: [u8; 32],
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("bind_addr", &self.bind_addr)
+            .field("database_url", &"[REDACTED]")
+            .field("magma_mode", &self.magma_mode)
+            .field("live_magma", &self.live_magma)
+            .field("lease_signing_key_id", &self.lease_signing_key_id)
+            .field("lease_signing_seed", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -100,17 +120,48 @@ impl Config {
             other => return Err(ConfigError::InvalidMagmaMode(other.to_string())),
         };
 
+        let key_id_opt =
+            match lookup("LEASE_SIGNING_KEY_ID") {
+                Some(raw) => Some(Uuid::parse_str(&raw).map_err(|e| {
+                    ConfigError::InvalidValue("LEASE_SIGNING_KEY_ID", e.to_string())
+                })?),
+                None => None,
+            };
+        let seed_opt = match lookup("LEASE_SIGNING_KEY_HEX") {
+            Some(raw) => Some(parse_hex_32(&raw).map_err(|msg| {
+                ConfigError::InvalidValue("LEASE_SIGNING_KEY_HEX", msg.to_string())
+            })?),
+            None => None,
+        };
+
         let live_magma = if magma_mode == MagmaMode::Live {
-            Some(parse_live_magma_config(&lookup)?)
+            let parsed = parse_live_magma_config(&lookup)?;
+            if key_id_opt.is_none() {
+                return Err(ConfigError::MissingLiveConfig("LEASE_SIGNING_KEY_ID"));
+            }
+            if seed_opt.is_none() {
+                return Err(ConfigError::MissingLiveConfig("LEASE_SIGNING_KEY_HEX"));
+            }
+            Some(parsed)
         } else {
             None
         };
+
+        let lease_signing_key_id = match key_id_opt {
+            Some(id) => id,
+            None => Uuid::parse_str(DEFAULT_FIXTURE_LEASE_KEY_ID).map_err(|e| {
+                ConfigError::InvalidValue("DEFAULT_FIXTURE_LEASE_KEY_ID", e.to_string())
+            })?,
+        };
+        let lease_signing_seed = seed_opt.unwrap_or(DEFAULT_FIXTURE_LEASE_SEED);
 
         Ok(Self {
             bind_addr,
             database_url,
             magma_mode,
             live_magma,
+            lease_signing_key_id,
+            lease_signing_seed,
         })
     }
 
@@ -271,4 +322,26 @@ pub fn validate_fixture_seed_target(
     }
 
     Ok(db_name)
+}
+
+fn parse_hex_32(s: &str) -> Result<[u8; 32], &'static str> {
+    if s.len() != 64 {
+        return Err("expected 64 hex characters (32 bytes)");
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = hex_nibble(chunk[0]).ok_or("invalid hex character")?;
+        let lo = hex_nibble(chunk[1]).ok_or("invalid hex character")?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
