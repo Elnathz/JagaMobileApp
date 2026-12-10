@@ -17,6 +17,8 @@ pub enum EnvelopeError {
     InvalidSeparator,
     #[error("invalid base64url encoding: {0}")]
     InvalidBase64(#[from] base64::DecodeError),
+    #[error("canonical body must not be empty")]
+    EmptyBody,
     #[error("canonical body exceeds {MAX_CANONICAL_BODY_BYTES} bytes")]
     BodyTooLarge,
     #[error("signature must be exactly 64 bytes")]
@@ -73,6 +75,9 @@ pub fn decode_jaga2_qr(qr: &str) -> Result<(Vec<u8>, Vec<u8>), EnvelopeError> {
     }
 
     let body_bytes = URL_SAFE_NO_PAD.decode(body_b64)?;
+    if body_bytes.is_empty() {
+        return Err(EnvelopeError::EmptyBody);
+    }
     if body_bytes.len() > MAX_CANONICAL_BODY_BYTES {
         return Err(EnvelopeError::BodyTooLarge);
     }
