@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jaga.local/contracts/events.schema.json",
+  "title": "JAGA2 Signed Event Body",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "type",
+    "community_id",
+    "mode",
+    "cycle_id",
+    "report_version_id",
+    "operation_id",
+    "journal_id",
+    "subject_kind",
+    "subject_id",
+    "actor_id",
+    "device_id",
+    "key_id",
+    "lease_id",
+    "occurred_at",
+    "expected_version",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "event_id": { "$ref": "#/$defs/uuid" },
+    "type": {
+      "type": "string",
+      "enum": [
+        "ACK_RECEIVED",
+        "HELP_REQUESTED",
+        "TASK_STARTED",
+        "TASK_OUTCOME",
+        "DISTRIBUTION_RECORDED",
+        "WHEREABOUTS_REPORTED",
+        "WHEREABOUTS_VERIFIED",
+        "STAY_CHECKED_OUT",
+        "VISITOR_OBSERVED",
+        "NEED_OBSERVED",
+        "CONTINGENCY_OBSERVED",
+        "HANDOVER_OBSERVED"
+      ]
+    },
+    "community_id": { "$ref": "#/$defs/uuid" },
+    "mode": { "type": "string", "enum": ["operational", "drill"] },
+    "cycle_id": { "type": ["string", "null"], "format": "uuid" },
+    "report_version_id": { "type": ["string", "null"], "format": "uuid" },
+    "operation_id": { "type": ["string", "null"], "format": "uuid" },
+    "journal_id": { "type": ["string", "null"], "format": "uuid" },
+    "subject_kind": {
+      "type": "string",
+      "enum": ["household", "resident", "request", "task", "cycle", "visitor", "handover"]
+    },
+    "subject_id": { "$ref": "#/$defs/uuid" },
+    "actor_id": { "$ref": "#/$defs/uuid" },
+    "device_id": { "$ref": "#/$defs/uuid" },
+    "key_id": { "$ref": "#/$defs/uuid" },
+    "lease_id": { "$ref": "#/$defs/uuid" },
+    "occurred_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "expected_version": { "type": ["integer", "null"], "minimum": 1 },
+    "payload": { "type": "object" }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

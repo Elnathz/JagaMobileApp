@@ -2,6 +2,7 @@ pub mod api;
 pub mod app_state;
 pub mod config;
 pub mod error;
+pub mod sync;
 
 use axum::{routing::get, Router};
 use tower_http::{
