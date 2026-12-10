@@ -424,9 +424,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   }
 
   Future<SyncMeta?> _readSyncMeta(String accountId, String mode) {
-    return (select(syncMetas)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
+    return (select(syncMetas)
+          ..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode)))
         .getSingleOrNull();
   }
 
@@ -455,30 +454,24 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   }
 
   Future<void> _deleteScopedProjections(String accountId, String mode) async {
-    await (delete(scopedCycles)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
-        .go();
-    await (delete(scopedOperations)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
-        .go();
-    await (delete(scopedHouseholds)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
-        .go();
-    await (delete(scopedResidents)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
-        .go();
-    await (delete(scopedTasks)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
-        .go();
-    await (delete(scopedHelpRequests)..where(
-          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-        ))
-        .go();
+    await (delete(
+      scopedCycles,
+    )..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode))).go();
+    await (delete(
+      scopedOperations,
+    )..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode))).go();
+    await (delete(
+      scopedHouseholds,
+    )..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode))).go();
+    await (delete(
+      scopedResidents,
+    )..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode))).go();
+    await (delete(
+      scopedTasks,
+    )..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode))).go();
+    await (delete(
+      scopedHelpRequests,
+    )..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode))).go();
   }
 
   /// Must only be called inside [commitRegularPullAtomic] or

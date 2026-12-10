@@ -707,7 +707,8 @@ void main() {
         Future<List<ScopedHousehold>> operationalHouseholds() =>
             (db.select(db.scopedHouseholds)..where(
                   (t) =>
-                      t.accountId.equals(account1) & t.mode.equals('operational'),
+                      t.accountId.equals(account1) &
+                      t.mode.equals('operational'),
                 ))
                 .get();
         Future<SyncMeta> currentMeta() => (db.select(
@@ -752,19 +753,18 @@ void main() {
         );
 
         // Regular pull clears ONLY accepted no-op and keeps applied=true + null seq
-        final clearedByRegularPull = await db.outboxDao
-            .commitRegularPullAtomic(
-              accountId: account1,
-              mode: 'operational',
-              expectedCommunityId: communityId,
-              expectedScopeEpoch: 3,
-              expectedPriorCursor: 'cursor-boot-3',
-              nextCursor: 'cursor-999',
-              applyProjections: () async {
-                await db.into(db.scopedHouseholds).insert(household(1));
-                return 999;
-              },
-            );
+        final clearedByRegularPull = await db.outboxDao.commitRegularPullAtomic(
+          accountId: account1,
+          mode: 'operational',
+          expectedCommunityId: communityId,
+          expectedScopeEpoch: 3,
+          expectedPriorCursor: 'cursor-boot-3',
+          nextCursor: 'cursor-999',
+          applyProjections: () async {
+            await db.into(db.scopedHouseholds).insert(household(1));
+            return 999;
+          },
+        );
         expect(clearedByRegularPull, 1);
         final remaining = await db.select(db.localOverlays).get();
         expect(remaining.length, 1);
@@ -782,9 +782,8 @@ void main() {
             expectedPriorCursor: 'cursor-999',
             nextCursor: 'cursor-failed',
             applyProjections: () async {
-              await (db.update(db.scopedHouseholds)..where(
-                    (t) => t.accountId.equals(account1),
-                  ))
+              await (db.update(db.scopedHouseholds)
+                    ..where((t) => t.accountId.equals(account1)))
                   .write(const ScopedHouseholdsCompanion(version: Value(9)));
               throw AppFailure.storageFailure(userMessage: 'projection failed');
             },
@@ -869,9 +868,9 @@ void main() {
             nextCursor: 'cursor-1000',
             applyProjections: () async {
               delayedCalls++;
-              await db.into(db.scopedHouseholds).insertOnConflictUpdate(
-                household(1),
-              );
+              await db
+                  .into(db.scopedHouseholds)
+                  .insertOnConflictUpdate(household(1));
               return 1000;
             },
           ),
