@@ -2,6 +2,7 @@ pub mod api;
 pub mod app_state;
 pub mod config;
 pub mod error;
+pub mod magma;
 pub mod sync;
 
 use axum::{routing::get, Router};
@@ -12,7 +13,10 @@ use tower_http::{
 };
 
 use crate::{
-    api::health::{health, ready},
+    api::{
+        health::{health, ready},
+        public::{list_public_volcanoes, list_volcano_reports},
+    },
     app_state::AppState,
 };
 
@@ -22,6 +26,11 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        .route("/api/v1/public/volcanoes", get(list_public_volcanoes))
+        .route(
+            "/api/v1/public/volcanoes/{id}/reports",
+            get(list_volcano_reports),
+        )
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
