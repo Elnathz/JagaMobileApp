@@ -1,23 +1,48 @@
 import 'package:drift/drift.dart';
 
+import '../errors/app_failure.dart';
 import '../models/models.dart';
 import 'jaga_database.dart';
 
 /// Public catalogue cache: the only place that writes `public_*` tables.
 ///
-/// Public projections are global (no account scope) but they are still mode
-/// specific, so a `live` snapshot can never overwrite a `fixture` one.
+/// Invariants:
+/// - one snapshot is written in a single transaction, so a catalogue and its
+///   reports can never come from different fetches;
+/// - a snapshot carries exactly one [DataMode]; mixing fixture and live rows is
+///   rejected on write and invalidates the previous snapshot atomically, which
+///   is why a mode change cannot leave stale rows behind;
+/// - data read back from disk is never labelled as `live`/`fresh`, because the
+///   app cannot verify freshness offline. No TTL is invented to decide `stale`.
 class PublicCache {
   const PublicCache(this._db);
 
   final JagaDatabase _db;
 
-  Future<void> replaceVolcanoes({
+  /// Replaces the whole public snapshot atomically.
+  ///
+  /// Rows outside [dataMode] are dropped by the same transaction, so switching
+  /// fixture <-> live invalidates the old snapshot instead of blending it.
+  Future<void> replaceSnapshot({
     required List<VolcanoView> volcanoes,
+    required List<ReportVersionView> reports,
+    required DataMode dataMode,
     required DateTime cachedAtUtc,
-  }) {
-    return _db.transaction(() async {
+  }) async {
+    for (final volcano in volcanoes) {
+      _requireMode(volcano.dataMode, dataMode, 'volcano ${volcano.id}');
+    }
+    for (final report in reports) {
+      _requireMode(report.dataMode, dataMode, 'report ${report.id}');
+    }
+    final cached = cachedAtUtc.toUtc();
+
+    await _db.transaction(() async {
       await _db.delete(_db.publicVolcanoes).go();
+      await _db.delete(_db.publicReports).go();
+      await _db.delete(_db.publicGuides).go();
+      await _db.delete(_db.publicSites).go();
+
       for (final volcano in volcanoes) {
         await _db
             .into(_db.publicVolcanoes)
@@ -31,19 +56,10 @@ class PublicCache {
                 latitude: Value(volcano.latitude),
                 longitude: Value(volcano.longitude),
                 latestLevelRaw: Value(volcano.latestLevelRaw),
-                cachedAtUtc: cachedAtUtc,
+                cachedAtUtc: cached,
               ),
             );
       }
-    });
-  }
-
-  Future<void> replaceReports({
-    required List<ReportVersionView> reports,
-    required DateTime cachedAtUtc,
-  }) {
-    return _db.transaction(() async {
-      await _db.delete(_db.publicReports).go();
       for (final report in reports) {
         await _db
             .into(_db.publicReports)
@@ -60,9 +76,9 @@ class PublicCache {
                 title: Value(report.title),
                 levelRaw: Value(report.levelRaw),
                 recommendationRaw: Value(report.recommendationRaw),
-                issuedAtUtc: Value(report.issuedAtUtc),
-                updatedAtUtc: Value(report.updatedAtUtc),
-                fetchedAtUtc: Value(report.fetchedAtUtc),
+                issuedAtUtc: Value(report.issuedAtUtc?.toUtc()),
+                updatedAtUtc: Value(report.updatedAtUtc?.toUtc()),
+                fetchedAtUtc: Value(report.fetchedAtUtc?.toUtc()),
                 officialUrl: Value(report.officialUrl),
               ),
             );
@@ -70,24 +86,50 @@ class PublicCache {
     });
   }
 
+  void _requireMode(DataMode actual, DataMode expected, String subject) {
+    if (actual != expected) {
+      throw AppFailure.validation(
+        code: 'MIXED_DATA_MODE',
+        userMessage: 'Snapshot publik tidak boleh mencampur mode data.',
+      );
+    }
+  }
+
   Stream<List<VolcanoView>> watchVolcanoes() {
     final query = _db.select(_db.publicVolcanoes)
       ..orderBy([(t) => OrderingTerm.asc(t.name)]);
     return query.watch().map(
-      (rows) => rows.map<VolcanoView>(_toVolcanoView).toList(growable: false),
+      (rows) => rows
+          .map(_toVolcanoView)
+          .whereType<VolcanoView>()
+          .toList(growable: false),
     );
   }
 
-  /// Emits the current report head only. A delayed (`out_of_order_chronology`)
-  /// version stays historical even when its `received_at` is the newest.
-  Stream<ReportVersionView?> watchCurrentReport() {
+  /// One current head per volcano. A global `version_seq` sort is wrong because
+  /// `v99` of one volcano says nothing about `v2` of another.
+  Stream<List<ReportVersionView>> watchCurrentReports() {
     final query = _db.select(_db.publicReports)
-      ..where((t) => t.isCurrent.equals(true))
-      ..orderBy([(t) => OrderingTerm.desc(t.versionSeq)])
-      ..limit(1);
-    return query.watchSingleOrNull().map(
-      (row) => row == null ? null : _toReportView(row),
-    );
+      ..where((t) => t.isCurrent.equals(true));
+    return query.watch().map((rows) => _heads(rows));
+  }
+
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId) {
+    final query = _db.select(_db.publicReports)
+      ..where((t) => t.isCurrent.equals(true) & t.volcanoId.equals(volcanoId));
+    return query.watch().map((rows) {
+      final heads = _heads(rows);
+      return heads.isEmpty ? null : heads.first;
+    });
+  }
+
+  /// Deterministic "latest" for callers that only need one card: newest
+  /// `issued_at`, then newest `version_seq`, then stable id order.
+  Stream<ReportVersionView?> watchLatestReport() {
+    return watchCurrentReports().map((heads) {
+      if (heads.isEmpty) return null;
+      return heads.first;
+    });
   }
 
   Future<DateTime?> lastWriteUtc() async {
@@ -96,21 +138,63 @@ class PublicCache {
               ..orderBy([(t) => OrderingTerm.desc(t.cachedAtUtc)])
               ..limit(1))
             .getSingleOrNull();
-    return row == null ? null : _asUtc(row.cachedAtUtc);
+    return row?.cachedAtUtc.toUtc();
   }
 
-  /// Drift round-trips `dateTime()` as local wall clock, so every value is
-  /// re-anchored to UTC before it leaves the cache layer.
-  DateTime _asUtc(DateTime value) => value.toUtc();
+  List<ReportVersionView> _heads(List<PublicReport> rows) {
+    final byVolcano = <String, PublicReport>{};
+    for (final row in rows) {
+      final existing = byVolcano[row.volcanoId];
+      if (existing == null || _isNewerHead(row, existing)) {
+        byVolcano[row.volcanoId] = row;
+      }
+    }
+    final heads = byVolcano.values
+        .map(_toReportView)
+        .whereType<ReportVersionView>()
+        .toList();
+    heads.sort((a, b) {
+      final aIssued = a.issuedAtUtc;
+      final bIssued = b.issuedAtUtc;
+      if (aIssued != null && bIssued != null) {
+        final byIssued = bIssued.compareTo(aIssued);
+        if (byIssued != 0) return byIssued;
+      } else if (aIssued != null) {
+        return -1;
+      } else if (bIssued != null) {
+        return 1;
+      }
+      final byVersion = b.versionSeq.compareTo(a.versionSeq);
+      if (byVersion != 0) return byVersion;
+      final byVolcano = a.volcanoId.compareTo(b.volcanoId);
+      if (byVolcano != 0) return byVolcano;
+      return a.id.compareTo(b.id);
+    });
+    return heads;
+  }
 
-  DateTime? _asUtcOrNull(DateTime? value) => value?.toUtc();
+  bool _isNewerHead(PublicReport candidate, PublicReport current) {
+    final candidateIssued = candidate.issuedAtUtc;
+    final currentIssued = current.issuedAtUtc;
+    if (candidateIssued != null && currentIssued != null) {
+      final byIssued = candidateIssued.compareTo(currentIssued);
+      if (byIssued != 0) return byIssued > 0;
+    } else if (candidateIssued != null) {
+      return true;
+    } else if (currentIssued != null) {
+      return false;
+    }
+    return candidate.versionSeq > current.versionSeq;
+  }
 
-  VolcanoView _toVolcanoView(PublicVolcanoRow row) {
+  VolcanoView? _toVolcanoView(PublicVolcanoRow row) {
+    final mode = _dataModeOrNull(row.dataMode);
+    if (mode == null) return null;
     return VolcanoView(
       id: row.id,
       sourceKey: row.sourceKey,
       name: row.name,
-      dataMode: _dataModeOf(row.dataMode),
+      dataMode: mode,
       coordsVerified: row.coordsVerified,
       latitude: row.latitude,
       longitude: row.longitude,
@@ -118,37 +202,55 @@ class PublicCache {
     );
   }
 
-  ReportVersionView _toReportView(PublicReport row) {
+  ReportVersionView? _toReportView(PublicReport row) {
+    final mode = _dataModeOrNull(row.dataMode);
+    if (mode == null) return null;
     return ReportVersionView(
       id: row.id,
       volcanoId: row.volcanoId,
       volcanoName: row.volcanoName,
       versionSeq: row.versionSeq,
       sourceLabel: row.sourceLabel,
-      freshness: _freshnessOf(row.freshness),
-      dataMode: _dataModeOf(row.dataMode),
+      freshness: _diskFreshness(row.freshness),
+      dataMode: mode,
       isCurrent: row.isCurrent,
       title: row.title,
       levelRaw: row.levelRaw,
       recommendationRaw: row.recommendationRaw,
-      issuedAtUtc: _asUtcOrNull(row.issuedAtUtc),
-      updatedAtUtc: _asUtcOrNull(row.updatedAtUtc),
-      fetchedAtUtc: _asUtcOrNull(row.fetchedAtUtc),
+      issuedAtUtc: row.issuedAtUtc?.toUtc(),
+      updatedAtUtc: row.updatedAtUtc?.toUtc(),
+      fetchedAtUtc: row.fetchedAtUtc?.toUtc(),
       officialUrl: row.officialUrl,
     );
   }
 
-  DataMode _dataModeOf(String wire) {
-    return DataMode.values.firstWhere(
-      (mode) => mode.wireName == wire,
-      orElse: () => DataMode.fixture,
-    );
+  /// An unknown stored mode is corrupt, not fixture: the row is dropped rather
+  /// than relabelled as simulated data.
+  DataMode? _dataModeOrNull(String wire) {
+    for (final mode in DataMode.values) {
+      if (mode.wireName == wire) return mode;
+    }
+    return null;
   }
 
-  FreshnessState _freshnessOf(String wire) {
-    return FreshnessState.values.firstWhere(
-      (state) => state.name == wire,
-      orElse: () => FreshnessState.unavailable,
-    );
+  /// Disk-origin data cannot claim to be current. `live` and `fresh` become
+  /// `cached`; `partial`, `stale`, and `unavailable` keep the server's word.
+  /// Age is surfaced through `as-of`, never converted into a guessed TTL.
+  FreshnessState _diskFreshness(String wire) {
+    switch (wire) {
+      case 'live':
+      case 'fresh':
+        return FreshnessState.cached;
+      case 'cached':
+        return FreshnessState.cached;
+      case 'partial':
+        return FreshnessState.partial;
+      case 'stale':
+        return FreshnessState.stale;
+      case 'unavailable':
+        return FreshnessState.unavailable;
+      default:
+        return FreshnessState.unavailable;
+    }
   }
 }

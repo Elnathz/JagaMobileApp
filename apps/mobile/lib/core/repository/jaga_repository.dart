@@ -24,6 +24,12 @@ abstract interface class JagaRepository {
   // --- Guest / Public Catalog (available without login) ---
   Stream<List<VolcanoView>> watchPublicVolcanoes();
   Stream<ReportVersionView?> watchLatestReport();
+
+  /// One current head per volcano. A single global "latest" cannot represent
+  /// two volcanoes, so screens that show a catalogue bind to this and match by
+  /// `report.volcanoId`.
+  Stream<List<ReportVersionView>> watchCurrentReports();
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId);
   Stream<List<GuideItemView>> watchPublicGuides();
   Stream<List<SiteView>> watchPublicSites();
 

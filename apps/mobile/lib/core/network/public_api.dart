@@ -15,26 +15,36 @@ class PublicApi {
   Future<PublicCatalogPage> fetchVolcanoes() async {
     final envelope = await _client.get('/api/v1/public/volcanoes');
     final rows = _asList(envelope.data);
-    final volcanoes = rows.map(_toVolcano).toList(growable: false);
+    final volcanoes = rows
+        .map((row) => _toVolcano(row, expectedMode: envelope.mode))
+        .toList(growable: false);
     return PublicCatalogPage(
       volcanoes: volcanoes,
-      dataMode: _toDataMode(envelope.dataMode),
-      serverTimeUtc: _parseServerTime(envelope.serverTime),
+      dataMode: envelope.mode,
+      serverTimeUtc: envelope.serverTimeUtc,
     );
   }
 
   Future<List<ReportVersionView>> fetchReports(
     String volcanoId, {
     required String volcanoName,
+    required DataMode expectedMode,
   }) async {
     final envelope = await _client.get(
       '/api/v1/public/volcanoes/$volcanoId/reports',
     );
+    if (envelope.mode != expectedMode) {
+      throw AppFailure.malformedPayload(requestId: envelope.requestId);
+    }
     final rows = _asList(envelope.data);
     return rows
         .map(
-          (row) =>
-              _toReport(row, volcanoId: volcanoId, volcanoName: volcanoName),
+          (row) => _toReport(
+            row,
+            volcanoId: volcanoId,
+            volcanoName: volcanoName,
+            expectedMode: expectedMode,
+          ),
         )
         .toList(growable: false);
   }
@@ -51,12 +61,17 @@ class PublicApi {
         .toList(growable: false);
   }
 
-  VolcanoView _toVolcano(Map<String, dynamic> row) {
+  VolcanoView _toVolcano(
+    Map<String, dynamic> row, {
+    required DataMode expectedMode,
+  }) {
+    final mode = _toDataMode(_requiredString(row, 'mode'));
+    if (mode != expectedMode) throw AppFailure.malformedPayload();
     return VolcanoView(
       id: _requiredString(row, 'id'),
       sourceKey: _requiredString(row, 'source_key'),
       name: _requiredString(row, 'name'),
-      dataMode: _toDataMode(_requiredString(row, 'mode')),
+      dataMode: mode,
       coordsVerified: _requiredBool(row, 'coords_verified'),
       latitude: _optionalDouble(row, 'latitude'),
       longitude: _optionalDouble(row, 'longitude'),
@@ -69,7 +84,15 @@ class PublicApi {
     Map<String, dynamic> row, {
     required String volcanoId,
     required String volcanoName,
+    required DataMode expectedMode,
   }) {
+    final mode = _toDataMode(_requiredString(row, 'mode'));
+    if (mode != expectedMode) throw AppFailure.malformedPayload();
+    // A report attributed to a different volcano would be shown under the wrong
+    // name by the guest screen, so identity is validated rather than trusted.
+    if (_requiredString(row, 'volcano_id') != volcanoId) {
+      throw AppFailure.malformedPayload();
+    }
     return ReportVersionView(
       id: _requiredString(row, 'id'),
       volcanoId: volcanoId,
@@ -77,7 +100,7 @@ class PublicApi {
       versionSeq: _requiredInt(row, 'version_seq'),
       sourceLabel: _requiredString(row, 'source'),
       freshness: _toFreshness(_requiredString(row, 'freshness')),
-      dataMode: _toDataMode(_requiredString(row, 'mode')),
+      dataMode: mode,
       isCurrent: _requiredBool(row, 'is_current'),
       title: _optionalString(row, 'title'),
       levelRaw: _optionalString(row, 'level_raw'),
@@ -115,13 +138,6 @@ class PublicApi {
       default:
         throw AppFailure.malformedPayload();
     }
-  }
-
-  DateTime _parseServerTime(String? raw) {
-    if (raw == null) throw AppFailure.malformedPayload();
-    final parsed = DateTime.tryParse(raw);
-    if (parsed == null) throw AppFailure.malformedPayload();
-    return parsed.toUtc();
   }
 
   DateTime? _optionalDate(Map<String, dynamic> row, String key) {

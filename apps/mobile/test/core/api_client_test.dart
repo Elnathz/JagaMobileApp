@@ -62,8 +62,9 @@ void main() {
         final result = await client.get('/api/v1/public/volcanoes');
 
         expect(result.requestId, 'req-1');
-        expect(result.dataMode, 'live');
-        expect(result.serverTime, '2026-12-10T12:00:00Z');
+        expect(result.mode, DataMode.live);
+        expect(result.serverTimeUtc, DateTime.utc(2026, 12, 10, 12));
+        expect(result.scopeEpoch, isNull);
         expect(result.data, isA<List<Object?>>());
       },
     );

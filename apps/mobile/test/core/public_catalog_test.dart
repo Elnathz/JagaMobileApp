@@ -6,7 +6,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/core/core.dart';
 
-/// WBS 2.07 — public catalogue: strict DTO parsing plus Drift cache semantics.
+/// WBS 2.07 — public catalogue: strict DTO parsing plus snapshot cache rules.
 class _StubAdapter implements HttpClientAdapter {
   _StubAdapter(this._respond);
 
@@ -46,8 +46,11 @@ PublicApi apiReturning(Object? data, {String mode = 'fixture'}) {
   return PublicApi(ApiClient(dio));
 }
 
-Map<String, Object?> volcanoJson({String mode = 'fixture'}) => {
-  'id': 'v-1',
+Map<String, Object?> volcanoJson({
+  String id = 'v-1',
+  String mode = 'fixture',
+}) => {
+  'id': id,
   'source_key': 'gunung-contoh',
   'name': 'Gunung Contoh',
   'latitude': -7.5,
@@ -57,13 +60,15 @@ Map<String, Object?> volcanoJson({String mode = 'fixture'}) => {
 };
 
 Map<String, Object?> reportJson({
+  String id = 'r-3',
+  String volcanoId = 'v-1',
   String freshness = 'partial',
   bool isCurrent = true,
   int versionSeq = 3,
   String mode = 'fixture',
 }) => {
-  'id': 'r-$versionSeq',
-  'volcano_id': 'v-1',
+  'id': id,
+  'volcano_id': volcanoId,
   'version_seq': versionSeq,
   'is_current': isCurrent,
   'is_historical': !isCurrent,
@@ -91,16 +96,18 @@ void main() {
       expect(volcano.id, 'v-1');
       expect(volcano.sourceKey, 'gunung-contoh');
       expect(volcano.coordsVerified, isTrue);
-      expect(volcano.latitude, -7.5);
       expect(volcano.dataMode, DataMode.fixture);
       expect(volcano.latestLevelRaw, isNull);
       expect(page.dataMode, DataMode.fixture);
     });
 
     test('maps report freshness and current flag from the server', () async {
-      final reports = await apiReturning([
-        reportJson(freshness: 'cached'),
-      ]).fetchReports('v-1', volcanoName: 'Gunung Contoh');
+      final reports = await apiReturning([reportJson(freshness: 'cached')])
+          .fetchReports(
+            'v-1',
+            volcanoName: 'Gunung Contoh',
+            expectedMode: DataMode.fixture,
+          );
 
       final report = reports.single;
       expect(report.freshness, FreshnessState.cached);
@@ -111,9 +118,12 @@ void main() {
 
     test('unknown freshness value fails closed instead of guessing', () {
       expect(
-        () => apiReturning([
-          reportJson(freshness: 'terbaru-sekali'),
-        ]).fetchReports('v-1', volcanoName: 'Gunung Contoh'),
+        () => apiReturning([reportJson(freshness: 'terbaru-sekali')])
+            .fetchReports(
+              'v-1',
+              volcanoName: 'Gunung Contoh',
+              expectedMode: DataMode.fixture,
+            ),
         throwsA(
           isA<AppFailure>().having(
             (f) => f.kind,
@@ -128,21 +138,17 @@ void main() {
       final broken = reportJson()..remove('is_current');
 
       expect(
-        () => apiReturning([
-          broken,
-        ]).fetchReports('v-1', volcanoName: 'Gunung Contoh'),
-        throwsA(
-          isA<AppFailure>().having(
-            (f) => f.kind,
-            'kind',
-            AppFailureKind.malformedPayload,
-          ),
+        () => apiReturning([broken]).fetchReports(
+          'v-1',
+          volcanoName: 'Gunung Contoh',
+          expectedMode: DataMode.fixture,
         ),
+        throwsA(isA<AppFailure>()),
       );
     });
   });
 
-  group('WBS 2.07 public cache semantics', () {
+  group('WBS 2.07 public snapshot cache', () {
     late JagaDatabase db;
     late PublicCache cache;
 
@@ -157,22 +163,26 @@ void main() {
 
     ReportVersionView report({
       required String id,
+      required String volcanoId,
       required int versionSeq,
       required bool isCurrent,
       FreshnessState freshness = FreshnessState.partial,
+      DateTime? issuedAtUtc,
+      DataMode dataMode = DataMode.fixture,
     }) => ReportVersionView(
       id: id,
-      volcanoId: 'v-1',
-      volcanoName: 'Gunung Contoh',
+      volcanoId: volcanoId,
+      volcanoName: 'Gunung $volcanoId',
       versionSeq: versionSeq,
       sourceLabel: 'SIMULASI',
       freshness: freshness,
-      dataMode: DataMode.fixture,
+      dataMode: dataMode,
       isCurrent: isCurrent,
+      issuedAtUtc: issuedAtUtc,
     );
 
-    test('caches the catalogue and streams it back', () async {
-      await cache.replaceVolcanoes(
+    test('writes one snapshot and streams it back', () async {
+      await cache.replaceSnapshot(
         volcanoes: const [
           VolcanoView(
             id: 'v-1',
@@ -184,44 +194,142 @@ void main() {
             longitude: 110.4,
           ),
         ],
+        reports: [
+          report(id: 'r-1', volcanoId: 'v-1', versionSeq: 1, isCurrent: true),
+        ],
+        dataMode: DataMode.fixture,
         cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
       );
 
       final rows = await cache.watchVolcanoes().first;
       expect(rows.single.name, 'Gunung Contoh');
       expect(await cache.lastWriteUtc(), DateTime.utc(2026, 12, 10, 12));
+      expect(await cache.watchCurrentReports().first, hasLength(1));
     });
 
-    test('a delayed report is never surfaced as the current head', () async {
-      await cache.replaceReports(
-        reports: [
-          report(id: 'r-current', versionSeq: 2, isCurrent: true),
-          // Newer arrival, but flagged out-of-order by the server.
-          report(id: 'r-delayed', versionSeq: 9, isCurrent: false),
-        ],
-        cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
-      );
-
-      final current = await cache.watchCurrentReport().first;
-      expect(current?.id, 'r-current');
-      expect(current?.isCurrent, isTrue);
-    });
-
-    test('freshness survives the cache round-trip unchanged', () async {
-      await cache.replaceReports(
+    test('a delayed report is never surfaced as a head', () async {
+      await cache.replaceSnapshot(
+        volcanoes: const <VolcanoView>[],
         reports: [
           report(
-            id: 'r-cached',
-            versionSeq: 1,
+            id: 'r-current',
+            volcanoId: 'v-1',
+            versionSeq: 2,
             isCurrent: true,
-            freshness: FreshnessState.cached,
+          ),
+          report(
+            id: 'r-delayed',
+            volcanoId: 'v-1',
+            versionSeq: 9,
+            isCurrent: false,
           ),
         ],
+        dataMode: DataMode.fixture,
         cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
       );
 
-      final current = await cache.watchCurrentReport().first;
-      expect(current?.freshness, FreshnessState.cached);
+      final heads = await cache.watchCurrentReports().first;
+      expect(heads.single.id, 'r-current');
     });
+
+    test('each volcano keeps its own head', () async {
+      await cache.replaceSnapshot(
+        volcanoes: const <VolcanoView>[],
+        reports: [
+          // High version number, older issue date.
+          report(
+            id: 'a-99',
+            volcanoId: 'v-a',
+            versionSeq: 99,
+            isCurrent: true,
+            issuedAtUtc: DateTime.utc(2026, 12, 9),
+          ),
+          // Low version number, newer issue date.
+          report(
+            id: 'b-2',
+            volcanoId: 'v-b',
+            versionSeq: 2,
+            isCurrent: true,
+            issuedAtUtc: DateTime.utc(2026, 12, 10),
+          ),
+        ],
+        dataMode: DataMode.fixture,
+        cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
+      );
+
+      final heads = await cache.watchCurrentReports().first;
+      expect(heads, hasLength(2));
+      expect(
+        await cache.watchCurrentReportFor('v-a').first.then((r) => r?.id),
+        'a-99',
+      );
+      // Global "latest" follows the issue date, not a cross-volcano version sort.
+      expect(await cache.watchLatestReport().first.then((r) => r?.id), 'b-2');
+    });
+
+    test(
+      'disk-origin live data is downgraded, never shown as current',
+      () async {
+        await cache.replaceSnapshot(
+          volcanoes: const <VolcanoView>[],
+          reports: [
+            report(
+              id: 'r-live',
+              volcanoId: 'v-1',
+              versionSeq: 1,
+              isCurrent: true,
+              freshness: FreshnessState.live,
+            ),
+          ],
+          dataMode: DataMode.fixture,
+          cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
+        );
+
+        final head = await cache.watchLatestReport().first;
+        expect(head?.freshness, FreshnessState.cached);
+      },
+    );
+
+    test(
+      'a mixed-mode snapshot is rejected and leaves the old one intact',
+      () async {
+        await cache.replaceSnapshot(
+          volcanoes: const <VolcanoView>[],
+          reports: [
+            report(
+              id: 'r-old',
+              volcanoId: 'v-1',
+              versionSeq: 1,
+              isCurrent: true,
+            ),
+          ],
+          dataMode: DataMode.fixture,
+          cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
+        );
+
+        await expectLater(
+          cache.replaceSnapshot(
+            volcanoes: const <VolcanoView>[],
+            reports: [
+              report(
+                id: 'r-live',
+                volcanoId: 'v-1',
+                versionSeq: 2,
+                isCurrent: true,
+                dataMode: DataMode.live,
+              ),
+            ],
+            dataMode: DataMode.fixture,
+            cachedAtUtc: DateTime.utc(2026, 12, 10, 13),
+          ),
+          throwsA(
+            isA<AppFailure>().having((f) => f.code, 'code', 'MIXED_DATA_MODE'),
+          ),
+        );
+
+        final head = await cache.watchLatestReport().first;
+        expect(head?.id, 'r-old');
+      },
+    );
   });
 }

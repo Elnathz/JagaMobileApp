@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- One-shot location for map origin selection (WBS 2.16). Foreground only;
+         no background location is requested anywhere in the app. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <application
         android:label="jaga_mobile"
         android:name="${applicationName}"

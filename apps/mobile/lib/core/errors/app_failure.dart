@@ -70,10 +70,15 @@ class AppFailure implements Exception {
     userMessage: userMessage,
   );
 
-  factory AppFailure.unauthorized({String? requestId}) => AppFailure(
+  factory AppFailure.unauthorized({
+    String code = 'SESSION_EXPIRED',
+    String? userMessage,
+    String? requestId,
+  }) => AppFailure(
     kind: AppFailureKind.unauthorized,
-    code: 'SESSION_EXPIRED',
-    userMessage: 'Sesi berakhir. Silakan masuk ulang saat online.',
+    code: code,
+    userMessage:
+        userMessage ?? 'Sesi berakhir. Silakan masuk ulang saat online.',
     requestId: requestId,
   );
 

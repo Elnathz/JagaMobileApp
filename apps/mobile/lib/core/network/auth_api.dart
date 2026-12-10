@@ -266,8 +266,8 @@ class AuthApi {
       accountId: _requiredString(data, 'account_id'),
       mustChangePassword: _requiredBool(data, 'must_change_password'),
       deviceRegistered: _requiredBool(data, 'device_registered'),
-      dataMode: _toDataMode(envelope.dataMode),
-      scopeEpoch: _scopeEpochOf(envelope),
+      dataMode: envelope.mode,
+      scopeEpoch: envelope.scopeEpoch ?? 0,
       membershipId: _optionalString(data, 'membership_id'),
       communityId: _optionalString(data, 'community_id'),
       role: _optionalString(data, 'role'),
@@ -285,25 +285,6 @@ class AuthApi {
   Map<String, dynamic> _asObject(Object? value) {
     if (value is! Map) throw AppFailure.malformedPayload();
     return Map<String, dynamic>.from(value);
-  }
-
-  /// The server owns the data mode; the app must never assume fixture or live.
-  DataMode _toDataMode(String? wire) {
-    switch (wire) {
-      case 'live':
-        return DataMode.live;
-      case 'fixture':
-        return DataMode.fixture;
-      default:
-        throw AppFailure.malformedPayload();
-    }
-  }
-
-  int _scopeEpochOf(ApiEnvelope envelope) {
-    final raw = envelope.meta['scope_epoch'];
-    if (raw == null) return 0;
-    if (raw is! int) throw AppFailure.malformedPayload();
-    return raw;
   }
 
   List<Map<String, dynamic>> _asList(Object? value) {

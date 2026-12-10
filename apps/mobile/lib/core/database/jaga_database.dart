@@ -46,6 +46,10 @@ class JagaDatabase extends _$JagaDatabase {
       // Expand-only migrations: never drop outbox_events or event_receipts.
       if (from < 2) {
         await m.addColumn(publicReports, publicReports.isCurrent);
+        // Legacy rows predate snapshot validation, so none of them can be
+        // trusted as a current head. Fail closed instead of inheriting the
+        // column default of true; the outbox and receipts stay untouched.
+        await customStatement('UPDATE public_reports SET is_current = 0');
       }
     },
     beforeOpen: (details) async {

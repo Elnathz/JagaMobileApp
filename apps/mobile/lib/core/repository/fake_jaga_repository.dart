@@ -615,6 +615,29 @@ class FakeJagaRepository implements JagaRepository {
       _seeded(() => _latestReport, _reportCtrl.stream);
 
   @override
+  Stream<List<ReportVersionView>> watchCurrentReports() => _seeded(
+    () {
+      final report = _latestReport;
+      return report == null
+          ? const <ReportVersionView>[]
+          : <ReportVersionView>[report];
+    },
+    _reportCtrl.stream.map(
+      (report) => report == null
+          ? const <ReportVersionView>[]
+          : <ReportVersionView>[report],
+    ),
+  );
+
+  @override
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId) => _seeded(
+    () => _latestReport?.volcanoId == volcanoId ? _latestReport : null,
+    _reportCtrl.stream.map(
+      (report) => report?.volcanoId == volcanoId ? report : null,
+    ),
+  );
+
+  @override
   Stream<List<GuideItemView>> watchPublicGuides() =>
       _seeded(() => List.unmodifiable(_guides), _guidesCtrl.stream);
 

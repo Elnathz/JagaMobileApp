@@ -40,6 +40,7 @@ class HttpJagaRepository implements JagaRepository {
   final PublicCache _cache;
   final AuthSessionClient _sessionClient;
   bool _restoreAttempted = false;
+  Future<AppResult<SyncRunResult>>? _syncInFlight;
 
   final _sessionCtrl = StreamController<SessionState>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
@@ -117,7 +118,19 @@ class HttpJagaRepository implements JagaRepository {
   @override
   Stream<ReportVersionView?> watchLatestReport() {
     _ensurePublicRefresh();
-    return _cache.watchCurrentReport();
+    return _cache.watchLatestReport();
+  }
+
+  @override
+  Stream<List<ReportVersionView>> watchCurrentReports() {
+    _ensurePublicRefresh();
+    return _cache.watchCurrentReports();
+  }
+
+  @override
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId) {
+    _ensurePublicRefresh();
+    return _cache.watchCurrentReportFor(volcanoId);
   }
 
   /// `GET /public/guides` is declared in `contracts/openapi.yaml` but not routed
@@ -138,22 +151,37 @@ class HttpJagaRepository implements JagaRepository {
   }
 
   @override
-  Future<AppResult<SyncRunResult>> syncNow() => guardIo(() async {
+  Future<AppResult<SyncRunResult>> syncNow() {
+    final pending = _syncInFlight;
+    if (pending != null) return pending;
+    final attempt = _runPublicSync().whenComplete(() => _syncInFlight = null);
+    _syncInFlight = attempt;
+    return attempt;
+  }
+
+  Future<AppResult<SyncRunResult>> _runPublicSync() => guardIo(() async {
     _emitSync(isSyncing: true);
     try {
       final page = await _api.fetchVolcanoes();
       final reports = <ReportVersionView>[];
       for (final volcano in page.volcanoes) {
         reports.addAll(
-          await _api.fetchReports(volcano.id, volcanoName: volcano.name),
+          await _api.fetchReports(
+            volcano.id,
+            volcanoName: volcano.name,
+            expectedMode: page.dataMode,
+          ),
         );
       }
       final now = DateTime.now().toUtc();
-      await _cache.replaceVolcanoes(
+      // One transaction for the whole snapshot: catalogue and reports can never
+      // be published from two different fetches.
+      await _cache.replaceSnapshot(
         volcanoes: page.volcanoes,
+        reports: reports,
+        dataMode: page.dataMode,
         cachedAtUtc: now,
       );
-      await _cache.replaceReports(reports: reports, cachedAtUtc: now);
       // The server owns the data mode; the app must not assume one.
       _emitSession(SessionState.guest(dataMode: page.dataMode));
       _emitSync(isSyncing: false, lastServerContactUtc: now);
