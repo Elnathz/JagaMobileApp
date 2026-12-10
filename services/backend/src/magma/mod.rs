@@ -7,6 +7,8 @@ use crate::{config::MagmaMode, error::AppError, sync::canonical_hash_sha256};
 
 pub const MIN_LOGIN_INTERVAL_SECONDS: i64 = 3600;
 pub const MIN_POLL_INTERVAL_SECONDS: u64 = 3;
+/// Remains false in M1 until the official live MAGMA adapter is wired and G01/G06 verified.
+pub const LIVE_ADAPTER_WIRED: bool = false;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -302,7 +304,9 @@ pub async fn record_report_version_if_changed(
         r#"
         SELECT id, version_seq, content_hash, source_revision_key, issued_at, updated_at
         FROM report_versions
-        WHERE volcano_id = $1 AND mode = $2
+        WHERE volcano_id = $1
+          AND mode = $2
+          AND NOT ('out_of_order_chronology' = ANY(quality_flags))
         ORDER BY version_seq DESC
         LIMIT 1
         "#,
@@ -312,7 +316,16 @@ pub async fn record_report_version_if_changed(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let (next_seq, quality_flags) = if let Some(latest_row) = latest {
+    let max_seq: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(version_seq) FROM report_versions WHERE volcano_id = $1 AND mode = $2",
+    )
+    .bind(volcano_id)
+    .bind(mode.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    let next_seq = max_seq.unwrap_or(0) + 1;
+
+    let quality_flags = if let Some(latest_row) = latest {
         let same_hash = latest_row.content_hash.as_slice() == hash.as_slice();
         let same_rev = report.source_revision_key.is_none()
             || latest_row.source_revision_key == report.source_revision_key;
@@ -357,15 +370,12 @@ pub async fn record_report_version_if_changed(
                 }
             }
 
-            (
-                latest_row.version_seq + 1,
-                vec!["out_of_order_chronology".to_string()],
-            )
+            vec!["out_of_order_chronology".to_string()]
         } else {
-            (latest_row.version_seq + 1, Vec::new())
+            Vec::new()
         }
     } else {
-        (1, Vec::new())
+        Vec::new()
     };
 
     let new_id = Uuid::new_v4();

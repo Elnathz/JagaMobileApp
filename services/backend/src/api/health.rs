@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+
 use axum::{extract::State, http::StatusCode, Json};
 use serde::Serialize;
 
 use crate::{app_state::AppState, config::MagmaMode, error::AppError};
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -30,24 +34,31 @@ pub async fn ready(
             AppError::ServiceUnavailable("Database belum siap.".to_string())
         })?;
 
-    let applied_migrations: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM _sqlx_migrations WHERE success = TRUE")
-            .fetch_one(&state.db)
+    let applied_versions: HashSet<i64> =
+        sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations WHERE success = TRUE")
+            .fetch_all(&state.db)
             .await
             .map_err(|err| {
                 tracing::warn!(error = %err, "readiness migrations check failed");
                 AppError::ServiceUnavailable("Migrasi database belum lengkap.".to_string())
-            })?;
+            })?
+            .into_iter()
+            .collect();
 
-    if applied_migrations == 0 {
+    let missing_migration = MIGRATOR
+        .iter()
+        .filter(|m| !m.migration_type.is_down_migration())
+        .any(|m| !applied_versions.contains(&m.version));
+
+    if missing_migration {
         return Err(AppError::ServiceUnavailable(
-            "Migrasi database belum dijalankan.".to_string(),
+            "Migrasi database belum lengkap.".to_string(),
         ));
     }
 
     if state.magma_mode == MagmaMode::Live && !state.live_gate_ready {
         return Err(AppError::ServiceUnavailable(
-            "MAGMA_MODE=live belum memenuhi gate G01/G06 (mapping/kuota/TTL belum terverifikasi)."
+            "MAGMA_MODE=live dinonaktifkan (fail-closed) sampai adapter live terpasang dan gate G01/G06 terverifikasi."
                 .to_string(),
         ));
     }

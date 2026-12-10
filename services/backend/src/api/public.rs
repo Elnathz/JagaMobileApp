@@ -61,6 +61,8 @@ pub struct PublicReportDto {
     pub id: Uuid,
     pub volcano_id: Uuid,
     pub version_seq: i64,
+    pub is_current: bool,
+    pub is_historical: bool,
     pub title: Option<String>,
     pub level_raw: Option<String>,
     pub recommendation_raw: Option<String>,
@@ -161,7 +163,7 @@ pub async fn list_volcano_reports(
                issued_at, updated_at, received_at, source_url, quality_flags, mode
         FROM report_versions
         WHERE volcano_id = $1 AND mode = $2
-        ORDER BY version_seq DESC
+        ORDER BY ('out_of_order_chronology' = ANY(quality_flags)) ASC, version_seq DESC
         LIMIT 50
         "#,
     )
@@ -169,6 +171,15 @@ pub async fn list_volcano_reports(
     .bind(state.magma_mode.as_str())
     .fetch_all(&state.db)
     .await?;
+
+    let current_id = rows
+        .iter()
+        .find(|r| {
+            !r.quality_flags
+                .iter()
+                .any(|f| f == "out_of_order_chronology")
+        })
+        .map(|r| r.id);
 
     let cache_key = format!("volcano_reports:{}:{volcano_id}", state.magma_mode.as_str());
     let cache_row = sqlx::query_as::<_, UpstreamCacheRow>(
@@ -178,12 +189,22 @@ pub async fn list_volcano_reports(
     .fetch_optional(&state.db)
     .await?;
 
-    let (freshness, fetched_at) =
+    let (current_freshness, current_fetched_at) =
         derive_cache_status(cache_row, state.magma_mode, OffsetDateTime::now_utc());
+    let historical_freshness = match state.magma_mode {
+        MagmaMode::Fixture => Freshness::Partial,
+        MagmaMode::Live => Freshness::Cached,
+    };
 
     let dtos = rows
         .into_iter()
         .map(|r| {
+            let is_current = current_id == Some(r.id);
+            let (freshness, fetched_at) = if is_current {
+                (current_freshness, current_fetched_at.clone())
+            } else {
+                (historical_freshness, None)
+            };
             let source = if r.mode == "live" {
                 "MAGMA Indonesia, PVMBG"
             } else {
@@ -193,13 +214,15 @@ pub async fn list_volcano_reports(
                 id: r.id,
                 volcano_id: r.volcano_id,
                 version_seq: r.version_seq,
+                is_current,
+                is_historical: !is_current,
                 title: r.title,
                 level_raw: r.level_raw,
                 recommendation_raw: r.recommendation_raw,
                 issued_at: r.issued_at.map(format_utc),
                 updated_at: r.updated_at.map(format_utc),
                 received_at: format_utc(r.received_at),
-                fetched_at: fetched_at.clone(),
+                fetched_at,
                 freshness,
                 quality_flags: r.quality_flags,
                 source,

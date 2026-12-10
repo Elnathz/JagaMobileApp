@@ -1,6 +1,6 @@
-use std::net::SocketAddr;
+use std::{fmt, net::SocketAddr};
 
-use crate::magma::MIN_POLL_INTERVAL_SECONDS;
+use crate::magma::{LIVE_ADAPTER_WIRED, MIN_POLL_INTERVAL_SECONDS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MagmaMode {
@@ -17,7 +17,7 @@ impl MagmaMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LiveMagmaConfig {
     pub base_url: String,
     pub app_id: String,
@@ -28,6 +28,22 @@ pub struct LiveMagmaConfig {
     pub quota_per_minute: i64,
     pub quota_per_day: i64,
     pub cache_ttl_seconds: i64,
+}
+
+impl fmt::Debug for LiveMagmaConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveMagmaConfig")
+            .field("base_url", &self.base_url)
+            .field("app_id", &"[REDACTED]")
+            .field("secret_key", &"[REDACTED]")
+            .field("auth_path", &self.auth_path)
+            .field("volcanoes_path", &self.volcanoes_path)
+            .field("reports_path", &self.reports_path)
+            .field("quota_per_minute", &self.quota_per_minute)
+            .field("quota_per_day", &self.quota_per_day)
+            .field("cache_ttl_seconds", &self.cache_ttl_seconds)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +115,7 @@ impl Config {
     }
 
     pub fn is_live_gate_ready(&self) -> bool {
-        self.magma_mode == MagmaMode::Live && self.live_magma.is_some()
+        self.magma_mode == MagmaMode::Live && self.live_magma.is_some() && LIVE_ADAPTER_WIRED
     }
 }
 

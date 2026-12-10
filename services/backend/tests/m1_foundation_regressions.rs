@@ -197,14 +197,24 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         Err(ConfigError::LiveGateUnverified("MAGMA_BASE_URL"))
     ));
 
-    // Valid G01/G06 config -> passes and marks live_gate_ready = true.
+    // Valid G01/G06 config -> parses cleanly, redacts credentials in Debug, and still keeps
+    // live readiness fail-closed in M1 until the live adapter is wired.
     env_map.insert("MAGMA_BASE_URL", "https://magma.esdm.go.id/api");
     let valid_live = Config::from_lookup(lookup_from_map(&env_map)).expect("valid live config");
-    assert!(valid_live.is_live_gate_ready());
+    let debug_str = format!("{valid_live:?}");
+    assert!(
+        !debug_str.contains("secret-1"),
+        "Debug must redact secret_key"
+    );
+    assert!(!debug_str.contains("app-1"), "Debug must redact app_id");
+    assert!(
+        !valid_live.is_live_gate_ready(),
+        "live_gate_ready must stay false until live adapter is wired"
+    );
 
-    // /ready fails closed (503) on healthy DB when MAGMA_MODE=live without verified gates.
+    // /ready fails closed (503) on healthy DB even with AppState::from_config(&valid_live).
     let db = TempDb::create().await;
-    let unverified_live_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Live));
+    let unverified_live_app = build_router(AppState::from_config(db.pool.clone(), &valid_live));
     let resp_live = unverified_live_app
         .oneshot(
             Request::builder()
@@ -216,9 +226,10 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         .expect("ready resp");
     assert_eq!(resp_live.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    // /ready returns 200 OK on migrated DB in Fixture mode.
+    // /ready returns 200 OK on fully migrated DB in Fixture mode.
     let fixture_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Fixture));
     let resp_fix = fixture_app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/ready")
@@ -228,6 +239,24 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         .await
         .expect("ready resp");
     assert_eq!(resp_fix.status(), StatusCode::OK);
+
+    // /ready returns 503 if any expected migration version is missing.
+    sqlx::query(
+        "DELETE FROM _sqlx_migrations WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("delete latest migration record");
+    let resp_incomplete = fixture_app
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .expect("ready req"),
+        )
+        .await
+        .expect("ready resp");
+    assert_eq!(resp_incomplete.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     db.cleanup().await;
 }
@@ -352,7 +381,7 @@ async fn blocker3_report_versioning_concurrency_chronology_fields_and_public_dto
     assert_eq!(old_seq, 4);
     assert!(old_created);
 
-    // 5. Verify issued_at, updated_at, source_url, quality_flags persisted and DTO separates fetched_at vs received_at.
+    // 5. Verify current head stays rev-300 (12:00) while delayed old_id (09:00) is marked historical.
     let app = build_router(AppState::new(db.pool.clone(), MagmaMode::Fixture));
     let resp1 = app
         .clone()
@@ -371,54 +400,267 @@ async fn blocker3_report_versioning_concurrency_chronology_fields_and_public_dto
     let json1: Value = serde_json::from_slice(&bytes1).expect("json");
     let arr1 = json1["data"].as_array().expect("reports array");
     assert_eq!(arr1.len(), 4);
-    let latest_dto = &arr1[0];
-    assert_eq!(latest_dto["id"], old_id.to_string());
-    assert_eq!(latest_dto["issued_at"], "2026-12-10T09:00:00Z");
-    assert_eq!(latest_dto["updated_at"], "2026-12-10T09:00:00Z");
-    assert_eq!(latest_dto["source_url"], "https://simulasi.local/rep/050");
+    assert_eq!(arr1[0]["is_current"], true);
+    assert_eq!(arr1[0]["is_historical"], false);
+    assert_ne!(arr1[0]["id"], old_id.to_string());
+    let delayed_dto = arr1
+        .iter()
+        .find(|item| item["id"] == old_id.to_string())
+        .expect("delayed old report present in history");
+    assert_eq!(delayed_dto["is_current"], false);
+    assert_eq!(delayed_dto["is_historical"], true);
+    assert_eq!(delayed_dto["issued_at"], "2026-12-10T09:00:00Z");
+    assert_eq!(delayed_dto["updated_at"], "2026-12-10T09:00:00Z");
+    assert_eq!(delayed_dto["source_url"], "https://simulasi.local/rep/050");
     assert_eq!(
-        latest_dto["quality_flags"],
+        delayed_dto["quality_flags"],
         json!(["out_of_order_chronology"])
     );
-    assert_eq!(latest_dto["freshness"], "partial");
+    assert_eq!(delayed_dto["freshness"], "partial");
     assert!(
-        latest_dto["fetched_at"].is_null(),
+        delayed_dto["fetched_at"].is_null(),
         "fetched_at must stay null when upstream_cache absent (never equate to received_at)"
     );
 
-    // Insert distinct upstream_cache entry -> freshness and fetched_at reflect cache metadata.
-    let cache_fetched_at = datetime!(2026-12-10 12:30:00 UTC);
+    // 6. Exact chronology regression: A(10:00) -> B(12:00) -> delayed C(09:00) -> delayed D(11:00) -> E(13:00).
+    let chrono_volcano = Uuid::new_v4();
     sqlx::query(
-        r#"
-        INSERT INTO upstream_cache (cache_key, classification, fetched_at, expires_at)
-        VALUES ($1, 'stale', $2, $3)
-        "#,
+        "INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-chrono-01', 'fixture', 'Gunung Kronologi')",
     )
-    .bind(format!("volcano_reports:fixture:{volcano_id}"))
-    .bind(cache_fetched_at)
-    .bind(datetime!(2026-12-10 12:35:00 UTC))
+    .bind(chrono_volcano)
     .execute(&db.pool)
     .await
-    .expect("insert upstream_cache");
+    .expect("insert chrono volcano");
 
-    let resp2 = app
+    let rep_a = make_report(
+        Some("c-A"),
+        "Rekomendasi A",
+        "2026-12-10T10:00:00Z",
+        "2026-12-10T10:00:00Z",
+        None,
+    );
+    let rep_b = make_report(
+        Some("c-B"),
+        "Rekomendasi B",
+        "2026-12-10T12:00:00Z",
+        "2026-12-10T12:00:00Z",
+        None,
+    );
+    let rep_c = make_report(
+        Some("c-C"),
+        "Rekomendasi C (09:00)",
+        "2026-12-10T09:00:00Z",
+        "2026-12-10T09:00:00Z",
+        None,
+    );
+    let rep_d = make_report(
+        Some("c-D"),
+        "Rekomendasi D (11:00)",
+        "2026-12-10T11:00:00Z",
+        "2026-12-10T11:00:00Z",
+        None,
+    );
+    let rep_e = make_report(
+        Some("c-E"),
+        "Rekomendasi E (13:00)",
+        "2026-12-10T13:00:00Z",
+        "2026-12-10T13:00:00Z",
+        None,
+    );
+
+    record_report_version_if_changed(&db.pool, chrono_volcano, MagmaMode::Fixture, &rep_a)
+        .await
+        .expect("insert A");
+    let (id_b, _, _) =
+        record_report_version_if_changed(&db.pool, chrono_volcano, MagmaMode::Fixture, &rep_b)
+            .await
+            .expect("insert B");
+    let (id_c, _, _) =
+        record_report_version_if_changed(&db.pool, chrono_volcano, MagmaMode::Fixture, &rep_c)
+            .await
+            .expect("insert C");
+    let (id_d, _, _) =
+        record_report_version_if_changed(&db.pool, chrono_volcano, MagmaMode::Fixture, &rep_d)
+            .await
+            .expect("insert D");
+
+    let resp_mid = app
+        .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/v1/public/volcanoes/{volcano_id}/reports"))
+                .uri(format!("/api/v1/public/volcanoes/{chrono_volcano}/reports"))
                 .body(Body::empty())
                 .expect("req"),
         )
         .await
         .expect("resp");
-    assert_eq!(resp2.status(), StatusCode::OK);
-    let bytes2 = to_bytes(resp2.into_body(), 1024 * 1024)
+    assert_eq!(resp_mid.status(), StatusCode::OK);
+    let json_mid: Value = serde_json::from_slice(
+        &to_bytes(resp_mid.into_body(), 1024 * 1024)
+            .await
+            .expect("body"),
+    )
+    .expect("json");
+    let arr_mid = json_mid["data"].as_array().expect("chrono array");
+    assert_eq!(
+        arr_mid[0]["id"],
+        id_b.to_string(),
+        "B(12:00) must remain current head after delayed C(09:00) and D(11:00)"
+    );
+    assert_eq!(arr_mid[0]["is_current"], true);
+    let c_item = arr_mid
+        .iter()
+        .find(|item| item["id"] == id_c.to_string())
+        .expect("C present");
+    let d_item = arr_mid
+        .iter()
+        .find(|item| item["id"] == id_d.to_string())
+        .expect("D present");
+    assert_eq!(c_item["is_historical"], true);
+    assert_eq!(c_item["quality_flags"], json!(["out_of_order_chronology"]));
+    assert_eq!(d_item["is_historical"], true);
+    assert_eq!(d_item["quality_flags"], json!(["out_of_order_chronology"]));
+
+    let (id_e, _, _) =
+        record_report_version_if_changed(&db.pool, chrono_volcano, MagmaMode::Fixture, &rep_e)
+            .await
+            .expect("insert E");
+    let resp_e = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/public/volcanoes/{chrono_volcano}/reports"))
+                .body(Body::empty())
+                .expect("req"),
+        )
         .await
-        .expect("body");
-    let json2: Value = serde_json::from_slice(&bytes2).expect("json");
-    let dto2 = &json2["data"][0];
-    assert_eq!(dto2["freshness"], "stale");
-    assert_eq!(dto2["fetched_at"], "2026-12-10T12:30:00Z");
-    assert_ne!(dto2["fetched_at"], dto2["received_at"]);
+        .expect("resp");
+    let json_e: Value = serde_json::from_slice(
+        &to_bytes(resp_e.into_body(), 1024 * 1024)
+            .await
+            .expect("body"),
+    )
+    .expect("json");
+    let arr_e = json_e["data"].as_array().expect("chrono after E");
+    assert_eq!(arr_e[0]["id"], id_e.to_string());
+    assert_eq!(arr_e[0]["is_current"], true);
+    assert_eq!(arr_e[0]["quality_flags"], json!([]));
+
+    // 7. Valid chronology A(10:00) -> B(11:00) -> A(12:00) still creates v3 as current head.
+    let aba_volcano = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-aba-01', 'fixture', 'Gunung ABA')",
+    )
+    .bind(aba_volcano)
+    .execute(&db.pool)
+    .await
+    .expect("insert aba volcano");
+    let aba_1 = make_report(
+        None,
+        "Level A",
+        "2026-12-10T10:00:00Z",
+        "2026-12-10T10:00:00Z",
+        None,
+    );
+    let aba_2 = make_report(
+        None,
+        "Level B",
+        "2026-12-10T11:00:00Z",
+        "2026-12-10T11:00:00Z",
+        None,
+    );
+    let aba_3 = make_report(
+        None,
+        "Level A",
+        "2026-12-10T12:00:00Z",
+        "2026-12-10T12:00:00Z",
+        None,
+    );
+    let (_, s1, c1) =
+        record_report_version_if_changed(&db.pool, aba_volcano, MagmaMode::Fixture, &aba_1)
+            .await
+            .expect("aba1");
+    let (_, s2, c2) =
+        record_report_version_if_changed(&db.pool, aba_volcano, MagmaMode::Fixture, &aba_2)
+            .await
+            .expect("aba2");
+    let (_, s3, c3) =
+        record_report_version_if_changed(&db.pool, aba_volcano, MagmaMode::Fixture, &aba_3)
+            .await
+            .expect("aba3");
+    assert_eq!((s1, c1, s2, c2, s3, c3), (1, true, 2, true, 3, true));
+
+    // 8. Freshness=live from upstream_cache applies ONLY to current row, never to historical rows.
+    let live_volcano = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'live-01', 'live', 'Gunung Live')",
+    )
+    .bind(live_volcano)
+    .execute(&db.pool)
+    .await
+    .expect("insert live volcano");
+    let mut live_1 = make_report(
+        Some("l-1"),
+        "Live v1",
+        "2026-12-10T10:00:00Z",
+        "2026-12-10T10:00:00Z",
+        None,
+    );
+    live_1.mode = "live";
+    let mut live_2 = make_report(
+        Some("l-2"),
+        "Live v2",
+        "2026-12-10T11:00:00Z",
+        "2026-12-10T11:00:00Z",
+        None,
+    );
+    live_2.mode = "live";
+    record_report_version_if_changed(&db.pool, live_volcano, MagmaMode::Live, &live_1)
+        .await
+        .expect("live1");
+    let (live_2_id, _, _) =
+        record_report_version_if_changed(&db.pool, live_volcano, MagmaMode::Live, &live_2)
+            .await
+            .expect("live2");
+
+    let cache_fetched_at = datetime!(2026-12-10 12:30:00 UTC);
+    let cache_expires_at = OffsetDateTime::now_utc() + time::Duration::minutes(30);
+    sqlx::query(
+        "INSERT INTO upstream_cache (cache_key, classification, fetched_at, expires_at) VALUES ($1, 'live', $2, $3)",
+    )
+    .bind(format!("volcano_reports:live:{live_volcano}"))
+    .bind(cache_fetched_at)
+    .bind(cache_expires_at)
+    .execute(&db.pool)
+    .await
+    .expect("insert live upstream_cache");
+
+    let live_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Live));
+    let resp_live = live_app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/public/volcanoes/{live_volcano}/reports"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp_live.status(), StatusCode::OK);
+    let json_live: Value = serde_json::from_slice(
+        &to_bytes(resp_live.into_body(), 1024 * 1024)
+            .await
+            .expect("body"),
+    )
+    .expect("json");
+    let arr_live = json_live["data"].as_array().expect("live array");
+    assert_eq!(arr_live[0]["id"], live_2_id.to_string());
+    assert_eq!(arr_live[0]["is_current"], true);
+    assert_eq!(arr_live[0]["freshness"], "live");
+    assert_eq!(arr_live[0]["fetched_at"], "2026-12-10T12:30:00Z");
+    assert_ne!(arr_live[0]["fetched_at"], arr_live[0]["received_at"]);
+    assert_eq!(arr_live[1]["is_current"], false);
+    assert_eq!(arr_live[1]["is_historical"], true);
+    assert_eq!(arr_live[1]["freshness"], "cached");
+    assert!(arr_live[1]["fetched_at"].is_null());
 
     db.cleanup().await;
 }
