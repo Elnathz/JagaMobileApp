@@ -1,6 +1,6 @@
-# AGENTS.md — JAGA v0.5
+# AGENTS.md — JAGA v0.6
 
-Status: baseline aturan kolaborasi v0.5. Integrasi live MAGMA dan release masih gated; belum ada bukti implementasi. Tidak boleh menebak endpoint resmi, mengubah kode produksi atas dasar asumsi, atau mengklaim pekerjaan telah selesai. Repo https://github.com/Elnathz/JagaMobileApp.
+Status: baseline aturan kolaborasi v0.6. Integrasi live MAGMA dan release masih gated; belum ada bukti implementasi. Tidak boleh menebak endpoint resmi, mengubah kode produksi atas dasar asumsi, atau mengklaim pekerjaan telah selesai. Repo https://github.com/Elnathz/JagaMobileApp.
 
 ## 1. Mandatory workflow and skills
 
@@ -11,7 +11,7 @@ Before every task, read root AGENTS, nearest nested AGENTS, approved PRD/TDD/DES
 | Superpowers | Every engineering task: brainstorming/plan, implementation, TDD, systematic debugging, code review and verification before completion as appropriate | Discover installed skill, read its actual instructions, apply applicable workflow. Record used subskills; don't invent skill paths. |
 | Graphify | Before architecture changes, cross-module edits, dependency refactors, debugging unfamiliar code; refresh after significant changes | Inspect relevant graph and verify against source. Exclude credentials, .env, local databases, signing keys, private household data, restricted API payloads. Do not send repository/private code externally without permission. If missing, do manual dependency/path inspection and report blocker. |
 | UI UX Pro Max | UI/UX planning, persona, usability, navigation, accessibility, visual system | Use approved DESIGN tokens/roles/states. Document design decision and check critical paths. |
-| Taste skill | Design critique and visual refinement | Quiet Resilience; clean monochrome, teal accents, no generic decorative bento/glassmorphism. |
+| Taste skill | Design critique and visual refinement | D-001 Civic Cobalt, open editorial, limited floating nav chrome, no card soup. |
 | Frontend Design | Design implementation, reusable components, layout, high-fidelity screens | Flutter native UI, not React/Tailwind output unless explicitly requested for prototype. Preserve platform conventions, offline/error states and accessibility. |
 | Motion | Motion design and interactive feedback | Subtle 120–220ms noncritical transitions where appropriate; respect reduced motion, no animated emergency alert, no distracting/loading animation that implies fresh data. |
 
@@ -43,7 +43,7 @@ Rust: equivalent structured error handling via Result<T, AppError>, `?`, match, 
 
 ## 5. Definition of done and handoff
 
-Use Superpowers workflow and Graphify where applicable before implementation and test. Record WBS/FR IDs, branch, changed files, skill usage/blockers, contract/migration diffs, tests actually run, results, remaining blockers, reviewer/handoff. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo audit` if installed; Flutter `dart format`, `flutter analyze`, `flutter test`, device/integration as relevant. Never claim pass without evidence. CI fixture only. Update docs/contracts/schema/tests in same PR. Pin SDK/dependency versions and licenses, AI usage, no credentials. WBS Selesai requires checklist, evidence and reviewer. No production readiness claim without pilot/authority/privacy gates. Design uses white/light, black/dark, deep teal, Plus Jakarta Sans locally licensed, 48dp, text scaling 200%, labels for status, motion reduced. Apply user-approved design without changing logic.
+Use Superpowers workflow and Graphify where applicable before implementation and test. Record WBS/FR IDs, branch, changed files, skill usage/blockers, contract/migration diffs, tests actually run, results, remaining blockers, reviewer/handoff. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo audit` if installed; Flutter `dart format`, `flutter analyze`, `flutter test`, device/integration as relevant. Never claim pass without evidence. CI fixture only. Update docs/contracts/schema/tests in same PR. Pin SDK/dependency versions and licenses, AI usage, no credentials. WBS Selesai requires checklist, evidence and reviewer. No production readiness claim without pilot/authority/privacy gates. Design uses D-001 Civic Cobalt #1E40AF, canvas #F5F7FB / #0F172A, Plus Jakarta Sans locally licensed, 48dp, text scaling 200%, labels for status, motion reduced. Apply user-approved design without changing logic.
 
 ## 6. GitHub pull request workflow (mandatory)
 
@@ -87,3 +87,6 @@ Examples:
 - Discussion `diskusi: pisah database JAGA atau pakai instance Postgres yang sama?` — `VPS 2 core/4GB juga Pulih. Opsi DB terpisah di instance yang sama vs container baru, ukur headroom dan backup. Butuh keputusan sebelum deploy. Iqbal ukur, Farros approve; catat ADR.`
 
 Issue lifecycle: Open → triage/PIC/priority → linked PR/draft → review/changes requested → verified/merged → close with short evidence/result; unresolved remains open. If invalid/duplicate, close with reason + canonical issue. WBS status updated as evidence changes, not fabricated. Daily sync: each PIC posts done/in-review, next, blocker in short message. No duplicate issue for each test failure if same root cause; relate PR and issue with actual numbers. No bot spam.
+
+## 8. v0.6 approved change control
+Read PRD §18, TDD §11, FLOWCHART.md, ROUTING_LIFECYCLE_CONTRACT.md, WBS new IDs, DECISIONS D14–D18. Prior no-routing restriction is replaced only by constrained graph of authorized corridors, not navigation/safe claims. Preserve old FR and current PR scope; no rewrite of in-flight branches or duplicate Flutter scaffold. Road graph synthetic by default; real graph/source/SOP/license gated. No new JAGA2 event types until reviewed by Iqbal/Satria with schema/golden tests. Road report observation != authoritative restriction; explicit review, expected version, source and reason, no automatic reopen; no graph path outside verified data. GPS transient, no public identity; route compute not location tracking. No route, stale, denial, invalidation and offline variants mandatory. Recovery independent of operation closed and MAGMA status; preserve unresolved cases and distinct verified return. Every query/mutation/cache isolates fixture/live and operational/drill. New PRs cite FR32–41 and WBS 2.19–2.22/3.17–3.21, reviewers by role, regression T35–T47, report gaps. Iqbal contracts/domain, Satria mobile core and versioned cache, Farros UI and acceptance. No self approval, mandatory rereview latest SHA. Do not mark real routing or recovery done from prototype. Before live or production, G21–G24 explicitly approved; record actual evidence only.

@@ -1,0 +1,346 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/state/app_controller.dart';
+import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
+import '../../shared/widgets/jaga_widgets.dart';
+
+class SyncCenterScreen extends StatefulWidget {
+  const SyncCenterScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<SyncCenterScreen> createState() => _SyncCenterScreenState();
+}
+
+class _SyncCenterScreenState extends State<SyncCenterScreen> {
+  String? _syncFeedback;
+  bool _syncFeedbackIsError = false;
+
+  Future<void> _triggerSync() async {
+    final run = await widget.controller.syncNow();
+    if (!mounted) return;
+    setState(() {
+      if (run != null) {
+        _syncFeedbackIsError = false;
+        _syncFeedback =
+            'Sinkronisasi selesai: ${run.pushedAccepted} diterima, ${run.pushedDuplicate} duplikat, ${run.pushedConflict} konflik, ${run.pushedRejected} ditolak.';
+      } else {
+        _syncFeedbackIsError = true;
+        _syncFeedback =
+            widget.controller.lastError ?? 'Sinkronisasi belum dapat diproses.';
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) {
+        final sync = widget.controller.syncView;
+        final receipts = widget.controller.recentReceipts;
+        return Scaffold(
+          appBar: AppBar(title: const Text('Pusat Sinkronisasi')),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+            children: [
+              if (widget.controller.isFixtureMode) ...[
+                const JagaSimulationBanner(compact: true),
+                const SizedBox(height: 12),
+              ],
+              if (widget.controller.isPrivateScopeLocked) ...[
+                JagaPrivateScopeLockedBanner(
+                  leaseStatus: widget.controller.session.leaseStatus,
+                  onReverify: () => widget.controller.refreshBootstrap(),
+                ),
+                const SizedBox(height: 12),
+              ],
+              JagaSectionCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    JagaStatusDot(
+                      label:
+                          '${widget.controller.pendingCount} catatan tersimpan di perangkat',
+                      color: widget.controller.pendingCount > 0
+                          ? c.warningText
+                          : c.successText,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Catatan lokal tidak akan dihapus diam-diam dan tetap menunggu tanda terima resmi dari server.',
+                      style: tt.bodyMedium,
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          'Pending ${sync.pendingCount}',
+                          style: tt.bodySmall,
+                        ),
+                        Text(
+                          'Estafet ${sync.relayedCount}',
+                          style: tt.bodySmall,
+                        ),
+                        Text(
+                          'Konflik ${sync.conflictCount}',
+                          style: tt.bodySmall,
+                        ),
+                        Text(
+                          'Ditolak ${sync.rejectedCount}',
+                          style: tt.bodySmall,
+                        ),
+                        Text(
+                          'Perlu tinjau ${sync.reviewRequiredCount}',
+                          style: tt.bodySmall,
+                        ),
+                      ],
+                    ),
+                    if (sync.lastServerContactUtc != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Kontak server terakhir ${formatUtcTimestamp(sync.lastServerContactUtc!)}',
+                        style: tt.bodySmall,
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        key: const ValueKey('sync-now-button'),
+                        onPressed:
+                            widget.controller.isBusy ||
+                                widget.controller.isPrivateScopeLocked
+                            ? null
+                            : _triggerSync,
+                        icon: const Icon(Icons.sync, size: 18),
+                        label: Text(
+                          widget.controller.isBusy
+                              ? 'Menyinkronkan...'
+                              : 'Sinkronkan sekarang',
+                        ),
+                      ),
+                    ),
+                    if (_syncFeedback != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        key: const ValueKey('sync-now-feedback'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _syncFeedbackIsError
+                              ? c.dangerTint
+                              : c.successTint,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          _syncFeedback!,
+                          style: tt.bodySmall?.copyWith(
+                            color: _syncFeedbackIsError
+                                ? c.dangerText
+                                : c.successText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text('Riwayat catatan lokal sesi ini', style: tt.titleMedium),
+              const SizedBox(height: 10),
+              if (receipts.isEmpty)
+                JagaSectionCard(
+                  padding: const EdgeInsets.all(16),
+                  radius: 18,
+                  child: Text(
+                    'Belum ada catatan baru yang dibuat pada sesi ini.',
+                    style: tt.bodyMedium,
+                  ),
+                )
+              else
+                for (final receipt in receipts)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: JagaSectionCard(
+                      padding: const EdgeInsets.all(16),
+                      radius: 18,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              JagaStatusDot(
+                                label: receipt.status.name,
+                                color: receipt.status == OutboxStatus.synced
+                                    ? c.successText
+                                    : c.warningText,
+                              ),
+                              Text(
+                                formatUtcTimestamp(receipt.savedAtUtc),
+                                style: tt.bodySmall,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(receipt.type.wireName, style: tt.titleMedium),
+                          const SizedBox(height: 4),
+                          Text(
+                            'ID event ${receipt.eventId.substring(0, 8)}',
+                            style: tt.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class ProfileScreen extends StatelessWidget {
+  const ProfileScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final session = controller.session;
+
+    return SafeArea(
+      bottom: false,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 110),
+        children: [
+          if (controller.isFixtureMode) ...[
+            const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isPrivateScopeLocked) ...[
+            JagaPrivateScopeLockedBanner(
+              leaseStatus: session.leaseStatus,
+              onReverify: () => controller.refreshBootstrap(),
+            ),
+            const SizedBox(height: 12),
+          ],
+          Text('Profil dan Akun', style: tt.headlineMedium),
+          const SizedBox(height: 14),
+          JagaSectionCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(controller.roleDisplayName, style: tt.titleLarge),
+                const SizedBox(height: 4),
+                Text(controller.scopeSummary, style: tt.bodyMedium),
+                const SizedBox(height: 8),
+                Text(
+                  'ID Akun ${session.accountId ?? "-"}. Hak akses ditentukan server dan tidak dapat diubah mandiri.',
+                  style: tt.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          JagaSectionCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Tampilan', style: tt.titleMedium),
+                const SizedBox(height: 12),
+                SegmentedButton<ThemeMode>(
+                  key: const ValueKey('theme-mode-selector'),
+                  segments: const [
+                    ButtonSegment(
+                      value: ThemeMode.light,
+                      label: Text('Terang'),
+                    ),
+                    ButtonSegment(value: ThemeMode.dark, label: Text('Gelap')),
+                    ButtonSegment(
+                      value: ThemeMode.system,
+                      label: Text('Sistem'),
+                    ),
+                  ],
+                  selected: {controller.themeMode},
+                  onSelectionChanged: (set) =>
+                      controller.setThemeMode(set.first),
+                ),
+                const SizedBox(height: 14),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Kurangi animasi'),
+                  subtitle: const Text('Hemat gerak untuk layar aksesibilitas'),
+                  value: controller.reducedMotion,
+                  onChanged: controller.setReducedMotion,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: controller.isBusy
+                  ? null
+                  : () async {
+                      if (controller.pendingCount > 0) {
+                        showDialog<void>(
+                          context: context,
+                          builder: (dialogContext) => AlertDialog(
+                            title: const Text('Masih ada catatan lokal'),
+                            content: Text(
+                              'Terdapat ${controller.pendingCount} catatan belum tersinkron ke server. Catatan tetap dijaga di perangkat. Lanjutkan keluar akun?',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.of(dialogContext).pop(),
+                                child: const Text('Batal'),
+                              ),
+                              ElevatedButton(
+                                onPressed: () async {
+                                  Navigator.of(dialogContext).pop();
+                                  await controller.signOut(
+                                    discardPendingConfirmed: true,
+                                  );
+                                },
+                                child: const Text('Keluar'),
+                              ),
+                            ],
+                          ),
+                        );
+                      } else {
+                        await controller.signOut();
+                      }
+                    },
+              style: OutlinedButton.styleFrom(
+                foregroundColor: c.dangerText,
+                side: BorderSide(color: c.dangerText.withValues(alpha: 0.4)),
+              ),
+              child: const Text('Keluar dari akun'),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: Text(
+              jagaOfficialDisclaimer,
+              style: tt.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

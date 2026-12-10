@@ -1,4 +1,4 @@
-# AGENTS — Satria | JAGA v0.5
+# AGENTS — Satria | JAGA v0.6
 Mobile Systems Engineer. Personal branch `dev-satria`; base `deployment`; final release `deployment` → `main`. Follow root AGENTS, PRD, TDD, DESIGN, RULEBOOK, WBS, ARCHITECTURE_DEPLOYMENT and contracts.
 
 ## Ownership
@@ -12,3 +12,7 @@ Create ready PR for a complete coherent increment with WBS/FR IDs, actual change
 
 ## Sequence
 M1 contract/bootstrap/spike; M2 online core vertical slice and auth; M3 offline/priority/contingency/realtime/QA freeze; M4 release evidence and handoff. Check WBS exact dependency; communicate blockers immediately. Do not assume code exists, branches created, skills installed, API verified or VPS free.
+
+## v0.6 additional ownership
+Own GPS one-shot/manual origin, snap guard, route repository + version/cache/SSE invalidation, offline report draft, recovery scoped projection. WBS 2.21/3.17/3.21. Do not add location tracking or new QR payload. Iqbal reviews wire, Farros UI states.
+Read ROUTING_LIFECYCLE_CONTRACT.md and FLOWCHART.md; verify tests T35–T47, log blocker. Keep current PR scope; new work in separate PR with latest SHA review.
