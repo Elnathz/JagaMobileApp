@@ -145,7 +145,8 @@ class _VolunteerTasksTab extends StatelessWidget {
               ),
             ),
           JagaSourceFooter(
-            sourceText: 'Antrean kerja operasional Desa Umbulharjo (bukan triase medis)',
+            sourceText:
+                'Antrean kerja operasional Desa Umbulharjo (bukan triase medis)',
             asOfText:
                 'Tersimpan di perangkat ${controller.pendingCount} catatan',
           ),
@@ -213,7 +214,8 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
             ),
             const SizedBox(height: 8),
             JagaStatusDot(
-              label: 'Pilih hanya individu yang Anda lihat secara fisik di lokasi. Setiap orang direkam terpisah.',
+              label:
+                  'Pilih hanya individu yang Anda lihat secara fisik di lokasi. Setiap orang direkam terpisah.',
               color: c.primary,
               textStyle: tt.bodySmall?.copyWith(color: c.textSecondary),
             ),

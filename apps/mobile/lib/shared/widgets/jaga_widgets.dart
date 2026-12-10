@@ -127,8 +127,10 @@ class JagaStatusDot extends StatelessWidget {
             label,
             style:
                 textStyle ??
-                Theme.of(context).textTheme.labelMedium
-                    ?.copyWith(color: color, fontWeight: FontWeight.w600),
+                Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                ),
           ),
         ),
       ],
@@ -190,8 +192,9 @@ class JagaSourceFooter extends StatelessWidget {
         const SizedBox(height: 2),
         Text(
           InMemoryJagaFixtureRepository.officialDisclaimer,
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: c.textSecondary),
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: c.textSecondary),
         ),
       ],
     );
@@ -222,8 +225,9 @@ class JagaVolcanoCard extends StatelessWidget {
         border: Border.all(color: c.borderHairline),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF0F172A)
-                .withValues(alpha: isDark ? 0.25 : 0.06),
+            color: const Color(
+              0xFF0F172A,
+            ).withValues(alpha: isDark ? 0.25 : 0.06),
             blurRadius: 24,
             offset: const Offset(0, 10),
           ),
@@ -474,8 +478,9 @@ class JagaFloatingNavBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(30),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF0F172A)
-                      .withValues(alpha: isDark ? 0.35 : 0.10),
+                  color: const Color(
+                    0xFF0F172A,
+                  ).withValues(alpha: isDark ? 0.35 : 0.10),
                   blurRadius: 28,
                   offset: const Offset(0, 10),
                 ),

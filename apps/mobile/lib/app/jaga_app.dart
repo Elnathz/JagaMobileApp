@@ -11,12 +11,31 @@ import '../shared/widgets/jaga_motion.dart';
 import 'state/app_controller.dart';
 import 'theme/jaga_theme.dart';
 
-enum _AuthScreen { splash, welcome, login }
+enum _AuthScreen { welcome, login }
+
+/// Prevents Android 12+ StretchingOverscrollIndicator from distorting logo/text.
+class _JagaScrollBehavior extends MaterialScrollBehavior {
+  const _JagaScrollBehavior();
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    return child;
+  }
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const ClampingScrollPhysics();
+  }
+}
 
 class JagaApp extends StatefulWidget {
   const JagaApp({super.key, this.repository, this.skipSplash = false});
 
-  final JagaRepository? repository;
+  final JagaUiFixtureSource? repository;
   final bool skipSplash;
 
   @override
@@ -25,7 +44,8 @@ class JagaApp extends StatefulWidget {
 
 class _JagaAppState extends State<JagaApp> {
   late final AppController _controller;
-  late _AuthScreen _screen;
+  _AuthScreen _screen = _AuthScreen.welcome;
+  late bool _hasPlayedOpening;
 
   @override
   void initState() {
@@ -33,7 +53,7 @@ class _JagaAppState extends State<JagaApp> {
     _controller = AppController(
       repository: widget.repository ?? InMemoryJagaFixtureRepository(),
     );
-    _screen = widget.skipSplash ? _AuthScreen.welcome : _AuthScreen.splash;
+    _hasPlayedOpening = widget.skipSplash;
   }
 
   @override
@@ -50,7 +70,10 @@ class _JagaAppState extends State<JagaApp> {
           controller: _controller,
           onRequestLogin: () {
             _controller.signOut();
-            setState(() => _screen = _AuthScreen.login);
+            setState(() {
+              _hasPlayedOpening = true;
+              _screen = _AuthScreen.login;
+            });
           },
         ),
         JagaRole.warga => WargaShell(controller: _controller),
@@ -60,12 +83,17 @@ class _JagaAppState extends State<JagaApp> {
     }
 
     return switch (_screen) {
-      _AuthScreen.splash => SplashScreen(
-        onReady: () => setState(() => _screen = _AuthScreen.welcome),
-      ),
-      _AuthScreen.welcome => WelcomeScreen(
-        onOpenLogin: () => setState(() => _screen = _AuthScreen.login),
-        onOpenGuest: () => _controller.enterGuestMode(),
+      _AuthScreen.welcome => OnboardingEntranceScreen(
+        skipAnimation: _hasPlayedOpening,
+        onAnimationComplete: () => _hasPlayedOpening = true,
+        onOpenLogin: () => setState(() {
+          _hasPlayedOpening = true;
+          _screen = _AuthScreen.login;
+        }),
+        onOpenGuest: () {
+          _hasPlayedOpening = true;
+          _controller.enterGuestMode();
+        },
       ),
       _AuthScreen.login => LoginScreen(
         controller: _controller,
@@ -86,12 +114,13 @@ class _JagaAppState extends State<JagaApp> {
           child: MaterialApp(
             title: 'JAGA',
             debugShowCheckedModeBanner: false,
+            scrollBehavior: const _JagaScrollBehavior(),
             theme: JagaTheme.light(),
             darkTheme: JagaTheme.dark(),
             themeMode: _controller.themeMode,
             home: AnimatedSwitcher(
               key: const ValueKey('root-switcher'),
-              duration: JagaMotionScope.duration(context, 180),
+              duration: JagaMotionScope.duration(context, 220),
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               child: KeyedSubtree(

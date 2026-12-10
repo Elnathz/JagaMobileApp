@@ -1,8 +1,8 @@
 import '../models/jaga_models.dart';
 
-/// Contract between Farros's presentation layer and Satria's local/API engine.
-/// Widgets never call HTTP directly; Satria swaps this with Drift + JAGA2 sync.
-abstract class JagaRepository {
+/// Temporary UI fixture source for M1 presentation layer; wired to Satria's
+/// canonical `lib/core/repository/jaga_repository.dart` in M2.
+abstract class JagaUiFixtureSource {
   Future<AppSession> signIn({
     required String accountId,
     required String password,
@@ -30,7 +30,7 @@ abstract class JagaRepository {
   });
 }
 
-class InMemoryJagaFixtureRepository implements JagaRepository {
+class InMemoryJagaFixtureRepository implements JagaUiFixtureSource {
   static const String officialDisclaimer =
       'JAGA bukan kanal peringatan resmi PVMBG.';
 
@@ -178,7 +178,8 @@ class InMemoryJagaFixtureRepository implements JagaRepository {
       activityLevelText: 'Tidak tersedia pada data ini',
       issuedAtLabel: 'Tidak tersedia',
       sourceLabel: 'MAGMA Indonesia, PVMBG',
-      summaryText: 'Pemantauan visual dan kegempaan Gunung Merapi ditampilkan langsung dari sumber resmi PVMBG saat koneksi tersedia. Data pada perangkat ini digunakan untuk kesiapsiagaan lokal dan tidak menggantikan kanal peringatan resmi.',
+      summaryText:
+          'Pemantauan visual dan kegempaan Gunung Merapi ditampilkan langsung dari sumber resmi PVMBG saat koneksi tersedia. Data pada perangkat ini digunakan untuk kesiapsiagaan lokal dan tidak menggantikan kanal peringatan resmi.',
       recommendations: [
         'Ikuti arahan resmi PVMBG, BPPTKG, dan BPBD Kabupaten Sleman sebelum mengambil keputusan evakuasi.',
         'Siapkan tas siaga keluarga berisi dokumen penting, masker debu vulkanik, air minum, dan obat rutin.',
@@ -201,7 +202,8 @@ class InMemoryJagaFixtureRepository implements JagaRepository {
         activityLevelText: 'Tidak tersedia pada data ini',
         issuedAtLabel: 'Tidak tersedia',
         sourceLabel: 'MAGMA Indonesia, PVMBG',
-        summaryText: 'Informasi aktivitas Gunung Slamet ditampilkan langsung dari kanal resmi PVMBG saat sinkronisasi aktif. Data tersimpan di perangkat hanya sebagai acuan kesiapsiagaan lokal.',
+        summaryText:
+            'Informasi aktivitas Gunung Slamet ditampilkan langsung dari kanal resmi PVMBG saat sinkronisasi aktif. Data tersimpan di perangkat hanya sebagai acuan kesiapsiagaan lokal.',
         recommendations: [
           'Pantau pembaruan resmi PVMBG dan BPBD setempat untuk informasi status terbaru.',
           'Gunakan panduan kesiapsiagaan offline sebagai bahan edukasi keluarga.',
@@ -216,7 +218,8 @@ class InMemoryJagaFixtureRepository implements JagaRepository {
         activityLevelText: 'Tidak tersedia pada data ini',
         issuedAtLabel: 'Tidak tersedia',
         sourceLabel: 'MAGMA Indonesia, PVMBG',
-        summaryText: 'Informasi pembaruan terbaru Gunung Semeru diambil melalui cache server dari sumber resmi PVMBG ketika koneksi tersedia.',
+        summaryText:
+            'Informasi pembaruan terbaru Gunung Semeru diambil melalui cache server dari sumber resmi PVMBG ketika koneksi tersedia.',
         recommendations: [
           'Ikuti arahan resmi PVMBG dan pemerintah daerah setempat.',
           'Jangan mengandalkan data tersimpan lama sebagai status bahaya terkini.',

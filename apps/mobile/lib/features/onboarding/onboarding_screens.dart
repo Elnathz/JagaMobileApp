@@ -1,4 +1,4 @@
-import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -8,391 +8,399 @@ import '../../shared/data/merapi_fixture_repository.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
-class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key, required this.onReady});
+/// Unified 1.75s choreographed opening scene: Splash -> Welcome in one smooth
+/// flow with zero double-logo ghosting, respecting reduced-motion settings.
+class OnboardingEntranceScreen extends StatefulWidget {
+  const OnboardingEntranceScreen({
+    super.key,
+    required this.onOpenLogin,
+    required this.onOpenGuest,
+    this.skipAnimation = false,
+    this.onAnimationComplete,
+  });
 
-  final VoidCallback onReady;
+  final VoidCallback onOpenLogin;
+  final VoidCallback onOpenGuest;
+  final bool skipAnimation;
+  final VoidCallback? onAnimationComplete;
 
   @override
-  State<SplashScreen> createState() => _SplashScreenState();
+  State<OnboardingEntranceScreen> createState() =>
+      _OnboardingEntranceScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen>
+class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _dotsController;
+  late final AnimationController _ctrl;
+  bool _started = false;
 
   @override
   void initState() {
     super.initState();
-    _dotsController = AnimationController(
+    _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat();
-    Future<void>.delayed(const Duration(milliseconds: 1100), () {
-      if (mounted) widget.onReady();
+      duration: const Duration(milliseconds: 1750),
+    );
+    _ctrl.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        widget.onAnimationComplete?.call();
+      }
     });
+    if (widget.skipAnimation) {
+      _ctrl.value = 1.0;
+      _started = true;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (JagaMotionScope.isReduced(context)) {
+      _ctrl.value = 1.0;
+      widget.onAnimationComplete?.call();
+    } else {
+      _ctrl.forward();
+    }
   }
 
   @override
   void dispose() {
-    _dotsController.dispose();
+    _ctrl.dispose();
     super.dispose();
+  }
+
+  double _interval(
+    double begin,
+    double end, [
+    Curve curve = Curves.easeOutQuart,
+  ]) {
+    final t = ((_ctrl.value - begin) / (end - begin)).clamp(0.0, 1.0);
+    return curve.transform(t);
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final reduced = JagaMotionScope.isReduced(context);
 
     return Scaffold(
-      body: SizedBox.expand(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Top-right soft Cobalt decorative circle (anchored cleanly to screen edge)
-            Positioned(
-              top: -96,
-              right: -84,
-              child: Container(
-                width: 220,
-                height: 220,
-                decoration: BoxDecoration(
-                  color: c.primary.withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ),
-            // Bottom-left subtle concentric Cobalt rings (never obscures footer text)
-            Positioned(
-              bottom: -110,
-              left: -96,
-              child: Container(
-                width: 240,
-                height: 240,
-                decoration: BoxDecoration(
-                  color: c.brandTint.withValues(alpha: 0.65),
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ),
-            Positioned(
-              bottom: -136,
-              left: -124,
-              child: Container(
-                width: 196,
-                height: 196,
-                decoration: BoxDecoration(
-                  color: c.primary.withValues(alpha: 0.14),
-                  shape: BoxShape.circle,
-                ),
-              ),
-            ),
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.center,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final sheetMaxHeight = (constraints.maxHeight * 0.48).clamp(
+            320.0,
+            440.0,
+          );
+          return AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, _) {
+              // Phase 1 (0.00 - 0.28): Logo enters center + subtle topo ripples
+              final logoIn = _interval(0.0, 0.28, Curves.easeOutQuart);
+              final ringExpand = _interval(0.06, 0.42, Curves.easeOutCubic);
+              final ringFade = 1.0 - _interval(0.48, 0.72, Curves.easeInCubic);
+
+              // Phase 2 (0.20 - 0.45): Wordmark + tagline stagger up
+              final wordmarkIn = _interval(0.20, 0.44, Curves.easeOutCubic);
+              final taglineIn = _interval(0.28, 0.50, Curves.easeOutCubic);
+
+              // Phase 3 (0.50 - 0.90): Brand glides up while Cobalt sheet rises
+              final sheetRise = _interval(0.50, 0.90, Curves.easeOutQuart);
+
+              // Phase 4 (0.68 - 1.00): Staggered reveal inside Cobalt sheet
+              final titleIn = _interval(0.66, 0.88, Curves.easeOutCubic);
+              final ctaIn = _interval(0.76, 0.98, Curves.easeOutCubic);
+
+              final brandOffsetY = lerpDouble(
+                0.0,
+                -sheetMaxHeight * 0.44,
+                sheetRise,
+              )!;
+              final sheetTranslateY = sheetMaxHeight * (1.0 - sheetRise);
+
+              return SizedBox.expand(
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    const Spacer(),
-                    TweenAnimationBuilder<double>(
-                      tween: Tween<double>(
-                        begin: reduced ? 1.0 : 0.0,
-                        end: 1.0,
-                      ),
-                      duration: JagaMotionScope.duration(context, 240),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, t, child) {
-                        return Opacity(
-                          opacity: t,
-                          child: Transform.scale(
-                            scale: 0.90 + (0.10 * t),
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const JagaLogoMark(size: 88, borderRadius: 24),
-                          const SizedBox(height: 20),
-                          Text('JAGA', style: tt.displaySmall),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Siaga Bencana Geologi',
-                            style: tt.bodyMedium,
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Spacer(),
-                    _PulsingDots(
-                      controller: _dotsController,
-                      reduced: reduced,
-                      color: c.primary,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Menyiapkan aplikasi',
-                      style: tt.bodySmall?.copyWith(color: c.textSecondary),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      InMemoryJagaFixtureRepository.officialDisclaimer,
-                      textAlign: TextAlign.center,
-                      style: tt.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PulsingDots extends StatelessWidget {
-  const _PulsingDots({
-    required this.controller,
-    required this.reduced,
-    required this.color,
-  });
-
-  final AnimationController controller;
-  final bool reduced;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    if (reduced) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < 3; i++)
-            Container(
-              width: 7,
-              height: 7,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: i == 0 ? 0.9 : 0.4),
-                shape: BoxShape.circle,
-              ),
-            ),
-        ],
-      );
-    }
-
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < 3; i++)
-              Builder(
-                builder: (context) {
-                  final phase = (controller.value - (i * 0.18)) % 1.0;
-                  final pulse =
-                      0.35 + (0.65 * math.sin(phase * math.pi).clamp(0.0, 1.0));
-                  return Transform.scale(
-                    scale: 0.82 + (0.24 * pulse),
-                    child: Container(
-                      width: 7,
-                      height: 7,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      decoration: BoxDecoration(
-                        color: color.withValues(alpha: pulse),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  );
-                },
-              ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class WelcomeScreen extends StatelessWidget {
-  const WelcomeScreen({
-    super.key,
-    required this.onOpenLogin,
-    required this.onOpenGuest,
-  });
-
-  final VoidCallback onOpenLogin;
-  final VoidCallback onOpenGuest;
-
-  @override
-  Widget build(BuildContext context) {
-    final tt = Theme.of(context).textTheme;
-    final reduced = JagaMotionScope.isReduced(context);
-
-    return Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                child: IntrinsicHeight(
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 24,
-                            vertical: 32,
-                          ),
-                          child: TweenAnimationBuilder<double>(
-                            tween: Tween<double>(
-                              begin: reduced ? 1.0 : 0.0,
-                              end: 1.0,
-                            ),
-                            duration: JagaMotionScope.duration(context, 320),
-                            curve: Curves.easeOutCubic,
-                            builder: (context, t, child) {
-                              return Transform.translate(
-                                offset: Offset(0, 32 * (1.0 - t)),
-                                child: Opacity(opacity: t, child: child),
-                              );
-                            },
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const JagaLogoMark(size: 84, borderRadius: 24),
-                                const SizedBox(height: 18),
-                                Text('JAGA', style: tt.displaySmall),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Siaga Bencana Geologi',
-                                  style: tt.bodyMedium,
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
-                            ),
+                    // Subtle corner Cobalt aura
+                    Positioned(
+                      top: -110,
+                      right: -90,
+                      child: Opacity(
+                        opacity: (0.14 * logoIn) * (1.0 - 0.35 * sheetRise),
+                        child: Container(
+                          width: 240,
+                          height: 240,
+                          decoration: BoxDecoration(
+                            color: c.primary,
+                            shape: BoxShape.circle,
                           ),
                         ),
                       ),
-                      TweenAnimationBuilder<double>(
-                        tween: Tween<double>(
-                          begin: reduced ? 1.0 : 0.0,
-                          end: 1.0,
-                        ),
-                        duration: JagaMotionScope.duration(context, 320),
-                        curve: Curves.easeOutCubic,
-                        builder: (context, t, child) {
-                          return Transform.translate(
-                            offset: Offset(0, 72 * (1.0 - t)),
-                            child: Opacity(
-                              opacity: (0.2 + 0.8 * t).clamp(0.0, 1.0),
-                              child: child,
-                            ),
-                          );
-                        },
-                        child: TopoContourBackdrop(
-                          borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(32),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(24, 32, 24, 28),
-                            child: SafeArea(
-                              top: false,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Selamat datang',
-                                    style: tt.headlineMedium?.copyWith(
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    'Pantau pembaruan gunung api, konfirmasi penerimaan informasi warga, dan koordinasikan pendampingan wilayah meski tanpa internet.',
-                                    style: tt.bodyMedium?.copyWith(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.9,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 24),
-                                  Wrap(
-                                    spacing: 12,
-                                    runSpacing: 12,
-                                    children: [
-                                      SizedBox(
-                                        width: constraints.maxWidth < 360
-                                            ? double.infinity
-                                            : (constraints.maxWidth - 60) / 2,
-                                        child: JagaTapScale(
-                                          child: ElevatedButton(
-                                            onPressed: onOpenLogin,
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor: const Color(
-                                                0xFF0F172A,
+                    ),
+                    // Centered -> Upper-Third Brand Block (single continuous element)
+                    SafeArea(
+                      bottom: false,
+                      child: Center(
+                        child: Transform.translate(
+                          offset: Offset(0, brandOffsetY),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 164,
+                                height: 112,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    // Two calm expanding topo contour rings
+                                    if (ringFade > 0.01) ...[
+                                      Opacity(
+                                        opacity:
+                                            (0.20 *
+                                                    ringFade *
+                                                    (1.0 - 0.3 * ringExpand))
+                                                .clamp(0.0, 1.0),
+                                        child: Transform.scale(
+                                          scale: 0.72 + (0.68 * ringExpand),
+                                          child: Container(
+                                            width: 110,
+                                            height: 110,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: c.primary,
+                                                width: 1.4,
                                               ),
-                                              foregroundColor: Colors.white,
                                             ),
-                                            child: const Text('Masuk'),
                                           ),
                                         ),
                                       ),
-                                      SizedBox(
-                                        width: constraints.maxWidth < 360
-                                            ? double.infinity
-                                            : (constraints.maxWidth - 60) / 2,
-                                        child: JagaTapScale(
-                                          child: OutlinedButton(
-                                            onPressed: onOpenGuest,
-                                            style: OutlinedButton.styleFrom(
-                                              foregroundColor: Colors.white,
-                                              backgroundColor: Colors.white
-                                                  .withValues(alpha: 0.14),
-                                              side: BorderSide(
-                                                color: Colors.white.withValues(
-                                                  alpha: 0.45,
-                                                ),
+                                      Opacity(
+                                        opacity:
+                                            (0.12 *
+                                                    ringFade *
+                                                    (1.0 - 0.2 * ringExpand))
+                                                .clamp(0.0, 1.0),
+                                        child: Transform.scale(
+                                          scale: 0.85 + (0.90 * ringExpand),
+                                          child: Container(
+                                            width: 122,
+                                            height: 122,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: c.primary,
+                                                width: 1.0,
                                               ),
                                             ),
-                                            child: const Text('Akses Publik'),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    Opacity(
+                                      opacity: logoIn,
+                                      child: Transform.scale(
+                                        scale: 0.82 + (0.18 * logoIn),
+                                        child: const JagaLogoMark(
+                                          size: 86,
+                                          borderRadius: 24,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Opacity(
+                                opacity: wordmarkIn,
+                                child: Transform.translate(
+                                  offset: Offset(0, 14 * (1.0 - wordmarkIn)),
+                                  child: Text('JAGA', style: tt.displaySmall),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Opacity(
+                                opacity: taglineIn,
+                                child: Transform.translate(
+                                  offset: Offset(0, 10 * (1.0 - taglineIn)),
+                                  child: Text(
+                                    'Siaga Bencana Geologi',
+                                    style: tt.bodyMedium,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Rising Cobalt Topographic Sheet (02 Selamat Datang)
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Transform.translate(
+                        offset: Offset(0, sheetTranslateY),
+                        child: Opacity(
+                          opacity: (sheetRise * 1.4).clamp(0.0, 1.0),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: constraints.maxHeight * 0.72,
+                            ),
+                            child: TopoContourBackdrop(
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(32),
+                              ),
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  30,
+                                  24,
+                                  26,
+                                ),
+                                child: SafeArea(
+                                  top: false,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Opacity(
+                                        opacity: titleIn,
+                                        child: Transform.translate(
+                                          offset: Offset(
+                                            0,
+                                            16 * (1.0 - titleIn),
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Selamat datang',
+                                                style: tt.headlineMedium
+                                                    ?.copyWith(
+                                                      color: Colors.white,
+                                                    ),
+                                              ),
+                                              const SizedBox(height: 10),
+                                              Text(
+                                                'Pantau pembaruan gunung api, konfirmasi penerimaan informasi warga, dan koordinasikan pendampingan wilayah meski tanpa internet.',
+                                                style: tt.bodyMedium?.copyWith(
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.90),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 24),
+                                      Opacity(
+                                        opacity: ctaIn,
+                                        child: Transform.translate(
+                                          offset: Offset(0, 14 * (1.0 - ctaIn)),
+                                          child: Column(
+                                            children: [
+                                              Wrap(
+                                                spacing: 12,
+                                                runSpacing: 12,
+                                                children: [
+                                                  SizedBox(
+                                                    width:
+                                                        constraints.maxWidth <
+                                                            360
+                                                        ? double.infinity
+                                                        : (constraints.maxWidth -
+                                                                  60) /
+                                                              2,
+                                                    child: JagaTapScale(
+                                                      child: ElevatedButton(
+                                                        onPressed:
+                                                            widget.onOpenLogin,
+                                                        style:
+                                                            ElevatedButton.styleFrom(
+                                                              backgroundColor:
+                                                                  const Color(
+                                                                    0xFF0F172A,
+                                                                  ),
+                                                              foregroundColor:
+                                                                  Colors.white,
+                                                            ),
+                                                        child: const Text(
+                                                          'Masuk',
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  SizedBox(
+                                                    width:
+                                                        constraints.maxWidth <
+                                                            360
+                                                        ? double.infinity
+                                                        : (constraints.maxWidth -
+                                                                  60) /
+                                                              2,
+                                                    child: JagaTapScale(
+                                                      child: OutlinedButton(
+                                                        onPressed:
+                                                            widget.onOpenGuest,
+                                                        style: OutlinedButton.styleFrom(
+                                                          foregroundColor:
+                                                              Colors.white,
+                                                          backgroundColor:
+                                                              Colors.white
+                                                                  .withValues(
+                                                                    alpha: 0.14,
+                                                                  ),
+                                                          side: BorderSide(
+                                                            color: Colors.white
+                                                                .withValues(
+                                                                  alpha: 0.45,
+                                                                ),
+                                                          ),
+                                                        ),
+                                                        child: const Text(
+                                                          'Akses Publik',
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 18),
+                                              Center(
+                                                child: Text(
+                                                  InMemoryJagaFixtureRepository
+                                                      .officialDisclaimer,
+                                                  textAlign: TextAlign.center,
+                                                  style: tt.bodySmall?.copyWith(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                          alpha: 0.80,
+                                                        ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 18),
-                                  Center(
-                                    child: Text(
-                                      InMemoryJagaFixtureRepository
-                                          .officialDisclaimer,
-                                      textAlign: TextAlign.center,
-                                      style: tt.bodySmall?.copyWith(
-                                        color: Colors.white.withValues(
-                                          alpha: 0.8,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ),
-            );
-          },
-        ),
+              );
+            },
+          );
+        },
       ),
     );
   }
@@ -512,13 +520,13 @@ class _LoginScreenState extends State<LoginScreen> {
                             begin: reduced ? 1.0 : 0.0,
                             end: 1.0,
                           ),
-                          duration: JagaMotionScope.duration(context, 220),
-                          curve: Curves.easeOutCubic,
+                          duration: JagaMotionScope.duration(context, 300),
+                          curve: Curves.easeOutQuart,
                           builder: (context, t, child) {
                             return Opacity(
                               opacity: t,
                               child: Transform.translate(
-                                offset: Offset(0, 12 * (1.0 - t)),
+                                offset: Offset(0, 14 * (1.0 - t)),
                                 child: child,
                               ),
                             );
@@ -550,13 +558,13 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
             TweenAnimationBuilder<double>(
               tween: Tween<double>(begin: reduced ? 1.0 : 0.0, end: 1.0),
-              duration: JagaMotionScope.duration(context, 280),
-              curve: Curves.easeOutCubic,
+              duration: JagaMotionScope.duration(context, 380),
+              curve: Curves.easeOutQuart,
               builder: (context, t, child) {
                 return Transform.translate(
-                  offset: Offset(0, -22 + (46 * (1.0 - t))),
+                  offset: Offset(0, -22 + (68 * (1.0 - t))),
                   child: Opacity(
-                    opacity: (0.25 + 0.75 * t).clamp(0.0, 1.0),
+                    opacity: (0.20 + 0.80 * t).clamp(0.0, 1.0),
                     child: child,
                   ),
                 );

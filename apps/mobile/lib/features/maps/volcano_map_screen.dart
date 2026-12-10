@@ -52,7 +52,8 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                 icon: Icons.landscape_outlined,
                 color: c.primary,
                 title: 'Gunung api',
-                detail: 'Menampilkan status resmi verbatim bila tersedia. Jarak bukan radius aman.',
+                detail:
+                    'Menampilkan status resmi verbatim bila tersedia. Jarak bukan radius aman.',
               ),
               _LegendRow(
                 icon: Icons.home_outlined,

@@ -6,7 +6,7 @@ import '../../shared/models/jaga_models.dart';
 class AppController extends ChangeNotifier {
   AppController({required this.repository});
 
-  final JagaRepository repository;
+  final JagaUiFixtureSource repository;
 
   ThemeMode _themeMode = ThemeMode.light;
   bool _reducedMotion = false;
