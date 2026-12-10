@@ -366,46 +366,56 @@ void main() {
           ),
         );
 
-        // Clear without matching SyncMetas/scopeEpoch fails closed
+        // Regular pull without any installed scope fails closed before projection runs
+        var projectionCalls = 0;
         await expectLater(
-          db2.outboxDao.clearSyncedOverlaysAfterPull(
+          db2.outboxDao.commitRegularPullAtomic(
             accountId: account1,
             mode: 'operational',
+            expectedCommunityId: communityId,
             expectedScopeEpoch: 1,
-            appliedChangeSeq: 27,
+            expectedPriorCursor: null,
+            nextCursor: 'cursor-27',
+            applyProjections: () async {
+              projectionCalls++;
+              return 27;
+            },
           ),
           throwsA(
-            isA<AppFailure>().having(
-              (f) => f.code,
-              'code',
-              'SCOPE_EPOCH_MISMATCH',
-            ),
+            isA<AppFailure>().having((f) => f.code, 'code', 'SCOPE_MISSING'),
           ),
         );
+        expect(projectionCalls, 0);
+        expect(await db2.select(db2.syncMetas).get(), isEmpty);
 
-        // Commit cursor at stale changeSeq 26 -> overlay remains
+        // Bootstrap snapshot at changeSeq 26 installs scope; overlay (seq 27) remains
         expect(
-          await db2.outboxDao.commitCursorAndClearOverlaysAtomic(
-            syncMeta: SyncMetasCompanion.insert(
-              accountId: account1,
-              communityId: communityId,
-              mode: const Value('operational'),
-              scopeEpoch: const Value(1),
-              cursor: const Value('cursor-26'),
-            ),
-            appliedChangeSeq: 26,
+          await db2.outboxDao.commitBootstrapAtomic(
+            accountId: account1,
+            mode: 'operational',
+            communityId: communityId,
+            expectedPriorScopeEpoch: null,
+            newScopeEpoch: 1,
+            nextCursor: 'cursor-26',
+            applyProjections: () async => 26,
           ),
           0,
         );
         expect((await db2.select(db2.localOverlays).get()).length, 1);
 
-        // Wrong scopeEpoch on cleanup fails closed without clearing overlay
+        // Wrong epoch and stale prior cursor are rejected without mutation
         await expectLater(
-          db2.outboxDao.clearSyncedOverlaysAfterPull(
+          db2.outboxDao.commitRegularPullAtomic(
             accountId: account1,
             mode: 'operational',
+            expectedCommunityId: communityId,
             expectedScopeEpoch: 2,
-            appliedChangeSeq: 27,
+            expectedPriorCursor: 'cursor-26',
+            nextCursor: 'cursor-27',
+            applyProjections: () async {
+              projectionCalls++;
+              return 27;
+            },
           ),
           throwsA(
             isA<AppFailure>().having(
@@ -415,22 +425,66 @@ void main() {
             ),
           ),
         );
-
-        // Atomic commit projection + cursor at changeSeq 27 -> overlay cleared cleanly
-        expect(
-          await db2.outboxDao.commitCursorAndClearOverlaysAtomic(
-            syncMeta: SyncMetasCompanion.insert(
-              accountId: account1,
-              communityId: communityId,
-              mode: const Value('operational'),
-              scopeEpoch: const Value(1),
-              cursor: const Value('cursor-27'),
+        await expectLater(
+          db2.outboxDao.commitRegularPullAtomic(
+            accountId: account1,
+            mode: 'operational',
+            expectedCommunityId: communityId,
+            expectedScopeEpoch: 1,
+            expectedPriorCursor: 'cursor-25',
+            nextCursor: 'cursor-27',
+            applyProjections: () async {
+              projectionCalls++;
+              return 27;
+            },
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'STALE_PULL_CURSOR',
             ),
-            appliedChangeSeq: 27,
+          ),
+        );
+        expect(projectionCalls, 0);
+        expect((await db2.select(db2.localOverlays).get()).length, 1);
+
+        // Regular pull that actually projects changeSeq 27 clears the overlay atomically
+        expect(
+          await db2.outboxDao.commitRegularPullAtomic(
+            accountId: account1,
+            mode: 'operational',
+            expectedCommunityId: communityId,
+            expectedScopeEpoch: 1,
+            expectedPriorCursor: 'cursor-26',
+            nextCursor: 'cursor-27',
+            applyProjections: () async {
+              await db2
+                  .into(db2.scopedHouseholds)
+                  .insert(
+                    ScopedHouseholdsCompanion.insert(
+                      id: householdId,
+                      accountId: account1,
+                      communityId: communityId,
+                      mode: 'operational',
+                      areaId: '10000000-0000-4000-8000-0000000000a1',
+                      areaLabel: 'RT 01',
+                      localCode: 'OP-HH01',
+                      memberCount: 2,
+                      version: 2,
+                    ),
+                  );
+              return 27;
+            },
           ),
           1,
         );
         expect(await db2.select(db2.localOverlays).get(), isEmpty);
+        final metaAfterPull = await (db2.select(
+          db2.syncMetas,
+        )..where((t) => t.accountId.equals(account1))).getSingle();
+        expect(metaAfterPull.cursor, 'cursor-27');
+        expect(metaAfterPull.scopeEpoch, 1);
 
         // Seed all private caches for account1 AND account2, then purge account1
         await db2
@@ -515,6 +569,50 @@ void main() {
         expect((await db2.select(db2.inboxItems).get()).length, 1);
         expect((await db2.select(db2.outboxEvents).get()).length, 1);
         expect((await db2.select(db2.eventReceipts).get()).length, 1);
+
+        // Delayed pull/bootstrap responses issued before the purge are rejected
+        await expectLater(
+          db2.outboxDao.commitRegularPullAtomic(
+            accountId: account1,
+            mode: 'operational',
+            expectedCommunityId: communityId,
+            expectedScopeEpoch: 1,
+            expectedPriorCursor: 'cursor-27',
+            nextCursor: 'cursor-28',
+            applyProjections: () async {
+              projectionCalls++;
+              return 28;
+            },
+          ),
+          throwsA(
+            isA<AppFailure>().having((f) => f.code, 'code', 'SCOPE_MISSING'),
+          ),
+        );
+        await expectLater(
+          db2.outboxDao.commitBootstrapAtomic(
+            accountId: account1,
+            mode: 'operational',
+            communityId: communityId,
+            expectedPriorScopeEpoch: 1,
+            newScopeEpoch: 1,
+            nextCursor: 'cursor-28',
+            applyProjections: () async {
+              projectionCalls++;
+              return 28;
+            },
+          ),
+          throwsA(
+            isA<AppFailure>().having((f) => f.code, 'code', 'SCOPE_MISSING'),
+          ),
+        );
+        expect(projectionCalls, 0);
+        expect(await db2.select(db2.syncMetas).get(), isEmpty);
+        expect(
+          await (db2.select(
+            db2.scopedHouseholds,
+          )..where((t) => t.accountId.equals(account1))).get(),
+          isEmpty,
+        );
       },
     );
 
@@ -594,6 +692,42 @@ void main() {
           ),
         );
 
+        ScopedHouseholdsCompanion household(int version) =>
+            ScopedHouseholdsCompanion.insert(
+              id: householdId,
+              accountId: account1,
+              communityId: communityId,
+              mode: 'operational',
+              areaId: '10000000-0000-4000-8000-0000000000a1',
+              areaLabel: 'RT 01',
+              localCode: 'OP-HH01',
+              memberCount: 2,
+              version: version,
+            );
+        Future<List<ScopedHousehold>> operationalHouseholds() =>
+            (db.select(db.scopedHouseholds)..where(
+                  (t) =>
+                      t.accountId.equals(account1) & t.mode.equals('operational'),
+                ))
+                .get();
+        Future<SyncMeta> currentMeta() => (db.select(
+          db.syncMetas,
+        )..where((t) => t.accountId.equals(account1))).getSingle();
+
+        // Install epoch 3 through an explicit bootstrap before receipts arrive
+        expect(
+          await db.outboxDao.commitBootstrapAtomic(
+            accountId: account1,
+            mode: 'operational',
+            communityId: communityId,
+            expectedPriorScopeEpoch: null,
+            newScopeEpoch: 3,
+            nextCursor: 'cursor-boot-3',
+            applyProjections: () async => null,
+          ),
+          0,
+        );
+
         // Receipt 1: accepted + applied=true + changeSeq=null
         await db.outboxDao.applyServerReceiptAtomic(
           receipt: EventReceiptsCompanion.insert(
@@ -617,82 +751,188 @@ void main() {
           ),
         );
 
-        // Regular cursor pull (bootstrapVerified=false) clears ONLY accepted no-op,
-        // while keeping applied=true + changeSeq=null awaiting explicit bootstrap proof.
+        // Regular pull clears ONLY accepted no-op and keeps applied=true + null seq
         final clearedByRegularPull = await db.outboxDao
-            .commitCursorAndClearOverlaysAtomic(
-              syncMeta: SyncMetasCompanion.insert(
-                accountId: account1,
-                communityId: communityId,
-                mode: const Value('operational'),
-                scopeEpoch: const Value(3),
-                cursor: const Value('cursor-999'),
-              ),
-              appliedChangeSeq: 999,
-              bootstrapVerified: false,
+            .commitRegularPullAtomic(
+              accountId: account1,
+              mode: 'operational',
+              expectedCommunityId: communityId,
+              expectedScopeEpoch: 3,
+              expectedPriorCursor: 'cursor-boot-3',
+              nextCursor: 'cursor-999',
+              applyProjections: () async {
+                await db.into(db.scopedHouseholds).insert(household(1));
+                return 999;
+              },
             );
         expect(clearedByRegularPull, 1);
-
         final remaining = await db.select(db.localOverlays).get();
         expect(remaining.length, 1);
         expect(remaining.first.eventId, appliedNullSeqId);
         expect(remaining.first.awaitingPull, isTrue);
+        expect((await operationalHouseholds()).single.version, 1);
 
-        // If applyProjections throws inside commitCursorAndClearOverlaysAtomic,
-        // cursor & cleanup roll back atomically.
+        // Projection writes inside the transaction, then fails: everything rolls back
         await expectLater(
-          db.outboxDao.commitCursorAndClearOverlaysAtomic(
-            syncMeta: SyncMetasCompanion.insert(
-              accountId: account1,
-              communityId: communityId,
-              mode: const Value('operational'),
-              scopeEpoch: const Value(3),
-              cursor: const Value('cursor-failed'),
-            ),
-            bootstrapVerified: true,
+          db.outboxDao.commitRegularPullAtomic(
+            accountId: account1,
+            mode: 'operational',
+            expectedCommunityId: communityId,
+            expectedScopeEpoch: 3,
+            expectedPriorCursor: 'cursor-999',
+            nextCursor: 'cursor-failed',
             applyProjections: () async {
+              await (db.update(db.scopedHouseholds)..where(
+                    (t) => t.accountId.equals(account1),
+                  ))
+                  .write(const ScopedHouseholdsCompanion(version: Value(9)));
               throw AppFailure.storageFailure(userMessage: 'projection failed');
             },
           ),
           throwsA(isA<AppFailure>()),
         );
-        final syncMetaAfterFail = await (db.select(
-          db.syncMetas,
-        )..where((t) => t.accountId.equals(account1))).getSingle();
-        expect(syncMetaAfterFail.cursor, 'cursor-999');
+        expect((await currentMeta()).cursor, 'cursor-999');
+        expect((await operationalHouseholds()).single.version, 1);
         expect((await db.select(db.localOverlays).get()).length, 1);
 
-        // Verified full bootstrap commits projection+cursor & clears remaining applied=true/null-seq overlay
-        final clearedByBootstrap = await db.outboxDao
-            .commitCursorAndClearOverlaysAtomic(
-              syncMeta: SyncMetasCompanion.insert(
-                accountId: account1,
-                communityId: communityId,
-                mode: const Value('operational'),
-                scopeEpoch: const Value(3),
-                cursor: const Value('cursor-bootstrap'),
-              ),
-              bootstrapVerified: true,
-              applyProjections: () async {
-                await db
-                    .into(db.scopedHouseholds)
-                    .insert(
-                      ScopedHouseholdsCompanion.insert(
-                        id: householdId,
-                        accountId: account1,
-                        communityId: communityId,
-                        mode: 'operational',
-                        areaId: '10000000-0000-4000-8000-0000000000a1',
-                        areaLabel: 'RT 01',
-                        localCode: 'OP-HH01',
-                        memberCount: 2,
-                        version: 2,
-                      ),
-                    );
-              },
-            );
+        // Bootstrap transition 3 -> 4 replaces projection and clears applied=true/null-seq
+        final clearedByBootstrap = await db.outboxDao.commitBootstrapAtomic(
+          accountId: account1,
+          mode: 'operational',
+          communityId: communityId,
+          expectedPriorScopeEpoch: 3,
+          newScopeEpoch: 4,
+          nextCursor: 'cursor-boot-4',
+          applyProjections: () async {
+            await db.into(db.scopedHouseholds).insert(household(2));
+            return null;
+          },
+        );
         expect(clearedByBootstrap, 1);
         expect(await db.select(db.localOverlays).get(), isEmpty);
+        expect((await operationalHouseholds()).single.version, 2);
+        expect((await currentMeta()).scopeEpoch, 4);
+
+        // New no-op overlay awaiting pull under epoch 4
+        const lateNoopId = '10000000-0000-4000-8000-000000000303';
+        await db.outboxDao.enqueueEventAtomic(
+          event: OutboxEventsCompanion.insert(
+            eventId: lateNoopId,
+            accountId: account1,
+            communityId: communityId,
+            mode: 'operational',
+            type: Jaga2EventType.ackReceived.wireName,
+            subjectKind: SubjectKind.household.wireName,
+            subjectId: householdId,
+            actorId: account1,
+            deviceId: '10000000-0000-4000-8000-000000000061',
+            keyId: '10000000-0000-4000-8000-000000000071',
+            leaseId: '10000000-0000-4000-8000-000000000081',
+            origin: 'direct',
+            canonicalBodyBytes: bodyBytes,
+            signatureBytes: sigBytes,
+            bodySha256Hex: hash,
+            status: OutboxStatus.pending.name,
+            localCreatedAtUtc: now.add(const Duration(seconds: 2)),
+          ),
+          overlay: LocalOverlaysCompanion.insert(
+            eventId: lateNoopId,
+            accountId: account1,
+            mode: 'operational',
+            entityKind: 'household',
+            entityId: householdId,
+            projectedStatus: 'PENDING_ACK',
+            createdAtUtc: now.add(const Duration(seconds: 2)),
+          ),
+        );
+        await db.outboxDao.applyServerReceiptAtomic(
+          receipt: EventReceiptsCompanion.insert(
+            eventId: lateNoopId,
+            bodySha256Hex: hash,
+            result: 'accepted',
+            applied: false,
+            code: 'DUPLICATE_NOOP',
+            serverReceivedAtUtc: now.add(const Duration(minutes: 2)),
+          ),
+        );
+
+        // Delayed epoch-3 pull/bootstrap after epoch 4 is installed: rejected,
+        // projection callback never runs, no projection/cursor/overlay mutation.
+        var delayedCalls = 0;
+        await expectLater(
+          db.outboxDao.commitRegularPullAtomic(
+            accountId: account1,
+            mode: 'operational',
+            expectedCommunityId: communityId,
+            expectedScopeEpoch: 3,
+            expectedPriorCursor: 'cursor-999',
+            nextCursor: 'cursor-1000',
+            applyProjections: () async {
+              delayedCalls++;
+              await db.into(db.scopedHouseholds).insertOnConflictUpdate(
+                household(1),
+              );
+              return 1000;
+            },
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'SCOPE_EPOCH_MISMATCH',
+            ),
+          ),
+        );
+        await expectLater(
+          db.outboxDao.commitBootstrapAtomic(
+            accountId: account1,
+            mode: 'operational',
+            communityId: communityId,
+            expectedPriorScopeEpoch: 3,
+            newScopeEpoch: 3,
+            nextCursor: 'cursor-boot-3-late',
+            applyProjections: () async {
+              delayedCalls++;
+              return null;
+            },
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'SCOPE_EPOCH_MISMATCH',
+            ),
+          ),
+        );
+        await expectLater(
+          db.outboxDao.commitBootstrapAtomic(
+            accountId: account1,
+            mode: 'operational',
+            communityId: communityId,
+            expectedPriorScopeEpoch: 4,
+            newScopeEpoch: 3,
+            nextCursor: 'cursor-boot-3-late',
+            applyProjections: () async {
+              delayedCalls++;
+              return null;
+            },
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'STALE_SCOPE_EPOCH',
+            ),
+          ),
+        );
+        expect(delayedCalls, 0);
+        final metaAfterDelayed = await currentMeta();
+        expect(metaAfterDelayed.scopeEpoch, 4);
+        expect(metaAfterDelayed.cursor, 'cursor-boot-4');
+        expect((await operationalHouseholds()).single.version, 2);
+        final overlaysAfterDelayed = await db.select(db.localOverlays).get();
+        expect(overlaysAfterDelayed.single.eventId, lateNoopId);
+        expect(overlaysAfterDelayed.single.awaitingPull, isTrue);
 
         // Sync query path rejects invalid mode fail-closed
         expect(

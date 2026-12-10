@@ -260,115 +260,267 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     });
   }
 
-  /// Removes `awaitingPull` overlays after authoritative projections and cursor
-  /// have been verified for the exact `(accountId, mode, expectedScopeEpoch)`.
+  /// Commits one regular (cursor-based) pull page atomically.
   ///
-  /// - `accepted` with `applied=false` (no-op) may clear once pull/bootstrap for
-  ///   matching scope commits.
-  /// - `accepted` with `applied=true` and non-null `changeSeq` clears only when
-  ///   `appliedChangeSeq >= receipt.changeSeq` (or explicit [bootstrapVerified]).
-  /// - `accepted` with `applied=true` and `changeSeq == null` NEVER clears on a
-  ///   regular seq pull; it remains `awaitingPull` until [bootstrapVerified].
-  Future<int> clearSyncedOverlaysAfterPull({
+  /// The caller passes the active scope it observed *before* issuing the pull
+  /// request (`expectedCommunityId`, `expectedScopeEpoch`, `expectedPriorCursor`).
+  /// These are compared against the stored `sync_metas` row before
+  /// [applyProjections] runs or any row is written, so a delayed response from
+  /// an older epoch, a purged scope, or an already-advanced cursor is rejected
+  /// without touching projections, cursor, or overlays.
+  ///
+  /// [applyProjections] is mandatory and runs inside the same transaction. It
+  /// returns the highest `changeSeq` it actually wrote, or `null` for a
+  /// validated empty page. Overlay cleanup only trusts that returned value:
+  /// - `accepted` + `applied=false` (no-op) clears after a validated pull.
+  /// - `accepted` + `applied=true` + `changeSeq` clears only when the returned
+  ///   high-water mark reaches that `changeSeq`.
+  /// - `accepted` + `applied=true` + `changeSeq == null` never clears here; it
+  ///   waits for [commitBootstrapAtomic].
+  Future<int> commitRegularPullAtomic({
     required String accountId,
     required String mode,
+    required String expectedCommunityId,
     required int expectedScopeEpoch,
-    int? appliedChangeSeq,
-    bool bootstrapVerified = false,
-    String? expectedCommunityId,
+    required String? expectedPriorCursor,
+    required String nextCursor,
+    required Future<int?> Function() applyProjections,
+    DateTime? pulledAtUtc,
   }) {
     _assertValidMode(mode);
-    if (appliedChangeSeq != null && appliedChangeSeq < 0) {
+    _assertValidCursor(nextCursor);
+    return transaction(() async {
+      final current = await _readSyncMeta(accountId, mode);
+      if (current == null) {
+        throw AppFailure.conflict(
+          code: 'SCOPE_MISSING',
+          userMessage:
+              'Cakupan sinkronisasi tidak aktif; perlu bootstrap ulang sebelum pull.',
+        );
+      }
+      if (current.scopeEpoch != expectedScopeEpoch ||
+          current.communityId != expectedCommunityId) {
+        throw _scopeMismatch();
+      }
+      if (current.cursor != expectedPriorCursor) {
+        throw AppFailure.conflict(
+          code: 'STALE_PULL_CURSOR',
+          userMessage:
+              'Respons pull sudah usang terhadap cursor aktif; data lokal tidak diubah.',
+        );
+      }
+
+      final highWaterSeq = await applyProjections();
+      _assertValidHighWater(highWaterSeq);
+
+      final updated =
+          await (update(syncMetas)..where(
+                (t) =>
+                    t.accountId.equals(accountId) &
+                    t.mode.equals(mode) &
+                    t.communityId.equals(expectedCommunityId) &
+                    t.scopeEpoch.equals(expectedScopeEpoch),
+              ))
+              .write(
+                SyncMetasCompanion(
+                  cursor: Value(nextCursor),
+                  lastPullSuccessUtc: Value(
+                    (pulledAtUtc ?? DateTime.now()).toUtc(),
+                  ),
+                ),
+              );
+      if (updated != 1) {
+        throw _scopeMismatch();
+      }
+
+      return _clearEligibleOverlays(
+        accountId: accountId,
+        mode: mode,
+        highWaterSeq: highWaterSeq,
+        isBootstrap: false,
+      );
+    });
+  }
+
+  /// Installs a full bootstrap snapshot for `(accountId, mode)` atomically.
+  ///
+  /// Transition rules, all checked before any write:
+  /// - `expectedPriorScopeEpoch == null`: no active scope may exist (first
+  ///   install or after [purgePrivateCachePreserveOutbox]).
+  /// - otherwise the stored scope must exist with exactly that epoch and the
+  ///   same [communityId]; switching community requires a purge first.
+  /// - [newScopeEpoch] must not go below the stored or expected prior epoch.
+  ///
+  /// Existing mode-bound private projections for the account are replaced
+  /// inside the transaction before [applyProjections] writes the snapshot.
+  /// Bootstrap is the only path that may clear `applied=true` overlays whose
+  /// receipt carried no `changeSeq`; there is no public bypass flag.
+  Future<int> commitBootstrapAtomic({
+    required String accountId,
+    required String mode,
+    required String communityId,
+    required int? expectedPriorScopeEpoch,
+    required int newScopeEpoch,
+    required String nextCursor,
+    required Future<int?> Function() applyProjections,
+    DateTime? pulledAtUtc,
+  }) {
+    _assertValidMode(mode);
+    _assertValidCursor(nextCursor);
+    if (newScopeEpoch < 0) {
+      throw AppFailure.validation(
+        code: 'INVALID_SCOPE_EPOCH',
+        userMessage: 'Epoch cakupan sinkronisasi tidak valid.',
+      );
+    }
+    return transaction(() async {
+      final current = await _readSyncMeta(accountId, mode);
+      if (expectedPriorScopeEpoch == null) {
+        if (current != null) {
+          throw _scopeMismatch();
+        }
+      } else {
+        if (current == null) {
+          throw AppFailure.conflict(
+            code: 'SCOPE_MISSING',
+            userMessage:
+                'Cakupan sinkronisasi sudah dicabut; bootstrap lama ditolak.',
+          );
+        }
+        if (current.scopeEpoch != expectedPriorScopeEpoch ||
+            current.communityId != communityId) {
+          throw _scopeMismatch();
+        }
+        if (newScopeEpoch < current.scopeEpoch) {
+          throw AppFailure.conflict(
+            code: 'STALE_SCOPE_EPOCH',
+            userMessage: 'Epoch bootstrap lebih lama dari cakupan aktif.',
+          );
+        }
+      }
+
+      await _deleteScopedProjections(accountId, mode);
+      final highWaterSeq = await applyProjections();
+      _assertValidHighWater(highWaterSeq);
+
+      await into(syncMetas).insertOnConflictUpdate(
+        SyncMetasCompanion(
+          accountId: Value(accountId),
+          mode: Value(mode),
+          communityId: Value(communityId),
+          scopeEpoch: Value(newScopeEpoch),
+          cursor: Value(nextCursor),
+          lastPullSuccessUtc: Value((pulledAtUtc ?? DateTime.now()).toUtc()),
+        ),
+      );
+
+      return _clearEligibleOverlays(
+        accountId: accountId,
+        mode: mode,
+        highWaterSeq: highWaterSeq,
+        isBootstrap: true,
+      );
+    });
+  }
+
+  Future<SyncMeta?> _readSyncMeta(String accountId, String mode) {
+    return (select(syncMetas)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .getSingleOrNull();
+  }
+
+  AppFailure _scopeMismatch() => AppFailure.conflict(
+    code: 'SCOPE_EPOCH_MISMATCH',
+    userMessage:
+        'Epoch atau cakupan sinkronisasi tidak cocok; data lokal tidak diubah.',
+  );
+
+  void _assertValidCursor(String cursor) {
+    if (cursor.isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_CURSOR',
+        userMessage: 'Cursor sinkronisasi tidak valid.',
+      );
+    }
+  }
+
+  void _assertValidHighWater(int? highWaterSeq) {
+    if (highWaterSeq != null && highWaterSeq < 0) {
       throw AppFailure.validation(
         code: 'INVALID_CHANGE_SEQ',
         userMessage: 'Urutan perubahan pull tidak valid.',
       );
     }
-    return transaction(() async {
-      final syncMeta =
-          await (select(syncMetas)..where(
-                (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
-              ))
-              .getSingleOrNull();
-      if (syncMeta == null ||
-          syncMeta.scopeEpoch != expectedScopeEpoch ||
-          (expectedCommunityId != null &&
-              syncMeta.communityId != expectedCommunityId)) {
-        throw AppFailure.conflict(
-          code: 'SCOPE_EPOCH_MISMATCH',
-          userMessage:
-              'Epoch atau cakupan sinkronisasi tidak cocok; overlay tetap dipertahankan.',
-        );
-      }
-
-      final candidates =
-          await (select(localOverlays)..where(
-                (t) =>
-                    t.accountId.equals(accountId) &
-                    t.mode.equals(mode) &
-                    t.awaitingPull.equals(true),
-              ))
-              .get();
-
-      var cleared = 0;
-      for (final overlay in candidates) {
-        final receipt = await (select(
-          eventReceipts,
-        )..where((r) => r.eventId.equals(overlay.eventId))).getSingleOrNull();
-        if (receipt == null || receipt.result != 'accepted') {
-          continue;
-        }
-        final bool canClear;
-        if (!receipt.applied) {
-          canClear = bootstrapVerified || appliedChangeSeq != null;
-        } else if (receipt.changeSeq != null) {
-          canClear =
-              bootstrapVerified ||
-              (appliedChangeSeq != null &&
-                  receipt.changeSeq! <= appliedChangeSeq);
-        } else {
-          canClear = bootstrapVerified;
-        }
-        if (canClear) {
-          cleared += await (delete(
-            localOverlays,
-          )..where((t) => t.eventId.equals(overlay.eventId))).go();
-        }
-      }
-      return cleared;
-    });
   }
 
-  /// Atomically commits authoritative projections, scoped pull cursor/epoch,
-  /// and eligible `awaitingPull` overlay cleanup in one SQLite transaction.
-  Future<int> commitCursorAndClearOverlaysAtomic({
-    required SyncMetasCompanion syncMeta,
-    int? appliedChangeSeq,
-    bool bootstrapVerified = false,
-    Future<void> Function()? applyProjections,
-  }) {
-    final mode = syncMeta.mode.present ? syncMeta.mode.value : 'operational';
-    _assertValidMode(mode);
-    final accountId = syncMeta.accountId.value;
-    final communityId = syncMeta.communityId.value;
-    final scopeEpoch = syncMeta.scopeEpoch.present
-        ? syncMeta.scopeEpoch.value
-        : 0;
+  Future<void> _deleteScopedProjections(String accountId, String mode) async {
+    await (delete(scopedCycles)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .go();
+    await (delete(scopedOperations)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .go();
+    await (delete(scopedHouseholds)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .go();
+    await (delete(scopedResidents)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .go();
+    await (delete(scopedTasks)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .go();
+    await (delete(scopedHelpRequests)..where(
+          (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+        ))
+        .go();
+  }
 
-    return transaction(() async {
-      if (applyProjections != null) {
-        await applyProjections();
+  /// Must only be called inside [commitRegularPullAtomic] or
+  /// [commitBootstrapAtomic] after scope validation and projection writes.
+  Future<int> _clearEligibleOverlays({
+    required String accountId,
+    required String mode,
+    required int? highWaterSeq,
+    required bool isBootstrap,
+  }) async {
+    final candidates =
+        await (select(localOverlays)..where(
+              (t) =>
+                  t.accountId.equals(accountId) &
+                  t.mode.equals(mode) &
+                  t.awaitingPull.equals(true),
+            ))
+            .get();
+
+    var cleared = 0;
+    for (final overlay in candidates) {
+      final receipt = await (select(
+        eventReceipts,
+      )..where((r) => r.eventId.equals(overlay.eventId))).getSingleOrNull();
+      if (receipt == null || receipt.result != 'accepted') {
+        continue;
       }
-      await into(syncMetas).insertOnConflictUpdate(syncMeta);
-      return clearSyncedOverlaysAfterPull(
-        accountId: accountId,
-        mode: mode,
-        expectedScopeEpoch: scopeEpoch,
-        appliedChangeSeq: appliedChangeSeq,
-        bootstrapVerified: bootstrapVerified,
-        expectedCommunityId: communityId,
-      );
-    });
+      final bool canClear;
+      if (!receipt.applied) {
+        canClear = true;
+      } else if (receipt.changeSeq != null) {
+        canClear = highWaterSeq != null && receipt.changeSeq! <= highWaterSeq;
+      } else {
+        canClear = isBootstrap;
+      }
+      if (canClear) {
+        cleared += await (delete(
+          localOverlays,
+        )..where((t) => t.eventId.equals(overlay.eventId))).go();
+      }
+    }
+    return cleared;
   }
 
   /// Lists all pending or relayed events for [accountId] within explicit [mode]
