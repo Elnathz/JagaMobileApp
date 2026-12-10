@@ -11,23 +11,22 @@ sealed class AppResult<T> {
   bool get isFailure => this is AppError<T>;
 
   T? get dataOrNull => switch (this) {
-        AppSuccess<T>(:final data) => data,
-        AppError<T>() => null,
-      };
+    AppSuccess<T>(:final data) => data,
+    AppError<T>() => null,
+  };
 
   AppFailure? get failureOrNull => switch (this) {
-        AppSuccess<T>() => null,
-        AppError<T>(:final failure) => failure,
-      };
+    AppSuccess<T>() => null,
+    AppError<T>(:final failure) => failure,
+  };
 
   R when<R>({
     required R Function(T data) success,
     required R Function(AppFailure failure) failure,
-  }) =>
-      switch (this) {
-        AppSuccess<T>(:final data) => success(data),
-        AppError<T>(failure: final f) => failure(f),
-      };
+  }) => switch (this) {
+    AppSuccess<T>(:final data) => success(data),
+    AppError<T>(failure: final f) => failure(f),
+  };
 }
 
 final class AppSuccess<T> extends AppResult<T> {

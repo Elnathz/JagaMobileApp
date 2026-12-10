@@ -149,6 +149,17 @@ class TaskFilter {
 
   final bool onlyAssignedToMe;
   final String? status;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TaskFilter &&
+          runtimeType == other.runtimeType &&
+          onlyAssignedToMe == other.onlyAssignedToMe &&
+          status == other.status;
+
+  @override
+  int get hashCode => Object.hash(onlyAssignedToMe, status);
 }
 
 class TaskView {
@@ -161,6 +172,7 @@ class TaskView {
     required this.status,
     required this.version,
     this.requestId,
+    this.assignedToMe = true,
     this.hasPendingLocalUpdate = false,
   });
 
@@ -172,6 +184,7 @@ class TaskView {
   final String status;
   final int version;
   final String? requestId;
+  final bool assignedToMe;
   final bool hasPendingLocalUpdate;
 }
 
