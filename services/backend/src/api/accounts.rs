@@ -568,10 +568,10 @@ pub async fn issue_grant(
     member: ActiveMember,
     Json(req): Json<IssueGrantRequest>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<GrantData>>), AppError> {
-    if !member.has_capability(&state.db, "issue_grants").await? {
+    if req.membership_id == member.membership_id {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
-            "Tidak memiliki izin menerbitkan grant.".to_string(),
+            "Tidak dapat menerbitkan grant untuk diri sendiri.".to_string(),
         ));
     }
 
@@ -593,6 +593,40 @@ pub async fn issue_grant(
         ));
     }
 
+    if !member.is_desa_coordinator() {
+        if capability == "issue_grants" {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Hanya koordinator desa yang dapat mendelegasikan izin issue_grants.".to_string(),
+            ));
+        }
+        let has_scoped = member
+            .has_scoped_capability(
+                &state.db,
+                "issue_grants",
+                Some(&mode),
+                req.area_id.or(member.area_id),
+                req.site_id,
+                req.operation_id,
+            )
+            .await?;
+        if !has_scoped {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak memiliki izin menerbitkan grant untuk scope/mode tersebut.".to_string(),
+            ));
+        }
+        if let Some(actor_area) = member.area_id {
+            if req.area_id != Some(actor_area) {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Pemegang grant wilayah hanya dapat menerbitkan grant pada wilayahnya sendiri."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
     let expires_at: Option<OffsetDateTime> = match req.expires_at {
         Some(ref raw) => {
             let parsed = OffsetDateTime::parse(raw.trim(), &Rfc3339).map_err(|_| {
@@ -610,21 +644,68 @@ pub async fn issue_grant(
 
     let mut tx = state.db.begin().await?;
 
-    let target_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM memberships WHERE id = $1 AND community_id = $2 AND active = TRUE FOR UPDATE",
+    let target_mem: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT role, area_id FROM memberships WHERE id = $1 AND community_id = $2 AND active = TRUE FOR UPDATE",
     )
     .bind(req.membership_id)
     .bind(member.community_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(role) = target_role else {
+    let Some((role, target_area_id)) = target_mem else {
         return Err(AppError::NotFound);
     };
     if role == "resident" {
         return Err(AppError::InvalidInput(
             "staff_grants tidak dapat diberikan ke membership warga.".to_string(),
         ));
+    }
+    if !member.is_desa_coordinator()
+        && (role == "coordinator" || (member.area_id.is_some() && target_area_id != member.area_id))
+    {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak dapat menerbitkan grant untuk koordinator atau anggota lintas wilayah."
+                .to_string(),
+        ));
+    }
+
+    if let Some(area_id) = req.area_id {
+        let area_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM areas WHERE id = $1 AND community_id = $2)",
+        )
+        .bind(area_id)
+        .bind(member.community_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !area_ok {
+            return Err(AppError::NotFound);
+        }
+    }
+    if let Some(site_id) = req.site_id {
+        let site_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sites WHERE id = $1 AND community_id = $2)",
+        )
+        .bind(site_id)
+        .bind(member.community_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !site_ok {
+            return Err(AppError::NotFound);
+        }
+    }
+    if let Some(op_id) = req.operation_id {
+        let op_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(op_id)
+        .bind(member.community_id)
+        .bind(&mode)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !op_ok {
+            return Err(AppError::NotFound);
+        }
     }
 
     let grant_id = Uuid::new_v4();
@@ -699,27 +780,76 @@ pub async fn revoke_grant(
     Path(grant_id): Path<Uuid>,
     req: Option<Json<RevokeGrantRequest>>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<RevokeGrantData>>), AppError> {
-    if !member.has_capability(&state.db, "issue_grants").await? {
-        return Err(AppError::Forbidden(
-            "FORBIDDEN",
-            "Tidak memiliki izin mencabut grant.".to_string(),
-        ));
-    }
     let reason = req.and_then(|Json(r)| r.reason);
 
     let mut tx = state.db.begin().await?;
 
-    let target_mem: Option<Uuid> = sqlx::query_scalar(
-        "SELECT membership_id FROM staff_grants WHERE id = $1 AND community_id = $2 FOR UPDATE",
+    #[derive(sqlx::FromRow)]
+    struct TargetGrantRow {
+        membership_id: Uuid,
+        mode: String,
+        area_id: Option<Uuid>,
+        site_id: Option<Uuid>,
+        operation_id: Option<Uuid>,
+        target_role: String,
+        target_mem_area: Option<Uuid>,
+    }
+
+    let target_grant = sqlx::query_as::<_, TargetGrantRow>(
+        r#"
+        SELECT
+            g.membership_id,
+            g.mode,
+            g.area_id,
+            g.site_id,
+            g.operation_id,
+            m.role AS target_role,
+            m.area_id AS target_mem_area
+        FROM staff_grants g
+        JOIN memberships m ON m.community_id = g.community_id AND m.id = g.membership_id
+        WHERE g.id = $1 AND g.community_id = $2
+        FOR UPDATE OF g
+        "#,
     )
     .bind(grant_id)
     .bind(member.community_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(target_membership_id) = target_mem else {
+    let Some(target) = target_grant else {
         return Err(AppError::NotFound);
     };
+    let target_membership_id = target.membership_id;
+
+    if target_membership_id == member.membership_id {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak dapat mencabut grant milik sendiri.".to_string(),
+        ));
+    }
+
+    if !member.is_desa_coordinator() {
+        let has_scoped = member
+            .has_scoped_capability(
+                &state.db,
+                "issue_grants",
+                Some(&target.mode),
+                target.area_id.or(member.area_id),
+                target.site_id,
+                target.operation_id,
+            )
+            .await?;
+        if !has_scoped
+            || target.target_role == "coordinator"
+            || (member.area_id.is_some()
+                && (target.area_id != member.area_id || target.target_mem_area != member.area_id))
+        {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak memiliki izin mencabut grant untuk scope/mode tersebut.".to_string(),
+            ));
+        }
+    }
 
     sqlx::query("UPDATE staff_grants SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1")
         .bind(grant_id)

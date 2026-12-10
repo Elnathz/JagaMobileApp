@@ -450,6 +450,246 @@ async fn t01_t02_t03_auth_grants_refresh_and_device_lease_lifecycle() {
         .expect("server lease signature must verify");
     let claims_json: Value = serde_json::from_slice(&claims_bytes).unwrap();
     assert_eq!(claims_json["v"], 2);
+    let rv1 = prov["data"]["lease"]["roster_version"].as_i64().unwrap();
+    let prov_lease_id = prov["data"]["lease"]["lease_id"].as_str().unwrap();
+    assert!(rv1 >= 2);
+
+    // GET /api/v1/devices/trust must return roster_version + active lease_id & lease_expires_at
+    let (st, trust_1) = send_json(
+        &app,
+        "GET",
+        "/api/v1/devices/trust",
+        Some(&desa_access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trust_1["data"]["roster_version"], rv1);
+    let trust_devs = trust_1["data"]["devices"].as_array().unwrap();
+    assert_eq!(trust_devs.len(), 1);
+    assert_eq!(trust_devs[0]["lease_id"], prov_lease_id);
+    assert!(trust_devs[0]["lease_expires_at"].is_string());
+
+    // Provision a second device (RT01 coordinator) then revoke it -> roster_version must advance!
+    let rt_key_id = Uuid::new_v4();
+    let rt_pub = SigningKey::from_bytes(&[0x55; 32])
+        .verifying_key()
+        .to_bytes();
+    let (st, prov_rt) = send_json(
+        &app,
+        "POST",
+        "/api/v1/devices/provision",
+        Some(&rt_access),
+        Some(json!({
+            "key_id": rt_key_id,
+            "public_key_b64": URL_SAFE_NO_PAD.encode(rt_pub),
+            "label": "HP Koordinator RT01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rt_dev_id = prov_rt["data"]["device_id"].as_str().unwrap();
+    let rv2 = prov_rt["data"]["lease"]["roster_version"].as_i64().unwrap();
+    assert!(rv2 > rv1);
+
+    let (st, rev_rt) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/devices/{rt_dev_id}/revoke"),
+        Some(&desa_access),
+        Some(json!({"reason": "perangkat hilang"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rv3 = rev_rt["data"]["new_roster_version"].as_i64().unwrap();
+    assert!(rv3 > rv2);
+
+    let (st, trust_2) = send_json(
+        &app,
+        "GET",
+        "/api/v1/devices/trust",
+        Some(&desa_access),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trust_2["data"]["roster_version"], rv3);
+    assert_eq!(trust_2["data"]["devices"].as_array().unwrap().len(), 1);
+
+    // Refresh RT01 access token after device revoke (since scope_epoch incremented)
+    let (st, rt_relogin) = send_json(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "rt01_first", "password": rt_new_pw})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_access_fresh = rt_relogin["data"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Grant scope & delegation guards:
+    // 1. Self-grant rejected (403)
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_access),
+        Some(json!({
+            "membership_id": desa_mem,
+            "capability": "verify_whereabouts"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Drill issue_grants holder cannot issue operational grant (403)
+    let (st, drill_grant_resp) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_access),
+        Some(json!({
+            "membership_id": rt01_coord_mem,
+            "capability": "issue_grants",
+            "area_id": rt01_id,
+            "mode": "drill"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let drill_grant_id = drill_grant_resp["data"]["grant_id"].as_str().unwrap();
+
+    // Create a volunteer in RT01 to test scoped delegation
+    let (st, vol_resp) = send_json(
+        &app,
+        "POST",
+        "/api/v1/accounts",
+        Some(&desa_access),
+        Some(json!({
+            "username": "relawan_rt01",
+            "initial_password": "TempPass123456!",
+            "role": "volunteer",
+            "area_id": rt01_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let vol_mem_id = vol_resp["data"]["membership_id"].as_str().unwrap();
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "verify_whereabouts",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Revoke drill grant, then give operational issue_grants in RT01 to rt01_coord
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{drill_grant_id}/revoke"),
+        Some(&desa_access),
+        Some(json!({"reason": "test"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, op_ig_resp) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&desa_access),
+        Some(json!({
+            "membership_id": rt01_coord_mem,
+            "capability": "issue_grants",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let op_ig_id = op_ig_resp["data"]["grant_id"].as_str().unwrap();
+
+    // Scoped RT01 issue_grants holder cannot escalate to issue_grants or issue cross-RT (rt03_id)
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "issue_grants",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "verify_whereabouts",
+            "area_id": rt03_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Scoped RT01 issue_grants holder CAN issue verify_whereabouts in RT01 & revoke it
+    let (st, scoped_grant) = send_json(
+        &app,
+        "POST",
+        "/api/v1/grants",
+        Some(&rt_access_fresh),
+        Some(json!({
+            "membership_id": vol_mem_id,
+            "capability": "verify_whereabouts",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let scoped_grant_id = scoped_grant["data"]["grant_id"].as_str().unwrap();
+
+    // RT01 cannot revoke desa-issued grant targeting itself (403), but CAN revoke its RT01 volunteer grant (200)
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{op_ig_id}/revoke"),
+        Some(&rt_access_fresh),
+        Some(json!({"reason": "self revoke blocked"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/v1/grants/{scoped_grant_id}/revoke"),
+        Some(&rt_access_fresh),
+        Some(json!({"reason": "end shift"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     // Issue grant & disable resident account
     let (st, grant_resp) = send_json(

@@ -76,6 +76,19 @@ impl ActiveMember {
     }
 
     pub async fn has_capability(&self, pool: &PgPool, capability: &str) -> Result<bool, AppError> {
+        self.has_scoped_capability(pool, capability, Some("operational"), None, None, None)
+            .await
+    }
+
+    pub async fn has_scoped_capability(
+        &self,
+        pool: &PgPool,
+        capability: &str,
+        mode: Option<&str>,
+        area_id: Option<Uuid>,
+        site_id: Option<Uuid>,
+        operation_id: Option<Uuid>,
+    ) -> Result<bool, AppError> {
         if self.is_desa_coordinator() {
             return Ok(true);
         }
@@ -88,12 +101,20 @@ impl ActiveMember {
               AND capability = $3
               AND revoked_at IS NULL
               AND (expires_at IS NULL OR expires_at > NOW())
+              AND ($4::TEXT IS NULL OR mode = $4)
+              AND ($5::UUID IS NULL OR area_id IS NULL OR area_id = $5)
+              AND ($6::UUID IS NULL OR site_id IS NULL OR site_id = $6)
+              AND ($7::UUID IS NULL OR operation_id IS NULL OR operation_id = $7)
             LIMIT 1
             "#,
         )
         .bind(self.community_id)
         .bind(self.membership_id)
         .bind(capability)
+        .bind(mode)
+        .bind(area_id)
+        .bind(site_id)
+        .bind(operation_id)
         .fetch_optional(pool)
         .await?;
         Ok(exists.is_some())

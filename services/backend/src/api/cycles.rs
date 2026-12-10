@@ -40,6 +40,7 @@ struct ReportVersionRow {
     pub issued_at: Option<OffsetDateTime>,
     pub updated_at: Option<OffsetDateTime>,
     pub source_url: Option<String>,
+    pub quality_flags: Vec<String>,
     pub received_at: OffsetDateTime,
 }
 
@@ -50,6 +51,8 @@ pub struct ReportVersionDto {
     pub volcano_name: String,
     pub mode: String,
     pub version_seq: i64,
+    pub is_current: bool,
+    pub is_historical: bool,
     pub source_report_id: Option<String>,
     pub source_revision_key: Option<String>,
     pub content_hash_hex: String,
@@ -60,6 +63,7 @@ pub struct ReportVersionDto {
     pub updated_at: Option<String>,
     pub received_at: String,
     pub source_url: Option<String>,
+    pub quality_flags: Vec<String>,
     pub source_attribution: &'static str,
     pub disclaimer: &'static str,
 }
@@ -69,6 +73,8 @@ pub struct OpenCycleRequest {
     pub report_version_id: Uuid,
     pub mode: Option<String>,
     pub local_note: Option<String>,
+    pub allow_historical_override: Option<bool>,
+    pub override_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +89,8 @@ pub struct SupersedeCycleRequest {
     pub report_version_id: Uuid,
     pub local_note: Option<String>,
     pub reason: Option<String>,
+    pub allow_historical_override: Option<bool>,
+    pub override_reason: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -180,7 +188,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn to_report_dto(row: ReportVersionRow) -> ReportVersionDto {
+fn to_report_dto(row: ReportVersionRow, is_current: bool) -> ReportVersionDto {
     let source_attribution = if row.mode == "live" {
         "MAGMA Indonesia, PVMBG"
     } else {
@@ -192,6 +200,8 @@ fn to_report_dto(row: ReportVersionRow) -> ReportVersionDto {
         volcano_name: row.volcano_name,
         mode: row.mode,
         version_seq: row.version_seq,
+        is_current,
+        is_historical: !is_current,
         source_report_id: row.source_report_id,
         source_revision_key: row.source_revision_key,
         content_hash_hex: hex_encode(&row.content_hash),
@@ -202,6 +212,7 @@ fn to_report_dto(row: ReportVersionRow) -> ReportVersionDto {
         updated_at: row.updated_at.map(format_utc),
         received_at: format_utc(row.received_at),
         source_url: row.source_url,
+        quality_flags: row.quality_flags,
         source_attribution,
         disclaimer: "JAGA bukan kanal peringatan resmi PVMBG",
     }
@@ -225,22 +236,65 @@ fn to_cycle_dto(row: CycleRow, snapshot_households: i64) -> CycleDto {
     }
 }
 
-async fn ensure_report_version_exists(
+async fn ensure_report_version_for_cycle_tx(
     tx: &mut Transaction<'_, Postgres>,
     report_version_id: Uuid,
     magma_mode: &str,
-) -> Result<(), AppError> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM report_versions WHERE id = $1 AND mode = $2)",
+    allow_historical_override: bool,
+    override_reason: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let target: Option<(Uuid, i64, Vec<String>)> = sqlx::query_as(
+        "SELECT volcano_id, version_seq, quality_flags FROM report_versions WHERE id = $1 AND mode = $2",
     )
     .bind(report_version_id)
     .bind(magma_mode)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    if !exists {
+
+    let Some((volcano_id, _version_seq, quality_flags)) = target else {
         return Err(AppError::NotFound);
+    };
+
+    let current_head_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id
+        FROM report_versions
+        WHERE volcano_id = $1
+          AND mode = $2
+          AND NOT ('out_of_order_chronology' = ANY(quality_flags))
+        ORDER BY version_seq DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(volcano_id)
+    .bind(magma_mode)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let is_flagged_delayed = quality_flags.iter().any(|f| f == "out_of_order_chronology");
+    let is_current = current_head_id == Some(report_version_id) && !is_flagged_delayed;
+
+    if !is_current {
+        if !allow_historical_override {
+            return Err(AppError::Conflict(
+                "HISTORICAL_REPORT_REQUIRES_OVERRIDE",
+                "Versi laporan bukan head terbaru atau tertunda (out_of_order_chronology); aktifkan allow_historical_override beserta alasan audit."
+                    .to_string(),
+            ));
+        }
+        let reason_trimmed = override_reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::InvalidInput(
+                    "override_reason wajib diisi saat memakai allow_historical_override."
+                        .to_string(),
+                )
+            })?;
+        return Ok(Some(format!("historical_override: {reason_trimmed}")));
     }
-    Ok(())
+
+    Ok(None)
 }
 
 async fn append_cycle_change_tx(
@@ -399,12 +453,13 @@ pub async fn list_reports(
             rv.issued_at,
             rv.updated_at,
             rv.source_url,
+            rv.quality_flags,
             rv.received_at
         FROM report_versions rv
         JOIN public_volcanoes pv ON pv.id = rv.volcano_id
         WHERE rv.mode = $1
           AND ($2::UUID IS NULL OR rv.volcano_id = $2)
-        ORDER BY rv.received_at DESC, rv.version_seq DESC
+        ORDER BY ('out_of_order_chronology' = ANY(rv.quality_flags)) ASC, rv.version_seq DESC
         LIMIT $3
         "#,
     )
@@ -414,7 +469,24 @@ pub async fn list_reports(
     .fetch_all(&state.db)
     .await?;
 
-    let dtos: Vec<ReportVersionDto> = rows.into_iter().map(to_report_dto).collect();
+    let mut current_by_volcano = std::collections::HashMap::<Uuid, Uuid>::new();
+    for r in &rows {
+        let is_flagged = r
+            .quality_flags
+            .iter()
+            .any(|f| f == "out_of_order_chronology");
+        if !is_flagged {
+            current_by_volcano.entry(r.volcano_id).or_insert(r.id);
+        }
+    }
+
+    let dtos: Vec<ReportVersionDto> = rows
+        .into_iter()
+        .map(|r| {
+            let is_current = current_by_volcano.get(&r.volcano_id) == Some(&r.id);
+            to_report_dto(r, is_current)
+        })
+        .collect();
 
     Ok((
         StatusCode::OK,
@@ -448,6 +520,7 @@ pub async fn get_report_detail(
             rv.issued_at,
             rv.updated_at,
             rv.source_url,
+            rv.quality_flags,
             rv.received_at
         FROM report_versions rv
         JOIN public_volcanoes pv ON pv.id = rv.volcano_id
@@ -463,10 +536,28 @@ pub async fn get_report_detail(
         return Err(AppError::NotFound);
     };
 
+    let current_head_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id
+        FROM report_versions
+        WHERE volcano_id = $1
+          AND mode = $2
+          AND NOT ('out_of_order_chronology' = ANY(quality_flags))
+        ORDER BY version_seq DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(report.volcano_id)
+    .bind(&report.mode)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let is_current = current_head_id == Some(report.id);
+
     Ok((
         StatusCode::OK,
         Json(wrap_response(
-            to_report_dto(report),
+            to_report_dto(report, is_current),
             state.magma_mode,
             Some(member.scope_epoch),
         )),
@@ -487,10 +578,19 @@ pub async fn open_cycle(
 
     let mode = parse_cycle_mode(req.mode.as_deref())?;
     let local_note = validate_optional_note(req.local_note.as_deref(), "local_note")?;
+    let override_reason =
+        validate_optional_note(req.override_reason.as_deref(), "override_reason")?;
 
     let mut tx = state.db.begin().await?;
 
-    ensure_report_version_exists(&mut tx, req.report_version_id, state.magma_mode.as_str()).await?;
+    let audit_override = ensure_report_version_for_cycle_tx(
+        &mut tx,
+        req.report_version_id,
+        state.magma_mode.as_str(),
+        req.allow_historical_override.unwrap_or(false),
+        override_reason.as_deref(),
+    )
+    .await?;
 
     // Lock community row to serialize concurrent cycle openings cleanly alongside the partial unique index.
     let _comm_lock: Option<Uuid> =
@@ -551,7 +651,7 @@ pub async fn open_cycle(
     .bind(member.community_id)
     .bind(member.account_id)
     .bind(cycle_id)
-    .bind(local_note.as_deref())
+    .bind(audit_override.as_deref().or(local_note.as_deref()))
     .execute(&mut *tx)
     .await?;
 
@@ -696,12 +796,21 @@ pub async fn supersede_cycle(
         ));
     }
     let local_note = validate_optional_note(req.local_note.as_deref(), "local_note")?;
+    let override_reason =
+        validate_optional_note(req.override_reason.as_deref(), "override_reason")?;
     let reason = validate_optional_note(req.reason.as_deref(), "reason")?
         .unwrap_or_else(|| "Digantikan oleh siklus versi laporan terbaru".to_string());
 
     let mut tx = state.db.begin().await?;
 
-    ensure_report_version_exists(&mut tx, req.report_version_id, state.magma_mode.as_str()).await?;
+    let _audit_override = ensure_report_version_for_cycle_tx(
+        &mut tx,
+        req.report_version_id,
+        state.magma_mode.as_str(),
+        req.allow_historical_override.unwrap_or(false),
+        override_reason.as_deref(),
+    )
+    .await?;
 
     let existing = sqlx::query_as::<_, CycleRow>(
         r#"

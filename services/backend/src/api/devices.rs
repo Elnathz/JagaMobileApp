@@ -60,10 +60,27 @@ pub struct RosterDeviceDto {
     pub area_id: Option<Uuid>,
     pub public_key_b64: String,
     pub label: Option<String>,
+    pub lease_id: Option<Uuid>,
+    pub lease_expires_at: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RosterDeviceRow {
+    device_id: Uuid,
+    key_id: Uuid,
+    membership_id: Uuid,
+    account_id: Uuid,
+    role: String,
+    area_id: Option<Uuid>,
+    public_key: Vec<u8>,
+    label: Option<String>,
+    lease_id: Option<Uuid>,
+    lease_expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct DeviceTrustData {
+    pub roster_version: i64,
     pub server_keys: Vec<ServerTrustKeyDto>,
     pub devices: Vec<RosterDeviceDto>,
 }
@@ -78,6 +95,7 @@ pub struct RevokeDeviceData {
     pub device_id: Uuid,
     pub status: &'static str,
     pub new_scope_epoch: i64,
+    pub new_roster_version: i64,
 }
 
 pub async fn provision_device(
@@ -175,12 +193,17 @@ pub async fn provision_device(
         .execute(&mut *tx)
         .await?;
 
-    let roster_version: i64 =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices WHERE community_id = $1")
-            .bind(member.community_id)
-            .fetch_one(&mut *tx)
-            .await?
-            .max(1);
+    let roster_version: i64 = sqlx::query_scalar(
+        r#"
+        UPDATE communities
+        SET version = version + 1, updated_at = NOW()
+        WHERE id = $1
+        RETURNING version
+        "#,
+    )
+    .bind(member.community_id)
+    .fetch_one(&mut *tx)
+    .await?;
 
     let lease_id = Uuid::new_v4();
     let signed = sign_lease_claims(
@@ -262,12 +285,17 @@ pub async fn provision_device(
     ))
 }
 
-#[allow(clippy::type_complexity)]
 pub async fn get_device_trust(
     State(state): State<AppState>,
     member: ActiveMember,
 ) -> Result<(StatusCode, Json<ApiEnvelope<DeviceTrustData>>), AppError> {
     state.ensure_server_trust_key().await?;
+
+    let roster_version: i64 =
+        sqlx::query_scalar::<_, i64>("SELECT version FROM communities WHERE id = $1")
+            .bind(member.community_id)
+            .fetch_one(&state.db)
+            .await?;
 
     let key_rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
         r#"
@@ -290,21 +318,25 @@ pub async fn get_device_trust(
 
     // Residents only see their own registered devices; volunteers & coordinators see
     // active staff/volunteer devices in their community (plus own devices) for QR verification.
-    let device_rows: Vec<(
-        Uuid,
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        Option<Uuid>,
-        Vec<u8>,
-        Option<String>,
-    )> = if member.role == "resident" {
-        sqlx::query_as(
+    let device_rows = if member.role == "resident" {
+        sqlx::query_as::<_, RosterDeviceRow>(
             r#"
-            SELECT d.id, d.key_id, d.membership_id, d.account_id, m.role, m.area_id, d.public_key, d.label
+            SELECT
+                d.id AS device_id, d.key_id, d.membership_id, d.account_id,
+                m.role, m.area_id, d.public_key, d.label,
+                l.id AS lease_id, l.expires_at AS lease_expires_at
             FROM devices d
             JOIN memberships m ON m.community_id = d.community_id AND m.id = d.membership_id
+            LEFT JOIN LATERAL (
+                SELECT id, expires_at
+                FROM leases
+                WHERE device_id = d.id
+                  AND community_id = d.community_id
+                  AND revoked_at IS NULL
+                  AND expires_at > NOW()
+                ORDER BY issued_at DESC
+                LIMIT 1
+            ) l ON TRUE
             WHERE d.community_id = $1 AND d.membership_id = $2 AND d.status = 'active' AND m.active = TRUE
             ORDER BY d.created_at ASC
             "#,
@@ -314,11 +346,24 @@ pub async fn get_device_trust(
         .fetch_all(&state.db)
         .await?
     } else {
-        sqlx::query_as(
+        sqlx::query_as::<_, RosterDeviceRow>(
             r#"
-            SELECT d.id, d.key_id, d.membership_id, d.account_id, m.role, m.area_id, d.public_key, d.label
+            SELECT
+                d.id AS device_id, d.key_id, d.membership_id, d.account_id,
+                m.role, m.area_id, d.public_key, d.label,
+                l.id AS lease_id, l.expires_at AS lease_expires_at
             FROM devices d
             JOIN memberships m ON m.community_id = d.community_id AND m.id = d.membership_id
+            LEFT JOIN LATERAL (
+                SELECT id, expires_at
+                FROM leases
+                WHERE device_id = d.id
+                  AND community_id = d.community_id
+                  AND revoked_at IS NULL
+                  AND expires_at > NOW()
+                ORDER BY issued_at DESC
+                LIMIT 1
+            ) l ON TRUE
             WHERE d.community_id = $1
               AND d.status = 'active'
               AND m.active = TRUE
@@ -334,26 +379,25 @@ pub async fn get_device_trust(
 
     let devices = device_rows
         .into_iter()
-        .map(
-            |(device_id, key_id, membership_id, account_id, role, area_id, pk, label)| {
-                RosterDeviceDto {
-                    device_id,
-                    key_id,
-                    membership_id,
-                    account_id,
-                    role,
-                    area_id,
-                    public_key_b64: URL_SAFE_NO_PAD.encode(pk),
-                    label,
-                }
-            },
-        )
+        .map(|row| RosterDeviceDto {
+            device_id: row.device_id,
+            key_id: row.key_id,
+            membership_id: row.membership_id,
+            account_id: row.account_id,
+            role: row.role,
+            area_id: row.area_id,
+            public_key_b64: URL_SAFE_NO_PAD.encode(row.public_key),
+            label: row.label,
+            lease_id: row.lease_id,
+            lease_expires_at: row.lease_expires_at.map(crate::api::cycles::format_utc),
+        })
         .collect();
 
     Ok((
         StatusCode::OK,
         Json(wrap_response(
             DeviceTrustData {
+                roster_version,
                 server_keys,
                 devices,
             },
@@ -448,6 +492,18 @@ pub async fn revoke_device(
     .fetch_one(&mut *tx)
     .await?;
 
+    let new_roster_version: i64 = sqlx::query_scalar(
+        r#"
+        UPDATE communities
+        SET version = version + 1, updated_at = NOW()
+        WHERE id = $1
+        RETURNING version
+        "#,
+    )
+    .bind(member.community_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
     sqlx::query(
         r#"
         INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
@@ -464,6 +520,12 @@ pub async fn revoke_device(
 
     tx.commit().await?;
 
+    let response_epoch = if is_self {
+        new_scope_epoch
+    } else {
+        member.scope_epoch
+    };
+
     Ok((
         StatusCode::OK,
         Json(wrap_response(
@@ -471,9 +533,10 @@ pub async fn revoke_device(
                 device_id: target_device_id,
                 status: "revoked",
                 new_scope_epoch,
+                new_roster_version,
             },
             state.magma_mode,
-            Some(member.scope_epoch),
+            Some(response_epoch),
         )),
     ))
 }
