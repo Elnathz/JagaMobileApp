@@ -391,5 +391,130 @@ void main() {
         expect(a.hashCode, equals(b.hashCode));
       },
     );
+
+    test(
+      'isolates drill mode for help/task events and enforces site.kind & posko grant on whereabouts verification',
+      () async {
+        await repo.login(
+          username: 'koor_desa',
+          password: 'SyntheticPassword123!',
+          deviceLabel: 'Desa-Phone',
+        );
+
+        final initialHelpCount = (await repo.watchHelpRequests().first).length;
+        final initialDash = await repo.watchDashboard().first;
+
+        // 1. Drill help & task events must NOT leak into operational overlays or state
+        await repo.enqueueHelpRequest(
+          const HelpRequestCommand(
+            subjectKind: SubjectKind.household,
+            subjectId: '10000000-0000-4000-8000-000000000508',
+            category: 'mobility',
+            mode: AppMode.drill,
+          ),
+        );
+        await repo.enqueueTaskStart(
+          const TaskStartCommand(
+            taskId: '10000000-0000-4000-8000-000000000091',
+            expectedVersion: 1,
+            mode: AppMode.drill,
+          ),
+        );
+        await repo.enqueueTaskOutcome(
+          const TaskOutcomeCommand(
+            taskId: '10000000-0000-4000-8000-000000000091',
+            expectedVersion: 1,
+            outcomeCode: 'DELIVERED',
+            mode: AppMode.drill,
+          ),
+        );
+
+        // No drill pending overlay added to operational lists
+        expect((await repo.watchHelpRequests().first).length, initialHelpCount);
+        final taskBeforeSync =
+            (await repo
+                    .watchTasks(const TaskFilter(onlyAssignedToMe: false))
+                    .first)
+                .firstWhere(
+                  (t) => t.id == '10000000-0000-4000-8000-000000000091',
+                );
+        expect(taskBeforeSync.hasPendingLocalUpdate, isFalse);
+
+        final drillSync = await repo.syncNow();
+        expect(drillSync.dataOrNull?.pushedAccepted, 0);
+        expect((await repo.watchSync().first).reviewRequiredCount, 3);
+        expect((await repo.watchHelpRequests().first).length, initialHelpCount);
+        final taskAfterSync =
+            (await repo
+                    .watchTasks(const TaskFilter(onlyAssignedToMe: false))
+                    .first)
+                .firstWhere(
+                  (t) => t.id == '10000000-0000-4000-8000-000000000091',
+                );
+        expect(taskAfterSync.status, 'ASSIGNED');
+        expect(taskAfterSync.version, 1);
+        expect(
+          (await repo.watchDashboard().first).openHelpRequests,
+          initialDash.openHelpRequests,
+        );
+
+        // 2. Site kind mismatch rejected: VERIFIED_SHELTER using assembly site (302)
+        //    and VERIFIED_ASSEMBLY using shelter site (301)
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000612',
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_SHELTER',
+            methodCode: 'physical',
+            siteId: '10000000-0000-4000-8000-000000000302',
+          ),
+        );
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000613',
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_ASSEMBLY',
+            methodCode: 'physical',
+            siteId: '10000000-0000-4000-8000-000000000301',
+          ),
+        );
+        final mismatchSync = await repo.syncNow();
+        expect(mismatchSync.dataOrNull?.pushedAccepted, 0);
+        expect(mismatchSync.dataOrNull?.pushedRejected, 2);
+
+        // 3. Posko officer site grant: rejected on ungranted assembly site (302),
+        //    accepted on granted shelter site (301)
+        await repo.login(
+          username: 'posko',
+          password: 'SyntheticPassword123!',
+          deviceLabel: 'Posko-Phone',
+        );
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000614',
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_ASSEMBLY',
+            methodCode: 'physical',
+            siteId: '10000000-0000-4000-8000-000000000302',
+          ),
+        );
+        await repo.enqueueWhereaboutsVerification(
+          const WhereaboutsVerifyCommand(
+            operationId: '10000000-0000-4000-8000-000000000401',
+            residentId: '10000000-0000-4000-8000-000000000615',
+            expectedVersion: 1,
+            verifiedKind: 'VERIFIED_SHELTER',
+            methodCode: 'physical',
+            siteId: '10000000-0000-4000-8000-000000000301',
+          ),
+        );
+        final poskoSync = await repo.syncNow();
+        expect(poskoSync.dataOrNull?.pushedRejected, 1);
+        expect(poskoSync.dataOrNull?.pushedAccepted, 1);
+      },
+    );
   });
 }

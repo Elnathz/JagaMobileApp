@@ -55,6 +55,7 @@ class FakeJagaRepository implements JagaRepository {
   static const _wargaOwnHouseholdId = '10000000-0000-4000-8000-000000000508';
   static const _relawanAssignedHouseholdId =
       '10000000-0000-4000-8000-000000000508';
+  static const _poskoGrantedSiteId = '10000000-0000-4000-8000-000000000301';
 
   /// Strict unpadded base64url pattern matching `contracts/qr.schema.json`.
   static final RegExp _strictB64UrlNoPad = RegExp(r'^[A-Za-z0-9_-]+$');
@@ -930,20 +931,23 @@ class FakeJagaRepository implements JagaRepository {
         'subject_ref_id': command.subjectId,
       },
     );
-    _helpRequests = <HelpRequestView>[
-      ..._helpRequests,
-      HelpRequestView(
-        id: requestId,
-        subjectKind: command.subjectKind.wireName,
-        subjectId: command.subjectId,
-        subjectLabel: command.subjectId,
-        category: command.category,
-        status: 'PENDING_LOCAL',
-        version: 1,
-        isLocalPending: true,
-      ),
-    ];
-    _emitAll();
+    // Strict operational vs drill isolation (FR24): never add drill pending overlay to operational list.
+    if (command.mode == _session.appMode) {
+      _helpRequests = <HelpRequestView>[
+        ..._helpRequests,
+        HelpRequestView(
+          id: requestId,
+          subjectKind: command.subjectKind.wireName,
+          subjectId: command.subjectId,
+          subjectLabel: command.subjectId,
+          category: command.category,
+          status: 'PENDING_LOCAL',
+          version: 1,
+          isLocalPending: true,
+        ),
+      ];
+      _emitAll();
+    }
     return receipt;
   });
 
@@ -971,25 +975,27 @@ class FakeJagaRepository implements JagaRepository {
       expectedVersion: command.expectedVersion,
       payload: const <String, dynamic>{},
     );
-    _tasks = _tasks
-        .map(
-          (t) => t.id == command.taskId
-              ? TaskView(
-                  id: t.id,
-                  kind: t.kind,
-                  subjectKind: t.subjectKind,
-                  subjectId: t.subjectId,
-                  subjectLabel: t.subjectLabel,
-                  status: t.status,
-                  version: t.version,
-                  requestId: t.requestId,
-                  assignedToMe: t.assignedToMe,
-                  hasPendingLocalUpdate: true,
-                )
-              : t,
-        )
-        .toList();
-    _emitAll();
+    if (command.mode == _session.appMode) {
+      _tasks = _tasks
+          .map(
+            (t) => t.id == command.taskId
+                ? TaskView(
+                    id: t.id,
+                    kind: t.kind,
+                    subjectKind: t.subjectKind,
+                    subjectId: t.subjectId,
+                    subjectLabel: t.subjectLabel,
+                    status: t.status,
+                    version: t.version,
+                    requestId: t.requestId,
+                    assignedToMe: t.assignedToMe,
+                    hasPendingLocalUpdate: true,
+                  )
+                : t,
+          )
+          .toList();
+      _emitAll();
+    }
     return receipt;
   });
 
@@ -1204,6 +1210,16 @@ class FakeJagaRepository implements JagaRepository {
           );
 
         case Jaga2EventType.helpRequested:
+          if (entry.mode != _session.appMode) {
+            entry.receipt = EventLocalReceipt(
+              eventId: entry.receipt.eventId,
+              type: entry.receipt.type,
+              status: OutboxStatus.reviewRequired,
+              savedAtUtc: entry.receipt.savedAtUtc,
+              bodySha256Hex: entry.receipt.bodySha256Hex,
+            );
+            continue;
+          }
           _helpRequests = _helpRequests
               .map(
                 (r) => r.id == entry.subjectId
@@ -1232,6 +1248,16 @@ class FakeJagaRepository implements JagaRepository {
 
         case Jaga2EventType.taskStarted:
         case Jaga2EventType.taskOutcome:
+          if (entry.mode != _session.appMode) {
+            entry.receipt = EventLocalReceipt(
+              eventId: entry.receipt.eventId,
+              type: entry.receipt.type,
+              status: OutboxStatus.reviewRequired,
+              savedAtUtc: entry.receipt.savedAtUtc,
+              bodySha256Hex: entry.receipt.bodySha256Hex,
+            );
+            continue;
+          }
           final idx = _tasks.indexWhere((t) => t.id == entry.subjectId);
           if (idx == -1) {
             entry.receipt = EventLocalReceipt(
@@ -1303,12 +1329,21 @@ class FakeJagaRepository implements JagaRepository {
             entry.payload['verified_kind'] as String?,
           );
           final siteId = entry.payload['site_id'] as String?;
-          final requiresSite =
-              mappedStatus == WhereaboutsStatus.verifiedShelter ||
-              mappedStatus == WhereaboutsStatus.verifiedAssembly;
-          final validSite =
-              !requiresSite ||
-              (siteId != null && _sites.any((s) => s.id == siteId));
+          final site = siteId == null
+              ? null
+              : _sites.where((s) => s.id == siteId).firstOrNull;
+          final bool validSiteKind = switch (mappedStatus) {
+            WhereaboutsStatus.verifiedShelter =>
+              site != null && site.kind == SiteKind.shelter,
+            WhereaboutsStatus.verifiedAssembly =>
+              site != null && site.kind == SiteKind.assembly,
+            _ => siteId == null || site != null,
+          };
+          final bool validPoskoGrant =
+              _session.role != UserRole.petugasPosko ||
+              siteId == null ||
+              siteId == _poskoGrantedSiteId;
+          final validSite = validSiteKind && validPoskoGrant;
           final validOp =
               _activeOperation != null &&
               entry.mode == _activeOperation!.mode &&
