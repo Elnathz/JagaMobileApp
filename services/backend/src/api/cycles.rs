@@ -243,18 +243,25 @@ async fn ensure_report_version_exists(
     Ok(())
 }
 
-async fn append_cycle_change_tx(
+pub(crate) struct ChangeLogEntry<'a> {
+    pub community_id: Uuid,
+    pub mode: &'a str,
+    pub entity_kind: &'a str,
+    pub entity_id: Uuid,
+    pub op: &'a str,
+    pub entity_version: Option<i64>,
+    pub scope_area_id: Option<Uuid>,
+}
+
+pub(crate) async fn append_community_change_tx(
     tx: &mut Transaction<'_, Postgres>,
-    community_id: Uuid,
-    mode: &str,
-    cycle_id: Uuid,
-    entity_version: i64,
+    entry: ChangeLogEntry<'_>,
 ) -> Result<i64, AppError> {
     sqlx::query(
         "INSERT INTO community_seq (community_id, mode) VALUES ($1, $2) ON CONFLICT (community_id, mode) DO NOTHING",
     )
-    .bind(community_id)
-    .bind(mode)
+    .bind(entry.community_id)
+    .bind(entry.mode)
     .execute(&mut **tx)
     .await?;
 
@@ -266,26 +273,92 @@ async fn append_cycle_change_tx(
         RETURNING next_seq - 1
         "#,
     )
-    .bind(community_id)
-    .bind(mode)
+    .bind(entry.community_id)
+    .bind(entry.mode)
     .fetch_one(&mut **tx)
     .await?;
 
     sqlx::query(
         r#"
-        INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version)
-        VALUES ($1, $2, $3, 'cycle', $4, 'upsert', $5)
+        INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
     )
-    .bind(community_id)
-    .bind(mode)
+    .bind(entry.community_id)
+    .bind(entry.mode)
     .bind(seq)
-    .bind(cycle_id)
-    .bind(entity_version)
+    .bind(entry.entity_kind)
+    .bind(entry.entity_id)
+    .bind(entry.op)
+    .bind(entry.entity_version)
+    .bind(entry.scope_area_id)
     .execute(&mut **tx)
     .await?;
 
     Ok(seq)
+}
+
+pub(crate) struct InboxItemInput<'a> {
+    pub community_id: Uuid,
+    pub mode: &'a str,
+    pub kind: &'a str,
+    pub audience_role: Option<&'a str>,
+    pub audience_membership_id: Option<Uuid>,
+    pub audience_area_id: Option<Uuid>,
+    pub ref_entity_kind: &'a str,
+    pub ref_entity_id: Uuid,
+    pub change_seq: Option<i64>,
+}
+
+pub(crate) async fn append_inbox_item_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    item: InboxItemInput<'_>,
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        INSERT INTO inbox_items (
+            id, community_id, mode, kind, audience_role, audience_membership_id,
+            audience_area_id, ref_entity_kind, ref_entity_id, change_seq
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(item.community_id)
+    .bind(item.mode)
+    .bind(item.kind)
+    .bind(item.audience_role)
+    .bind(item.audience_membership_id)
+    .bind(item.audience_area_id)
+    .bind(item.ref_entity_kind)
+    .bind(item.ref_entity_id)
+    .bind(item.change_seq)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+async fn append_cycle_change_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    community_id: Uuid,
+    mode: &str,
+    cycle_id: Uuid,
+    entity_version: i64,
+) -> Result<i64, AppError> {
+    append_community_change_tx(
+        tx,
+        ChangeLogEntry {
+            community_id,
+            mode,
+            entity_kind: "cycle",
+            entity_id: cycle_id,
+            op: "upsert",
+            entity_version: Some(entity_version),
+            scope_area_id: None,
+        },
+    )
+    .await
 }
 
 async fn append_cycle_inbox_tx(
@@ -295,21 +368,21 @@ async fn append_cycle_inbox_tx(
     cycle_id: Uuid,
     change_seq: i64,
 ) -> Result<(), AppError> {
-    sqlx::query(
-        r#"
-        INSERT INTO inbox_items (id, community_id, mode, kind, ref_entity_kind, ref_entity_id, change_seq)
-        VALUES ($1, $2, $3, 'cycle_change', 'cycle', $4, $5)
-        "#,
+    append_inbox_item_tx(
+        tx,
+        InboxItemInput {
+            community_id,
+            mode,
+            kind: "cycle_change",
+            audience_role: None,
+            audience_membership_id: None,
+            audience_area_id: None,
+            ref_entity_kind: "cycle",
+            ref_entity_id: cycle_id,
+            change_seq: Some(change_seq),
+        },
     )
-    .bind(Uuid::new_v4())
-    .bind(community_id)
-    .bind(mode)
-    .bind(cycle_id)
-    .bind(change_seq)
-    .execute(&mut **tx)
-    .await?;
-
-    Ok(())
+    .await
 }
 
 async fn snapshot_households_for_cycle_tx(

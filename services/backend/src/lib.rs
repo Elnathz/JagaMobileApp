@@ -23,17 +23,22 @@ use crate::{
         accounts::{
             create_account, disable_account, issue_grant, reset_account_password, revoke_grant,
         },
+        assistance::{
+            create_task, list_help_requests, list_tasks, resolve_help_request, review_task,
+        },
         auth::{change_password, login, logout, refresh_session},
         cycles::{close_cycle, get_report_detail, list_reports, open_cycle, supersede_cycle},
         dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
         health::{health, ready},
         public::{list_public_volcanoes, list_volcano_reports},
+        sync::{pull_sync_changes, submit_sync_events},
     },
     app_state::AppState,
 };
 
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_SYNC_BODY_BYTES: usize = 64 * 1024;
 const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
 
 pub fn build_router(state: AppState) -> Router {
@@ -56,7 +61,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cycles/{id}/close", post(close_cycle))
         .route("/api/v1/cycles/{id}/supersede", post(supersede_cycle))
         .route("/api/v1/dashboard", get(get_dashboard))
+        .route("/api/v1/help-requests", get(list_help_requests))
+        .route(
+            "/api/v1/help-requests/{id}/resolve",
+            post(resolve_help_request),
+        )
+        .route("/api/v1/tasks", get(list_tasks).post(create_task))
+        .route("/api/v1/tasks/{id}/review", post(review_task))
+        .route("/api/v1/sync/changes", get(pull_sync_changes))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
+
+    let sync_event_routes = Router::new()
+        .route("/api/v1/sync/events", post(submit_sync_events))
+        .layer(RequestBodyLimitLayer::new(MAX_SYNC_BODY_BYTES));
 
     Router::new()
         .route("/health", get(health))
@@ -67,6 +84,7 @@ pub fn build_router(state: AppState) -> Router {
             get(list_volcano_reports),
         )
         .merge(admin_auth_routes)
+        .merge(sync_event_routes)
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
