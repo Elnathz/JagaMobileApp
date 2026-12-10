@@ -15,6 +15,10 @@ abstract interface class JagaRepository {
     required String deviceLabel,
   });
   Future<AppResult<void>> logout({bool discardPendingConfirmed = false});
+  Future<AppResult<void>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  });
   Future<AppResult<BootstrapSnapshot>> bootstrap();
 
   // --- Guest / Public Catalog (available without login) ---

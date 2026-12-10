@@ -6,25 +6,40 @@ import '../errors/app_failure.dart';
 import '../errors/app_result.dart';
 import '../models/models.dart';
 import '../network/api_client.dart';
+import '../network/auth_api.dart';
+import '../network/auth_session_client.dart';
 import '../network/public_api.dart';
+import '../security/device_key_store.dart';
+import '../security/session_store.dart';
 import 'jaga_repository.dart';
 
 /// Repository backed by a real backend.
 ///
-/// Only the public catalogue slice is wired: `GET /public/volcanoes` and
-/// `GET /public/volcanoes/{id}/reports` are the only endpoints that exist on the
-/// server today. Every scoped/authenticated capability reports
-/// [AppFailureKind.unavailable] instead of inventing data, because returning
-/// fixture rows here would present simulated content as a real server response.
+/// Wired so far: the public catalogue (`GET /public/volcanoes`,
+/// `GET /public/volcanoes/{id}/reports`) and the auth/session lifecycle
+/// (`/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/change-password`,
+/// `/devices/provision`, `/devices/trust`). Anything without a server endpoint
+/// reports [AppFailureKind.unavailable] instead of inventing data, because
+/// returning fixture rows here would present simulated content as a real
+/// server response.
 class HttpJagaRepository implements JagaRepository {
   HttpJagaRepository({
     required ApiClient client,
     required JagaDatabase database,
+    AuthSessionClient? sessionClient,
   }) : _api = PublicApi(client),
-       _cache = PublicCache(database);
+       _cache = PublicCache(database),
+       _sessionClient =
+           sessionClient ??
+           AuthSessionClient(
+             api: AuthApi(client),
+             store: SessionStore(FlutterSecureSecretStore()),
+           );
 
   final PublicApi _api;
   final PublicCache _cache;
+  final AuthSessionClient _sessionClient;
+  bool _restoreAttempted = false;
 
   final _sessionCtrl = StreamController<SessionState>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
@@ -82,6 +97,13 @@ class HttpJagaRepository implements JagaRepository {
 
   @override
   Stream<SessionState> watchSession() async* {
+    if (!_restoreAttempted) {
+      _restoreAttempted = true;
+      final stored = await _sessionClient.restore();
+      if (stored != null) {
+        _session = _sessionClient.toSessionState(stored);
+      }
+    }
     yield _session;
     yield* _sessionCtrl.stream;
   }
@@ -156,16 +178,56 @@ class HttpJagaRepository implements JagaRepository {
     required String username,
     required String password,
     required String deviceLabel,
-  }) async => AppError<SessionState>(_unavailable('Login akun'));
+  }) => guardIo(() async {
+    final result = await _sessionClient.login(
+      username: username,
+      password: password,
+      deviceLabel: deviceLabel,
+    );
+    switch (result) {
+      case AppSuccess<StoredSession>(data: final stored):
+        final state = _sessionClient.toSessionState(stored);
+        _restoreAttempted = true;
+        _emitSession(state);
+        return state;
+      case AppError<StoredSession>(failure: final failure):
+        throw failure;
+    }
+  });
 
   @override
-  Future<AppResult<void>> logout({
-    bool discardPendingConfirmed = false,
-  }) async => AppError<void>(_unavailable('Logout'));
+  Future<AppResult<void>> logout({bool discardPendingConfirmed = false}) =>
+      guardIo(() async {
+        await _sessionClient.logout();
+        _restoreAttempted = true;
+        _emitSession(SessionState.guest(dataMode: _session.dataMode));
+      });
 
+  @override
+  Future<AppResult<void>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) => guardIo(() async {
+    final result = await _sessionClient.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    switch (result) {
+      case AppSuccess<void>():
+        final stored = await _sessionClient.restore();
+        if (stored != null) _emitSession(_sessionClient.toSessionState(stored));
+      case AppError<void>(failure: final failure):
+        throw failure;
+    }
+  });
+
+  /// `GET /bootstrap` is not routed on the server yet. Reporting the gap is
+  /// better than returning a snapshot with a fabricated cursor.
   @override
   Future<AppResult<BootstrapSnapshot>> bootstrap() async =>
-      AppError<BootstrapSnapshot>(_unavailable('Bootstrap akun'));
+      AppError<BootstrapSnapshot>(
+        _unavailable('Bootstrap akun (endpoint /bootstrap belum ada)'),
+      );
 
   @override
   Future<AppResult<void>> markInboxRead(String itemId) async =>

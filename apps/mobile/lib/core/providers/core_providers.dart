@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../config/app_config.dart';
 import '../database/jaga_database.dart';
+import '../errors/app_result.dart';
 import '../maps/location_service.dart';
 import '../models/models.dart';
 import '../network/api_client.dart';
@@ -49,6 +50,29 @@ final jagaRepositoryProvider = Provider<JagaRepository>((ref) {
   ref.onDispose(repo.dispose);
   return repo;
 });
+
+/// Pick this up from the app shell to satisfy `PasswordChangeHandler`:
+///
+/// ```dart
+/// JagaApp(passwordChangeHandler: ref.watch(passwordChangeHandlerProvider))
+/// ```
+///
+/// The signature is intentionally identical to the presentation typedef, so no
+/// adapter is needed and the UI never talks to HTTP directly.
+final passwordChangeHandlerProvider =
+    Provider<
+      Future<AppResult<void>> Function({
+        required String currentPassword,
+        required String newPassword,
+      })
+    >((ref) {
+      final repository = ref.watch(jagaRepositoryProvider);
+      return ({required String currentPassword, required String newPassword}) =>
+          repository.changePassword(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+          );
+    });
 
 final sessionProvider = StreamProvider<SessionState>((ref) {
   return ref.watch(jagaRepositoryProvider).watchSession();

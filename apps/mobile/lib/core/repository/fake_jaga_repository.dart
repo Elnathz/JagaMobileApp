@@ -772,6 +772,45 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  Future<AppResult<void>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) => guardIo(() async {
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Ganti kata sandi memerlukan koneksi internet.',
+      );
+    }
+    if (!_session.isAuthenticated) throw AppFailure.unauthorized();
+    if (newPassword.length < 12 || newPassword == currentPassword) {
+      throw AppFailure.validation(
+        code: 'INVALID_NEW_PASSWORD',
+        userMessage:
+            'Kata sandi baru minimal 12 karakter dan harus berbeda dari sandi sementara.',
+      );
+    }
+    _session = SessionState(
+      role: _session.role,
+      dataMode: _session.dataMode,
+      appMode: _session.appMode,
+      accountId: _session.accountId,
+      membershipId: _session.membershipId,
+      communityId: _session.communityId,
+      communityLabel: _session.communityLabel,
+      areaId: _session.areaId,
+      deviceId: _session.deviceId,
+      keyId: _session.keyId,
+      leaseId: _session.leaseId,
+      scopeEpoch: _session.scopeEpoch,
+      mustChangePassword: false,
+      leaseStatus: _session.leaseStatus,
+      leaseExpiresAtUtc: _session.leaseExpiresAtUtc,
+      capabilities: _session.capabilities,
+    );
+    _emitAll();
+  });
+
+  @override
   Future<AppResult<BootstrapSnapshot>> bootstrap() => guardIo(() async {
     if (simulateOffline) throw AppFailure.offline();
     final now = DateTime.now().toUtc();

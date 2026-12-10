@@ -1,4 +1,5 @@
 import '../errors/app_failure.dart';
+import '../models/models.dart';
 import 'api_client.dart';
 
 /// Opaque token pair returned by `POST /auth/login` and `POST /auth/refresh`.
@@ -34,6 +35,8 @@ class AuthSession {
     required this.mustChangePassword,
     required this.deviceRegistered,
     required this.tokens,
+    required this.dataMode,
+    required this.scopeEpoch,
     this.membershipId,
     this.communityId,
     this.role,
@@ -45,6 +48,8 @@ class AuthSession {
   final bool mustChangePassword;
   final bool deviceRegistered;
   final AuthTokens tokens;
+  final DataMode dataMode;
+  final int scopeEpoch;
   final String? membershipId;
   final String? communityId;
   final String? role;
@@ -150,7 +155,7 @@ class AuthApi {
         'device_label': ?deviceLabel,
       },
     );
-    return _toSession(_asObject(envelope.data));
+    return _toSession(envelope);
   }
 
   Future<AuthSession> refresh({required String refreshToken}) async {
@@ -158,7 +163,7 @@ class AuthApi {
       '/api/v1/auth/refresh',
       body: {'refresh_token': refreshToken},
     );
-    return _toSession(_asObject(envelope.data));
+    return _toSession(envelope);
   }
 
   /// Returns the server's `must_change_password` after the change. A caller must
@@ -255,11 +260,14 @@ class AuthApi {
       failure.kind == AppFailureKind.forbidden &&
       failure.code == 'PASSWORD_CHANGE_REQUIRED';
 
-  AuthSession _toSession(Map<String, dynamic> data) {
+  AuthSession _toSession(ApiEnvelope envelope) {
+    final data = _asObject(envelope.data);
     return AuthSession(
       accountId: _requiredString(data, 'account_id'),
       mustChangePassword: _requiredBool(data, 'must_change_password'),
       deviceRegistered: _requiredBool(data, 'device_registered'),
+      dataMode: _toDataMode(envelope.dataMode),
+      scopeEpoch: _scopeEpochOf(envelope),
       membershipId: _optionalString(data, 'membership_id'),
       communityId: _optionalString(data, 'community_id'),
       role: _optionalString(data, 'role'),
@@ -277,6 +285,25 @@ class AuthApi {
   Map<String, dynamic> _asObject(Object? value) {
     if (value is! Map) throw AppFailure.malformedPayload();
     return Map<String, dynamic>.from(value);
+  }
+
+  /// The server owns the data mode; the app must never assume fixture or live.
+  DataMode _toDataMode(String? wire) {
+    switch (wire) {
+      case 'live':
+        return DataMode.live;
+      case 'fixture':
+        return DataMode.fixture;
+      default:
+        throw AppFailure.malformedPayload();
+    }
+  }
+
+  int _scopeEpochOf(ApiEnvelope envelope) {
+    final raw = envelope.meta['scope_epoch'];
+    if (raw == null) return 0;
+    if (raw is! int) throw AppFailure.malformedPayload();
+    return raw;
   }
 
   List<Map<String, dynamic>> _asList(Object? value) {
