@@ -8,16 +8,17 @@ import 'auth_api.dart';
 /// Owns the login lifecycle: server call, device provisioning, durable session,
 /// single-flight refresh, and role mapping.
 ///
-/// Ordering rules enforced here rather than in the UI:
+/// Concurrency rules enforced here rather than in the UI:
 /// - the password gate comes **first**: provisioning is skipped while
 ///   `must_change_password` is set, because the server rejects
-///   `/devices/provision` with `403 PASSWORD_CHANGE_REQUIRED` in that state.
-///   A gated session is stored with no lease so private scope stays locked;
-/// - provisioning runs after the gate clears, and a failed provision leaves the
-///   session gate-cleared but lease-less (fail closed, recoverable via login);
-/// - refresh runs at most once concurrently and is bound to a generation
-///   counter, so a response that lands after logout or an account switch is
-///   discarded instead of resurrecting a dead session.
+///   `/devices/provision` with `403 PASSWORD_CHANGE_REQUIRED` in that state;
+/// - every operation that can mutate the stored session bumps a generation
+///   counter **at start**. Any completion — success *or* failure — is only
+///   allowed to touch the store while its generation is still current, so a
+///   delayed refresh from a signed-out account cannot resurrect it and cannot
+///   erase a session that a newer login just wrote;
+/// - at most one refresh runs at a time, and a finishing refresh only clears its
+///   own in-flight slot.
 class AuthSessionClient {
   AuthSessionClient({
     required AuthApi api,
@@ -36,28 +37,51 @@ class AuthSessionClient {
   Future<StoredSession>? _refreshInFlight;
   int _generation = 0;
 
+  /// Starts a session-mutating operation and returns its generation.
+  int _beginMutation() => ++_generation;
+
+  /// Throws when [generation] is no longer the active one, which means another
+  /// login, logout, or password change already took over the session.
+  void _requireCurrent(int generation) {
+    if (generation != _generation) {
+      throw AppFailure.conflict(
+        code: 'SESSION_CHANGED',
+        userMessage: 'Sesi sudah berubah. Muat ulang aplikasi.',
+      );
+    }
+  }
+
   Future<AppResult<StoredSession>> login({
     required String username,
     required String password,
     String? deviceLabel,
   }) async {
     return guardIo(() async {
+      // Bump before the request: an in-flight refresh belonging to the previous
+      // session is now stale and must not write anything.
+      final generation = _beginMutation();
+      _refreshInFlight = null;
+
       final auth = await _api.login(
         username: username,
         password: password,
         deviceLabel: deviceLabel,
       );
+      _requireCurrent(generation);
+
       // Clear any previous session first so a failed provision cannot leave a
       // half-valid account behind.
       await _store.clear();
-      _generation++;
-      _refreshInFlight = null;
-
       var session = _toStored(auth, now: DateTime.now().toUtc());
       if (!auth.deviceRegistered && !auth.mustChangePassword) {
-        session = await _provision(session, deviceLabel: deviceLabel);
+        session = await _provision(
+          session,
+          deviceLabel: deviceLabel,
+          generation: generation,
+        );
       }
 
+      _requireCurrent(generation);
       assertSessionPersistable(session);
       await _store.save(session);
       return session;
@@ -81,13 +105,16 @@ class AuthSessionClient {
     required String newPassword,
   }) async {
     return guardIo(() async {
+      final generation = _beginMutation();
       final session = await _requireSession();
       final stillGated = await _api.changePassword(
         currentPassword: currentPassword,
         newPassword: newPassword,
         accessToken: session.accessToken,
       );
-      var updated = session.copyWith(mustChangePassword: stillGated);
+      _requireCurrent(generation);
+
+      final updated = session.copyWith(mustChangePassword: stillGated);
       // Persist the gate state first: if provisioning fails afterwards, the
       // stored session must still reflect what the server decided.
       await _store.save(updated);
@@ -98,8 +125,13 @@ class AuthSessionClient {
         );
       }
       if (updated.leaseId == null) {
-        updated = await _provision(updated, deviceLabel: null);
-        await _store.save(updated);
+        final provisioned = await _provision(
+          updated,
+          deviceLabel: null,
+          generation: generation,
+        );
+        _requireCurrent(generation);
+        await _store.save(provisioned);
       }
     });
   }
@@ -108,7 +140,7 @@ class AuthSessionClient {
     final session = await _store.read();
     // Invalidate any in-flight refresh before clearing, so a late response
     // cannot write the old session back.
-    _generation++;
+    _beginMutation();
     _refreshInFlight = null;
     await _store.clear();
     if (session == null) return;
@@ -140,18 +172,25 @@ class AuthSessionClient {
   Future<StoredSession> _refreshOnce() {
     final pending = _refreshInFlight;
     if (pending != null) return pending;
-    final attempt = _performRefresh().whenComplete(
-      () => _refreshInFlight = null,
-    );
+    final attempt = _performRefresh();
     _refreshInFlight = attempt;
+    // Only clear our own slot: a newer refresh may already have replaced it.
+    // `.ignore()` keeps the derived future from reporting an unhandled error;
+    // the original attempt still delivers its failure to the caller.
+    attempt.whenComplete(() {
+      if (identical(_refreshInFlight, attempt)) _refreshInFlight = null;
+    }).ignore();
     return attempt;
   }
 
   Future<StoredSession> _performRefresh() async {
+    // Not a mutation: refreshing must not invalidate itself. It is bound to the
+    // generation it started under.
     final generation = _generation;
     final session = await _requireSession();
     final now = DateTime.now().toUtc();
     if (session.refreshExpiresAtUtc.isBefore(now)) {
+      _requireCurrent(generation);
       await _store.clear();
       throw AppFailure.unauthorized();
     }
@@ -160,21 +199,17 @@ class AuthSessionClient {
     try {
       auth = await _api.refresh(refreshToken: session.refreshToken);
     } on AppFailure catch (failure) {
-      // A revoked key or a reused token family cannot be recovered by retrying:
-      // drop the session so the app returns to the login screen.
+      // Only the session that started this refresh may be invalidated. A stale
+      // response from account A must not erase account B's session.
       if (failure.code == 'KEY_REVOKED' || failure.code == 'TOKEN_REUSED') {
-        _generation++;
+        _requireCurrent(generation);
+        _beginMutation();
         await _store.clear();
       }
       rethrow;
     }
 
-    if (generation != _generation) {
-      throw AppFailure.conflict(
-        code: 'SESSION_CHANGED',
-        userMessage: 'Sesi sudah berubah. Muat ulang aplikasi.',
-      );
-    }
+    _requireCurrent(generation);
 
     final refreshed = _toStored(auth, now: DateTime.now().toUtc());
     final sameScope =
@@ -191,6 +226,7 @@ class AuthSessionClient {
           )
         : refreshed;
 
+    _requireCurrent(generation);
     await _store.save(next);
     return next;
   }
@@ -204,6 +240,7 @@ class AuthSessionClient {
   Future<StoredSession> _provision(
     StoredSession session, {
     required String? deviceLabel,
+    required int generation,
   }) async {
     final material = await _deviceKeys.loadOrCreate();
     final lease = await _api.provisionDevice(
@@ -212,6 +249,7 @@ class AuthSessionClient {
       accessToken: session.accessToken,
       label: deviceLabel,
     );
+    _requireCurrent(generation);
     return session.copyWith(
       leaseId: lease.leaseId,
       leaseExpiresAtUtc: lease.expiresAtUtc,

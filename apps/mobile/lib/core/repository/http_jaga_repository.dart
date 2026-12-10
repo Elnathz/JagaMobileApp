@@ -261,14 +261,18 @@ class HttpJagaRepository implements JagaRepository {
       currentPassword: currentPassword,
       newPassword: newPassword,
     );
+    // Emit whatever the store now holds, even on failure: the server may have
+    // cleared the password gate while device provisioning failed, and the UI
+    // must show the locked state instead of a stale "change password" screen.
+    final stored = await _sessionClient.restore();
+    if (stored != null) {
+      _emitSession(
+        _sessionClient.toSessionState(stored, leaseVerifiedOnline: true),
+      );
+    }
     switch (result) {
       case AppSuccess<void>():
-        final stored = await _sessionClient.restore();
-        if (stored != null) {
-          _emitSession(
-            _sessionClient.toSessionState(stored, leaseVerifiedOnline: true),
-          );
-        }
+        return;
       case AppError<void>(failure: final failure):
         throw failure;
     }
