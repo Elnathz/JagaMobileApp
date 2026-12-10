@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
@@ -32,6 +33,7 @@ class OnboardingEntranceScreen extends StatefulWidget {
 class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
+  Timer? _startTimer;
   bool _started = false;
 
   @override
@@ -39,7 +41,7 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1750),
+      duration: const Duration(milliseconds: 2050),
     );
     _ctrl.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
@@ -60,13 +62,19 @@ class _OnboardingEntranceScreenState extends State<OnboardingEntranceScreen>
     if (JagaMotionScope.isReduced(context)) {
       _ctrl.value = 1.0;
       widget.onAnimationComplete?.call();
-    } else {
-      _ctrl.forward();
+      return;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _startTimer = Timer(const Duration(milliseconds: 180), () {
+        if (mounted) _ctrl.forward();
+      });
+    });
   }
 
   @override
   void dispose() {
+    _startTimer?.cancel();
     _ctrl.dispose();
     super.dispose();
   }
