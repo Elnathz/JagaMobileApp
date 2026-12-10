@@ -1,4 +1,4 @@
-# JAGA v0.5 — Verification & acceptance plan
+# JAGA v0.6 — Verification & acceptance plan
 10 Dec 2026. All tests PLANNED, none passed by this document. Run fixture-only automated/physical tests on own environment; no scanning or load tests against MAGMA or Pulih. Use synthetic Desa Contoh, 2 RT, 12 households, 24 people, 16 targets, 7 household ack; 10 shelter + 2 assembly + 1 departed + 1 self-reported transit + 2 unknown, 2 help, 3 tasks. Capture SHA, OS/device, mode, date, command, observed vs expected, screenshot/log with no PII, reviewer, WBS. On failure open/reuse issue and rereview PR. 
 
 | ID | Scenario / steps | Expected / evidence | PIC |
@@ -17,7 +17,7 @@
 | T12 | Rapid search household with 4 persons; select only 2 observed, repeat, partial failure; visitor unlisted | each distinct signed event; partial statuses, idempotent; no entry barrier; measure usability actual time | All |
 | T13 | Person reports elsewhere, officer verifies approved method, checkout, later transfer/arrival | report separate, checkout not arrival, latest verified timestamp, one active stay and historical arrival separate | Iqbal/Satria |
 | T14 | Two devices offline verify same person different sites; sync reversed order and duplicate | both immutable evidence, disputed bucket, no LWW/double count, authorized review correction | All |
-| T15 | Unknown capacity, close occupied posko, inaccessible facility, stale status | unknown not 0, closure warning, no reroute, capacity/time source and visitors separate | Farros/Iqbal |
+| T15 | Unknown capacity, close occupied posko, inaccessible facility, stale status | unknown not 0, closure warning, destination invalidated, no automatic relocation, capacity/time source and visitors separate | Farros/Iqbal |
 | T16 | Unknown whereabouts, unmet need assigned, outcome then review, reopen | one active case per reason, PIC, assignment not resolution, no automatic hazardous dispatch | All |
 | T17 | Unlisted visitor arrives; duplicate temporary case and match candidate | care not blocked, no auto merge or denominator increase, authorized review/amendment | All |
 | T18 | Airplane before operation, valid contingency lease, provisional obs + restart + relay, mapping online; expired lease paper | record durable original hash, no authoritative operation/count until approval; paper provenance | All |
@@ -38,4 +38,22 @@
 | T33 | Light/dark, 320dp/390dp, 200% text, tap targets, screen reader, keyboard, reduced motion | no critical clipping, semantic labels and contrast; actual device screenshots | Farros/Satria |
 | T34 | Inject IO exception, SQL rollback, 401/403/409/422/429/503, malformed JSON, map failure | typed error, no false success, pending remains, retry only transient, no stack/secret | All |
 
-Critical demonstration: T04/05/06 → T08/09/23 → T12/13/14/18/19 → T26/27 → T32/33. Other P0 remain target, record unmet acceptance. Measure cold start target <=3s, PSS <=120MB idle, APK per ABI <=25MB, core response <=50KB/page, map storage separately; these are targets, not results. Test actual Android device, conditional iOS only if Mac/SDK verified. On shared host use only approved resource test and stop if Pulih impact. No user data or upstream secrets in evidence. 
+Critical demonstration: T04/05/06 → T08/09/23 → T12/13/14/18/19 → T26/27 → T32/33. Other P0 remain target, record unmet acceptance. Measure cold start target <=3s, PSS <=120MB idle, APK per ABI <=25MB, core response <=50KB/page, map storage separately; these are targets, not results. Test actual Android device, conditional iOS only if Mac/SDK verified. On shared host use only approved resource test and stop if Pulih impact. No user data or upstream secrets in evidence.
+
+## v0.6 regression and acceptance (new tests, not executed)
+| ID | Scenario | Required result | Owner |
+|---|---|---|---|
+| T35 | Directed synthetic graph A–B–D vs A–C–D; wrong direction/profile; closed destination | shortest eligible path only; stable edge list/geometry; reject incompatible destination/profile | Iqbal |
+| T36 | GPS denied/inaccurate/off-graph; nearest node across obstruction; map unavailable | manual verified node or no route; no artificial connector, no stored location | Satria/Farros |
+| T37 | Duplicate report UUID, mismatched segment/area/mode, unauthorized guest | idempotent receipt, scope+validation reject, no official closure from pending | Iqbal |
+| T38 | Report credible pending, false/rejected, conflicting verify with stale version | caution suppresses affected route where applicable; audit, CAS conflict, no false official restriction | Iqbal/Farros |
+| T39 | Close B–D and then C–D; restore after review; TTL expires | invalidation→800m alternative then NO_ROUTE; expiry not OPEN; explicit reopen only | All |
+| T40 | Route computed during concurrent closure or graph publication | version mismatch rejected/recomputed, old path marked invalid; no stale recommendation | Iqbal/Satria |
+| T41 | SSE disconnect, duplicated hint, foreground return, offline/cache restart | durable pull, last-known labels, pending drafts preserved only if implementation verified; no fresh offline claim | Satria |
+| T42 | Cross-account/RT/community, drill vs operational, fixture vs live road and recovery | no shared private projection, restriction or counter; no real fixture fallback | All |
+| T43 | Operation close while help unresolved, authority return recorded separately | case survives; checkout != return; no automatic resolution or safety claim | Iqbal/Farros |
+| T44 | Assign, resolve, reopen recovery case; duplicate/stale version | audit and CAS; scope enforced, reason/evidence; original help linkage retained | Iqbal |
+| T45 | Summary mixed statuses, missing denominator, small groups, external export | accurate disjoint counts and independent needs; N/A, as-of, suppression, no PII | All |
+| T46 | New UI51–60 in light/dark 320dp/200%, stale/denied/no-route/map/list, simulated fixture | no clipping, accessible icons+text, persistent SIMULASI and authority disclaimer | Farros/Satria |
+| T47 | Graph import source/permission, load test only own fixture, package license, real device E2E | source/authority gate or demo synthetic; exact SHA and measured resource/latency, no MAGMA stress | All |
+All new tests PENDING at documentation update. Do not treat author reports on existing PRs as evidence for v0.6. Release claim only for tested slices. For live route publication G21/22/23 plus existing privacy/SOP/MAGMA gates; no stale or simulated route as real advice.
