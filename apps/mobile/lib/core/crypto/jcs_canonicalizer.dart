@@ -85,7 +85,15 @@ class JcsCanonicalizer {
           userMessage: 'Nilai angka tidak valid untuk canonical JSON.',
         );
       }
-      out.write(jsonEncode(value));
+      if (value == 0) {
+        out.write('0');
+        return;
+      }
+      if (value == value.truncateToDouble() && value.abs() < 1e21) {
+        out.write(value.toStringAsFixed(0));
+        return;
+      }
+      out.write(value.toString());
       return;
     }
     if (value is String) {

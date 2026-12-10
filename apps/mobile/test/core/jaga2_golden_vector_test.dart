@@ -9,17 +9,33 @@ import 'package:jaga_mobile/core/core.dart';
 class _FailingWriteSecretStore implements SecretKeyStore {
   final InMemorySecretStore inner = InMemorySecretStore();
   bool failNextWrite = false;
+  int activeWrites = 0;
+  int maxConcurrentWrites = 0;
+  Duration writeDelay = Duration.zero;
+  final List<String> writtenPayloads = <String>[];
 
   @override
   Future<String?> read(String key) => inner.read(key);
 
   @override
   Future<void> write(String key, String value) async {
-    if (failNextWrite) {
-      failNextWrite = false;
-      throw AppFailure.storageFailure(userMessage: 'simulated write failure');
+    activeWrites++;
+    if (activeWrites > maxConcurrentWrites) {
+      maxConcurrentWrites = activeWrites;
     }
-    return inner.write(key, value);
+    try {
+      if (writeDelay > Duration.zero) {
+        await Future<void>.delayed(writeDelay);
+      }
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw AppFailure.storageFailure(userMessage: 'simulated write failure');
+      }
+      writtenPayloads.add(value);
+      await inner.write(key, value);
+    } finally {
+      activeWrites--;
+    }
   }
 
   @override
@@ -232,6 +248,81 @@ void main() {
           rotated.publicKeyBase64Url,
           isNot(results[0].publicKeyBase64Url),
         );
+
+        // Concurrent rotate() calls must execute strictly serially via mutex queue
+        store.writeDelay = const Duration(milliseconds: 25);
+        store.maxConcurrentWrites = 0;
+        store.writtenPayloads.clear();
+
+        final concurrentRotates = await Future.wait([
+          manager.rotate(),
+          manager.rotate(),
+          manager.rotate(),
+        ]);
+        expect(store.maxConcurrentWrites, 1);
+        expect(store.writtenPayloads.length, 3);
+        expect({for (final r in concurrentRotates) r.keyId}.length, 3);
+
+        final afterConcurrent = await manager.loadOrCreate();
+        expect(afterConcurrent.keyId, concurrentRotates.last.keyId);
+        expect(
+          afterConcurrent.publicKeyBase64Url,
+          concurrentRotates.last.publicKeyBase64Url,
+        );
+      },
+    );
+
+    test(
+      'JcsCanonicalizer formats RFC 8785 edge numbers (-0.0, 1.0, exponents, safe integers) and rejects non-finite floats',
+      () {
+        expect(
+          JcsCanonicalizer.canonicalizeToString(<String, dynamic>{
+            'negZero': -0.0,
+            'posZero': 0.0,
+            'wholeFloat': 1.0,
+            'negWhole': -42.0,
+            'decimal': 0.1,
+            'smallExp': 1e-7,
+            'largeExp': 1e21,
+            'maxSafeInt': 9007199254740991,
+            'minSafeInt': -9007199254740991,
+          }),
+          '{"decimal":0.1,"largeExp":1e+21,"maxSafeInt":9007199254740991,"minSafeInt":-9007199254740991,"negWhole":-42,"negZero":0,"posZero":0,"smallExp":1e-7,"wholeFloat":1}',
+        );
+
+        // Non-canonical float like 1.0 or -0 must be rejected on strict canonical decode
+        expect(
+          () => JcsCanonicalizer.decodeStrictCanonicalObject(
+            utf8.encode('{"v":1.0}'),
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'NON_CANONICAL_JSON',
+            ),
+          ),
+        );
+
+        // Non-finite numbers rejected fail-closed
+        for (final bad in <double>[
+          double.nan,
+          double.infinity,
+          double.negativeInfinity,
+        ]) {
+          expect(
+            () => JcsCanonicalizer.canonicalizeToBytes(<String, dynamic>{
+              'v': bad,
+            }),
+            throwsA(
+              isA<AppFailure>().having(
+                (f) => f.code,
+                'code',
+                'NON_FINITE_NUMBER',
+              ),
+            ),
+          );
+        }
       },
     );
   });

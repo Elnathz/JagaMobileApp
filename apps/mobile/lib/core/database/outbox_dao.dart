@@ -197,18 +197,26 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
       }
 
       if (existingReceipt != null) {
+        final incomingChangeSeq = receipt.changeSeq.present
+            ? receipt.changeSeq.value
+            : null;
+        final incomingResourceVersion = receipt.resourceVersion.present
+            ? receipt.resourceVersion.value
+            : null;
         final isExactDuplicate =
             existingReceipt.bodySha256Hex == receipt.bodySha256Hex.value &&
             existingReceipt.result == receipt.result.value &&
             existingReceipt.applied == receipt.applied.value &&
-            existingReceipt.code == receipt.code.value;
+            existingReceipt.code == receipt.code.value &&
+            existingReceipt.changeSeq == incomingChangeSeq &&
+            existingReceipt.resourceVersion == incomingResourceVersion;
         if (isExactDuplicate) {
           return;
         }
         throw AppFailure.conflict(
           code: 'TERMINAL_RECEIPT_CONFLICT',
           userMessage:
-              'Receipt terminal sudah tercatat dan tidak boleh ditimpa.',
+              'Receipt terminal sudah tercatat dengan metadata berbeda dan tidak boleh ditimpa.',
         );
       }
 
@@ -252,15 +260,47 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     });
   }
 
-  /// Removes `awaitingPull` overlays once the scoped pull cursor reaches the
-  /// corresponding accepted receipt's `changeSeq`.
+  /// Removes `awaitingPull` overlays after authoritative projections and cursor
+  /// have been verified for the exact `(accountId, mode, expectedScopeEpoch)`.
+  ///
+  /// - `accepted` with `applied=false` (no-op) may clear once pull/bootstrap for
+  ///   matching scope commits.
+  /// - `accepted` with `applied=true` and non-null `changeSeq` clears only when
+  ///   `appliedChangeSeq >= receipt.changeSeq` (or explicit [bootstrapVerified]).
+  /// - `accepted` with `applied=true` and `changeSeq == null` NEVER clears on a
+  ///   regular seq pull; it remains `awaitingPull` until [bootstrapVerified].
   Future<int> clearSyncedOverlaysAfterPull({
     required String accountId,
     required String mode,
-    required int appliedChangeSeq,
+    required int expectedScopeEpoch,
+    int? appliedChangeSeq,
+    bool bootstrapVerified = false,
+    String? expectedCommunityId,
   }) {
     _assertValidMode(mode);
+    if (appliedChangeSeq != null && appliedChangeSeq < 0) {
+      throw AppFailure.validation(
+        code: 'INVALID_CHANGE_SEQ',
+        userMessage: 'Urutan perubahan pull tidak valid.',
+      );
+    }
     return transaction(() async {
+      final syncMeta =
+          await (select(syncMetas)..where(
+                (t) => t.accountId.equals(accountId) & t.mode.equals(mode),
+              ))
+              .getSingleOrNull();
+      if (syncMeta == null ||
+          syncMeta.scopeEpoch != expectedScopeEpoch ||
+          (expectedCommunityId != null &&
+              syncMeta.communityId != expectedCommunityId)) {
+        throw AppFailure.conflict(
+          code: 'SCOPE_EPOCH_MISMATCH',
+          userMessage:
+              'Epoch atau cakupan sinkronisasi tidak cocok; overlay tetap dipertahankan.',
+        );
+      }
+
       final candidates =
           await (select(localOverlays)..where(
                 (t) =>
@@ -275,10 +315,21 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
         final receipt = await (select(
           eventReceipts,
         )..where((r) => r.eventId.equals(overlay.eventId))).getSingleOrNull();
-        if (receipt != null &&
-            receipt.result == 'accepted' &&
-            (receipt.changeSeq == null ||
-                receipt.changeSeq! <= appliedChangeSeq)) {
+        if (receipt == null || receipt.result != 'accepted') {
+          continue;
+        }
+        final bool canClear;
+        if (!receipt.applied) {
+          canClear = bootstrapVerified || appliedChangeSeq != null;
+        } else if (receipt.changeSeq != null) {
+          canClear =
+              bootstrapVerified ||
+              (appliedChangeSeq != null &&
+                  receipt.changeSeq! <= appliedChangeSeq);
+        } else {
+          canClear = bootstrapVerified;
+        }
+        if (canClear) {
           cleared += await (delete(
             localOverlays,
           )..where((t) => t.eventId.equals(overlay.eventId))).go();
@@ -288,37 +339,70 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     });
   }
 
-  /// Lists all pending or relayed events for [accountId] ordered by creation time.
+  /// Atomically commits authoritative projections, scoped pull cursor/epoch,
+  /// and eligible `awaitingPull` overlay cleanup in one SQLite transaction.
+  Future<int> commitCursorAndClearOverlaysAtomic({
+    required SyncMetasCompanion syncMeta,
+    int? appliedChangeSeq,
+    bool bootstrapVerified = false,
+    Future<void> Function()? applyProjections,
+  }) {
+    final mode = syncMeta.mode.present ? syncMeta.mode.value : 'operational';
+    _assertValidMode(mode);
+    final accountId = syncMeta.accountId.value;
+    final communityId = syncMeta.communityId.value;
+    final scopeEpoch = syncMeta.scopeEpoch.present
+        ? syncMeta.scopeEpoch.value
+        : 0;
+
+    return transaction(() async {
+      if (applyProjections != null) {
+        await applyProjections();
+      }
+      await into(syncMetas).insertOnConflictUpdate(syncMeta);
+      return clearSyncedOverlaysAfterPull(
+        accountId: accountId,
+        mode: mode,
+        expectedScopeEpoch: scopeEpoch,
+        appliedChangeSeq: appliedChangeSeq,
+        bootstrapVerified: bootstrapVerified,
+        expectedCommunityId: communityId,
+      );
+    });
+  }
+
+  /// Lists all pending or relayed events for [accountId] within explicit [mode]
+  /// ordered by creation time.
   Future<List<OutboxEvent>> listPendingForAccount(
     String accountId, {
-    String? mode,
+    required String mode,
   }) {
-    if (mode != null) _assertValidMode(mode);
+    _assertValidMode(mode);
     return (select(outboxEvents)
-          ..where((t) {
-            final base =
+          ..where(
+            (t) =>
                 t.accountId.equals(accountId) &
+                t.mode.equals(mode) &
                 (t.status.equals(OutboxStatus.pending.name) |
-                    t.status.equals(OutboxStatus.relayed.name));
-            return mode == null ? base : (base & t.mode.equals(mode));
-          })
+                    t.status.equals(OutboxStatus.relayed.name)),
+          )
           ..orderBy([(t) => OrderingTerm.asc(t.localCreatedAtUtc)]))
         .get();
   }
 
   Stream<List<OutboxEvent>> watchPendingForAccount(
     String accountId, {
-    String? mode,
+    required String mode,
   }) {
-    if (mode != null) _assertValidMode(mode);
+    _assertValidMode(mode);
     return (select(outboxEvents)
-          ..where((t) {
-            final base =
+          ..where(
+            (t) =>
                 t.accountId.equals(accountId) &
+                t.mode.equals(mode) &
                 (t.status.equals(OutboxStatus.pending.name) |
-                    t.status.equals(OutboxStatus.relayed.name));
-            return mode == null ? base : (base & t.mode.equals(mode));
-          })
+                    t.status.equals(OutboxStatus.relayed.name)),
+          )
           ..orderBy([(t) => OrderingTerm.asc(t.localCreatedAtUtc)]))
         .watch();
   }

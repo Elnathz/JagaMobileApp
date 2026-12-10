@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -71,7 +72,7 @@ class DeviceKeyMaterial {
 }
 
 /// Manages per-installation Ed25519 device keys in OS secure storage as a single
-/// atomic JSON record with single-flight locking across load/rotate calls.
+/// atomic JSON record with serialized mutex execution across load/rotate calls.
 class DeviceKeyManager {
   DeviceKeyManager(this._store);
 
@@ -80,37 +81,33 @@ class DeviceKeyManager {
   static final Ed25519 _ed25519 = Ed25519();
 
   final SecretKeyStore _store;
-  Future<DeviceKeyMaterial>? _inFlight;
+  Future<void> _queueTail = Future<void>.value();
+  Future<DeviceKeyMaterial>? _activeLoad;
 
-  Future<DeviceKeyMaterial> _runSingleFlight(
-    Future<DeviceKeyMaterial> Function() op,
-  ) {
-    final active = _inFlight;
-    if (active != null) {
-      return active.then((_) => op(), onError: (_) => op());
-    }
-    late final Future<DeviceKeyMaterial> created;
-    created = op().whenComplete(() {
-      if (identical(_inFlight, created)) {
-        _inFlight = null;
+  Future<T> _enqueueExclusive<T>(Future<T> Function() op) {
+    final previous = _queueTail;
+    final gate = Completer<void>();
+    _queueTail = gate.future;
+    return previous.then((_) => op(), onError: (_) => op()).whenComplete(() {
+      if (!gate.isCompleted) {
+        gate.complete();
       }
     });
-    _inFlight = created;
-    return created;
   }
 
   /// Loads the existing per-install Ed25519 keypair or generates a new one once.
+  /// Concurrent `loadOrCreate()` calls coalesce onto a single serialized run.
   Future<DeviceKeyMaterial> loadOrCreate() {
-    final active = _inFlight;
+    final active = _activeLoad;
     if (active != null) return active;
 
     late final Future<DeviceKeyMaterial> created;
-    created = _loadOrCreateInternal().whenComplete(() {
-      if (identical(_inFlight, created)) {
-        _inFlight = null;
+    created = _enqueueExclusive(_loadOrCreateInternal).whenComplete(() {
+      if (identical(_activeLoad, created)) {
+        _activeLoad = null;
       }
     });
-    _inFlight = created;
+    _activeLoad = created;
     return created;
   }
 
@@ -146,8 +143,9 @@ class DeviceKeyManager {
   }
 
   /// Generates a brand-new Ed25519 keypair and fresh UUID `key_id` written
-  /// atomically as one secure-storage record. Never reuses an old `key_id`.
-  Future<DeviceKeyMaterial> rotate() => _runSingleFlight(_rotateInternal);
+  /// atomically as one secure-storage record, strictly serialized by mutex queue.
+  /// Never reuses an old `key_id`.
+  Future<DeviceKeyMaterial> rotate() => _enqueueExclusive(_rotateInternal);
 
   Future<DeviceKeyMaterial> _rotateInternal() async {
     final keyPair = await _ed25519.newKeyPair();

@@ -251,6 +251,7 @@ void main() {
         expect(
           (await db2.outboxDao.listPendingForAccount(
             account1,
+            mode: 'operational',
           )).first.retryCount,
           1,
         );
@@ -264,16 +265,85 @@ void main() {
           code: 'OK',
           serverReceivedAtUtc: now.add(const Duration(minutes: 2)),
           changeSeq: const Value(27),
+          resourceVersion: const Value(3),
         );
         await db2.outboxDao.applyServerReceiptAtomic(receipt: acceptedReceipt);
 
-        expect(await db2.outboxDao.listPendingForAccount(account1), isEmpty);
+        expect(
+          await db2.outboxDao.listPendingForAccount(
+            account1,
+            mode: 'operational',
+          ),
+          isEmpty,
+        );
         final overlaysAfterAccept = await db2.select(db2.localOverlays).get();
         expect(overlaysAfterAccept.length, 1);
         expect(overlaysAfterAccept.first.awaitingPull, isTrue);
 
-        // Exact duplicate terminal receipt is idempotent no-op
-        await db2.outboxDao.applyServerReceiptAtomic(receipt: acceptedReceipt);
+        // Exact duplicate terminal receipt (same hash/result/applied/code/changeSeq/resourceVersion) is idempotent no-op
+        await db2.outboxDao.applyServerReceiptAtomic(
+          receipt: EventReceiptsCompanion.insert(
+            eventId: eventId,
+            bodySha256Hex: hash,
+            result: 'accepted',
+            applied: true,
+            code: 'OK',
+            serverReceivedAtUtc: now.add(const Duration(minutes: 9)),
+            changeSeq: const Value(27),
+            resourceVersion: const Value(3),
+          ),
+        );
+        final storedReceiptAfterDup = await (db2.select(
+          db2.eventReceipts,
+        )..where((r) => r.eventId.equals(eventId))).getSingle();
+        expect(
+          storedReceiptAfterDup.serverReceivedAtUtc.toUtc(),
+          now.add(const Duration(minutes: 2)),
+        );
+
+        // Replay with different changeSeq OR resourceVersion is NOT exact duplicate -> fails closed
+        await expectLater(
+          db2.outboxDao.applyServerReceiptAtomic(
+            receipt: EventReceiptsCompanion.insert(
+              eventId: eventId,
+              bodySha256Hex: hash,
+              result: 'accepted',
+              applied: true,
+              code: 'OK',
+              serverReceivedAtUtc: now.add(const Duration(minutes: 3)),
+              changeSeq: const Value(28),
+              resourceVersion: const Value(3),
+            ),
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'TERMINAL_RECEIPT_CONFLICT',
+            ),
+          ),
+        );
+        await expectLater(
+          db2.outboxDao.applyServerReceiptAtomic(
+            receipt: EventReceiptsCompanion.insert(
+              eventId: eventId,
+              bodySha256Hex: hash,
+              result: 'accepted',
+              applied: true,
+              code: 'OK',
+              serverReceivedAtUtc: now.add(const Duration(minutes: 3)),
+              changeSeq: const Value(27),
+              resourceVersion: const Value(4),
+            ),
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'TERMINAL_RECEIPT_CONFLICT',
+            ),
+          ),
+        );
 
         // Conflicting/stale receipt trying to overwrite accepted with rejected fails closed
         await expectLater(
@@ -296,19 +366,66 @@ void main() {
           ),
         );
 
-        // Overlay remains until pull catches up to changeSeq 27
-        expect(
-          await db2.outboxDao.clearSyncedOverlaysAfterPull(
+        // Clear without matching SyncMetas/scopeEpoch fails closed
+        await expectLater(
+          db2.outboxDao.clearSyncedOverlaysAfterPull(
             accountId: account1,
             mode: 'operational',
+            expectedScopeEpoch: 1,
+            appliedChangeSeq: 27,
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'SCOPE_EPOCH_MISMATCH',
+            ),
+          ),
+        );
+
+        // Commit cursor at stale changeSeq 26 -> overlay remains
+        expect(
+          await db2.outboxDao.commitCursorAndClearOverlaysAtomic(
+            syncMeta: SyncMetasCompanion.insert(
+              accountId: account1,
+              communityId: communityId,
+              mode: const Value('operational'),
+              scopeEpoch: const Value(1),
+              cursor: const Value('cursor-26'),
+            ),
             appliedChangeSeq: 26,
           ),
           0,
         );
-        expect(
-          await db2.outboxDao.clearSyncedOverlaysAfterPull(
+        expect((await db2.select(db2.localOverlays).get()).length, 1);
+
+        // Wrong scopeEpoch on cleanup fails closed without clearing overlay
+        await expectLater(
+          db2.outboxDao.clearSyncedOverlaysAfterPull(
             accountId: account1,
             mode: 'operational',
+            expectedScopeEpoch: 2,
+            appliedChangeSeq: 27,
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'SCOPE_EPOCH_MISMATCH',
+            ),
+          ),
+        );
+
+        // Atomic commit projection + cursor at changeSeq 27 -> overlay cleared cleanly
+        expect(
+          await db2.outboxDao.commitCursorAndClearOverlaysAtomic(
+            syncMeta: SyncMetasCompanion.insert(
+              accountId: account1,
+              communityId: communityId,
+              mode: const Value('operational'),
+              scopeEpoch: const Value(1),
+              cursor: const Value('cursor-27'),
+            ),
             appliedChangeSeq: 27,
           ),
           1,
@@ -357,7 +474,7 @@ void main() {
             );
         await db2
             .into(db2.syncMetas)
-            .insert(
+            .insertOnConflictUpdate(
               SyncMetasCompanion.insert(
                 accountId: account1,
                 communityId: communityId,
@@ -398,6 +515,192 @@ void main() {
         expect((await db2.select(db2.inboxItems).get()).length, 1);
         expect((await db2.select(db2.outboxEvents).get()).length, 1);
         expect((await db2.select(db2.eventReceipts).get()).length, 1);
+      },
+    );
+
+    test(
+      'distinguishes accepted no-op vs applied=true without changeSeq, enforces atomic projection+cursor rollback, and rejects invalid mode on sync query',
+      () async {
+        final db = openFileDb();
+        addTearDown(db.close);
+
+        final bodyBytes = Uint8List.fromList('{"schema_version":2}'.codeUnits);
+        final sigBytes = Uint8List.fromList(List<int>.filled(64, 9));
+        final hash = Jaga2Codec.sha256Hex(bodyBytes);
+        final now = DateTime.utc(2026, 12, 10, 13, 0, 0);
+
+        const appliedNullSeqId = '10000000-0000-4000-8000-000000000301';
+        const noopId = '10000000-0000-4000-8000-000000000302';
+
+        await db.outboxDao.enqueueEventAtomic(
+          event: OutboxEventsCompanion.insert(
+            eventId: appliedNullSeqId,
+            accountId: account1,
+            communityId: communityId,
+            mode: 'operational',
+            type: Jaga2EventType.ackReceived.wireName,
+            subjectKind: SubjectKind.household.wireName,
+            subjectId: householdId,
+            actorId: account1,
+            deviceId: '10000000-0000-4000-8000-000000000061',
+            keyId: '10000000-0000-4000-8000-000000000071',
+            leaseId: '10000000-0000-4000-8000-000000000081',
+            origin: 'direct',
+            canonicalBodyBytes: bodyBytes,
+            signatureBytes: sigBytes,
+            bodySha256Hex: hash,
+            status: OutboxStatus.pending.name,
+            localCreatedAtUtc: now,
+          ),
+          overlay: LocalOverlaysCompanion.insert(
+            eventId: appliedNullSeqId,
+            accountId: account1,
+            mode: 'operational',
+            entityKind: 'household',
+            entityId: householdId,
+            projectedStatus: 'PENDING_ACK',
+            createdAtUtc: now,
+          ),
+        );
+
+        await db.outboxDao.enqueueEventAtomic(
+          event: OutboxEventsCompanion.insert(
+            eventId: noopId,
+            accountId: account1,
+            communityId: communityId,
+            mode: 'operational',
+            type: Jaga2EventType.ackReceived.wireName,
+            subjectKind: SubjectKind.household.wireName,
+            subjectId: householdId,
+            actorId: account1,
+            deviceId: '10000000-0000-4000-8000-000000000061',
+            keyId: '10000000-0000-4000-8000-000000000071',
+            leaseId: '10000000-0000-4000-8000-000000000081',
+            origin: 'direct',
+            canonicalBodyBytes: bodyBytes,
+            signatureBytes: sigBytes,
+            bodySha256Hex: hash,
+            status: OutboxStatus.pending.name,
+            localCreatedAtUtc: now.add(const Duration(seconds: 1)),
+          ),
+          overlay: LocalOverlaysCompanion.insert(
+            eventId: noopId,
+            accountId: account1,
+            mode: 'operational',
+            entityKind: 'household',
+            entityId: householdId,
+            projectedStatus: 'PENDING_ACK',
+            createdAtUtc: now.add(const Duration(seconds: 1)),
+          ),
+        );
+
+        // Receipt 1: accepted + applied=true + changeSeq=null
+        await db.outboxDao.applyServerReceiptAtomic(
+          receipt: EventReceiptsCompanion.insert(
+            eventId: appliedNullSeqId,
+            bodySha256Hex: hash,
+            result: 'accepted',
+            applied: true,
+            code: 'OK',
+            serverReceivedAtUtc: now.add(const Duration(minutes: 1)),
+          ),
+        );
+        // Receipt 2: accepted + applied=false (no-op) + changeSeq=null
+        await db.outboxDao.applyServerReceiptAtomic(
+          receipt: EventReceiptsCompanion.insert(
+            eventId: noopId,
+            bodySha256Hex: hash,
+            result: 'accepted',
+            applied: false,
+            code: 'DUPLICATE_NOOP',
+            serverReceivedAtUtc: now.add(const Duration(minutes: 1)),
+          ),
+        );
+
+        // Regular cursor pull (bootstrapVerified=false) clears ONLY accepted no-op,
+        // while keeping applied=true + changeSeq=null awaiting explicit bootstrap proof.
+        final clearedByRegularPull = await db.outboxDao
+            .commitCursorAndClearOverlaysAtomic(
+              syncMeta: SyncMetasCompanion.insert(
+                accountId: account1,
+                communityId: communityId,
+                mode: const Value('operational'),
+                scopeEpoch: const Value(3),
+                cursor: const Value('cursor-999'),
+              ),
+              appliedChangeSeq: 999,
+              bootstrapVerified: false,
+            );
+        expect(clearedByRegularPull, 1);
+
+        final remaining = await db.select(db.localOverlays).get();
+        expect(remaining.length, 1);
+        expect(remaining.first.eventId, appliedNullSeqId);
+        expect(remaining.first.awaitingPull, isTrue);
+
+        // If applyProjections throws inside commitCursorAndClearOverlaysAtomic,
+        // cursor & cleanup roll back atomically.
+        await expectLater(
+          db.outboxDao.commitCursorAndClearOverlaysAtomic(
+            syncMeta: SyncMetasCompanion.insert(
+              accountId: account1,
+              communityId: communityId,
+              mode: const Value('operational'),
+              scopeEpoch: const Value(3),
+              cursor: const Value('cursor-failed'),
+            ),
+            bootstrapVerified: true,
+            applyProjections: () async {
+              throw AppFailure.storageFailure(userMessage: 'projection failed');
+            },
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+        final syncMetaAfterFail = await (db.select(
+          db.syncMetas,
+        )..where((t) => t.accountId.equals(account1))).getSingle();
+        expect(syncMetaAfterFail.cursor, 'cursor-999');
+        expect((await db.select(db.localOverlays).get()).length, 1);
+
+        // Verified full bootstrap commits projection+cursor & clears remaining applied=true/null-seq overlay
+        final clearedByBootstrap = await db.outboxDao
+            .commitCursorAndClearOverlaysAtomic(
+              syncMeta: SyncMetasCompanion.insert(
+                accountId: account1,
+                communityId: communityId,
+                mode: const Value('operational'),
+                scopeEpoch: const Value(3),
+                cursor: const Value('cursor-bootstrap'),
+              ),
+              bootstrapVerified: true,
+              applyProjections: () async {
+                await db
+                    .into(db.scopedHouseholds)
+                    .insert(
+                      ScopedHouseholdsCompanion.insert(
+                        id: householdId,
+                        accountId: account1,
+                        communityId: communityId,
+                        mode: 'operational',
+                        areaId: '10000000-0000-4000-8000-0000000000a1',
+                        areaLabel: 'RT 01',
+                        localCode: 'OP-HH01',
+                        memberCount: 2,
+                        version: 2,
+                      ),
+                    );
+              },
+            );
+        expect(clearedByBootstrap, 1);
+        expect(await db.select(db.localOverlays).get(), isEmpty);
+
+        // Sync query path rejects invalid mode fail-closed
+        expect(
+          () => db.outboxDao.listPendingForAccount(account1, mode: 'unknown'),
+          throwsA(
+            isA<AppFailure>().having((f) => f.code, 'code', 'INVALID_MODE'),
+          ),
+        );
       },
     );
   });
