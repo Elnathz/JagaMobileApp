@@ -58,25 +58,15 @@ class JagaSimulationBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    return Container(
+    return Padding(
       key: const ValueKey('simulasi-mode-banner'),
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 12 : 14,
-        vertical: compact ? 8 : 10,
-      ),
-      decoration: BoxDecoration(
-        color: c.warningTint,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.warningText.withValues(alpha: 0.45)),
-      ),
-      child: JagaStatusDot(
-        label: compact
-            ? 'SIMULASI · Data sintetis, bukan data resmi PVMBG'
-            : 'MODE SIMULASI · Seluruh data di layar bersifat sintetis dan bukan data resmi MAGMA Indonesia, PVMBG.',
-        color: c.warningText,
-        textStyle: tt.bodySmall?.copyWith(
-          color: c.warningText,
+      padding: EdgeInsets.symmetric(vertical: compact ? 4 : 6),
+      child: Text(
+        compact
+            ? 'SIMULASI · Data contoh'
+            : 'SIMULASI · Bukan data resmi PVMBG',
+        style: tt.bodySmall?.copyWith(
+          color: c.textSecondary,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -279,12 +269,14 @@ class JagaSourceFooter extends StatelessWidget {
       children: [
         Divider(color: c.borderHairline, height: 24),
         Text(
-          asOfText == null
-              ? 'Sumber $sourceText.'
-              : 'Sumber $sourceText. $asOfText.',
+          'Sumber: $sourceText',
           style: Theme.of(context).textTheme.bodySmall,
         ),
-        const SizedBox(height: 2),
+        if (asOfText != null) ...[
+          const SizedBox(height: 4),
+          Text(asOfText!, style: Theme.of(context).textTheme.bodySmall),
+        ],
+        const SizedBox(height: 6),
         Text(
           jagaOfficialDisclaimer,
           style: Theme.of(
@@ -320,12 +312,16 @@ class JagaVolcanoCard extends StatelessWidget {
     final issuedText = report.issuedAtUtc == null
         ? 'Tidak tersedia'
         : formatUtcTimestamp(report.issuedAtUtc!);
-    final fetchedText = report.fetchedAtUtc == null
+    final fetchedText = isFixture
+        ? 'Status resmi tidak tersedia di mode ini'
+        : report.fetchedAtUtc == null
         ? freshnessLabel(report.freshness)
-        : '${freshnessLabel(report.freshness)} · Diperbarui ${formatUtcTimestamp(report.fetchedAtUtc!)}';
+        : '${freshnessLabel(report.freshness)}. Data diambil ${formatUtcTimestamp(report.fetchedAtUtc!)}';
     final badgeText = distanceKm != null
         ? 'Jarak ${distanceKm!.toStringAsFixed(1)} km garis lurus'
-        : (isFixture ? 'Data SIMULASI' : freshnessLabel(report.freshness));
+        : isFixture
+        ? null
+        : freshnessLabel(report.freshness);
 
     return Container(
       width: double.infinity,
@@ -384,34 +380,35 @@ class JagaVolcanoCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                Positioned(
-                  top: 12,
-                  right: 12,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isFixture
-                          ? c.warningTint.withValues(alpha: 0.95)
-                          : c.card.withValues(alpha: 0.90),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: isFixture
-                            ? c.warningText.withValues(alpha: 0.45)
-                            : c.borderHairline.withValues(alpha: 0.8),
+                if (badgeText != null)
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
                       ),
-                    ),
-                    child: Text(
-                      badgeText,
-                      style: tt.bodySmall?.copyWith(
-                        color: isFixture ? c.warningText : c.textPrimary,
-                        fontWeight: FontWeight.w600,
+                      decoration: BoxDecoration(
+                        color: isFixture
+                            ? c.warningTint.withValues(alpha: 0.95)
+                            : c.card.withValues(alpha: 0.90),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isFixture
+                              ? c.warningText.withValues(alpha: 0.45)
+                              : c.borderHairline.withValues(alpha: 0.8),
+                        ),
+                      ),
+                      child: Text(
+                        badgeText,
+                        style: tt.bodySmall?.copyWith(
+                          color: isFixture ? c.warningText : c.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -420,22 +417,9 @@ class JagaVolcanoCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    JagaStatusDot(
-                      label: isFixture ? 'Data SIMULASI' : 'Informasi MAGMA',
-                      color: isFixture ? c.warningText : c.primary,
-                      textStyle: tt.labelMedium?.copyWith(
-                        color: isFixture ? c.warningText : c.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      'Versi #${report.versionSeq}',
-                      style: tt.bodySmall?.copyWith(color: c.textMuted),
-                    ),
-                  ],
+                Text(
+                  isFixture ? 'Aktivitas gunung api' : 'Informasi MAGMA',
+                  style: tt.labelMedium?.copyWith(color: c.textMuted),
                 ),
                 const SizedBox(height: 6),
                 Text(
@@ -610,7 +594,7 @@ class JagaFloatingNavBar extends StatelessWidget {
                     vertical: 7,
                   ),
                   decoration: BoxDecoration(
-                    color: c.card.withValues(alpha: 0.94),
+                    color: c.card.withValues(alpha: isDark ? 0.88 : 0.82),
                     borderRadius: BorderRadius.circular(30),
                     border: Border.all(
                       color: c.borderHairline.withValues(alpha: 0.75),
