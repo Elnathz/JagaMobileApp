@@ -21,7 +21,7 @@ class AppController extends ChangeNotifier {
   AppController({
     required this.repository,
     this.passwordChangeHandler,
-    this.enableOnlineMapTiles = true,
+    this.enableOnlineMapTiles = false,
   }) {
     _bindStreams();
   }

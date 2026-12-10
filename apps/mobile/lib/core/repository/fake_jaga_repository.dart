@@ -126,6 +126,34 @@ class FakeJagaRepository implements JagaRepository {
       ? const <_QueuedFakeEvent>[]
       : _outbox.where((e) => e.accountId == _session.accountId).toList();
 
+  static const _fixtureVillage = 'Desa Tanjungreka';
+  static const _fixtureNames = [
+    'Budi',
+    'Sari',
+    'Dimas',
+    'Nisa',
+    'Raka',
+    'Lina',
+    'Agus',
+    'Maya',
+    'Bayu',
+    'Dewi',
+    'Fajar',
+    'Rani',
+    'Ari',
+    'Wulan',
+    'Teguh',
+    'Fitri',
+    'Hadi',
+    'Ratna',
+    'Yoga',
+    'Nanda',
+    'Rizki',
+    'Intan',
+    'Bima',
+    'Ayu',
+  ];
+
   void _seedSyntheticFixture() {
     final now = DateTime.utc(2026, 12, 10, 6, 0, 0);
     _lastServerContactUtc = now;
@@ -134,40 +162,35 @@ class FakeJagaRepository implements JagaRepository {
       const VolcanoView(
         id: '10000000-0000-4000-8000-000000000021',
         sourceKey: 'SIM-VOLCANO-01',
-        name: 'Gunung Simulasi Merapi',
+        name: 'Gunung Merapi',
         dataMode: DataMode.fixture,
         coordsVerified: true,
         latitude: -7.5407,
         longitude: 110.4457,
-        latestLevelRaw: 'Level III (Siaga) — SIMULASI',
       ),
     ];
 
     _latestReport = ReportVersionView(
       id: '10000000-0000-4000-8000-000000000031',
       volcanoId: '10000000-0000-4000-8000-000000000021',
-      volcanoName: 'Gunung Simulasi Merapi',
+      volcanoName: 'Gunung Merapi',
       versionSeq: 1,
-      sourceLabel: 'SIMULASI – bukan data resmi PVMBG',
-      freshness: FreshnessState.fresh,
+      sourceLabel: 'SIMULASI. Bukan data resmi PVMBG.',
+      freshness: FreshnessState.unavailable,
       dataMode: DataMode.fixture,
-      title: 'Laporan Aktivitas Gunung Simulasi (Fixture v0.5)',
-      levelRaw: 'Level III (Siaga) — SIMULASI',
+      title: 'Aktivitas Gunung Merapi',
       recommendationRaw:
           'Data contoh sintetis untuk uji aplikasi. Ikuti arahan resmi PVMBG/BPBD.',
-      issuedAtUtc: now,
-      updatedAtUtc: now,
-      fetchedAtUtc: now,
     );
 
     _guides = <GuideItemView>[
       GuideItemView(
         id: '10000000-0000-4000-8000-000000000201',
-        title: 'Panduan Kesiapsiagaan Erupsi (Simulasi)',
-        summary: 'Langkah dasar sebelum dan saat hujan abu (contoh fixture).',
+        title: 'Panduan Kesiapsiagaan Erupsi',
+        summary: 'Langkah dasar sebelum dan saat hujan abu.',
         body:
             'Siapkan tas siaga, masker, air minum, dan pantau kanal resmi PVMBG/BPBD.',
-        sourceLabel: 'SIMULASI – Panduan Contoh',
+        sourceLabel: 'SIMULASI. Panduan contoh.',
         verifiedAtUtc: now,
         dataMode: DataMode.fixture,
       ),
@@ -176,10 +199,10 @@ class FakeJagaRepository implements JagaRepository {
     _sites = <SiteView>[
       SiteView(
         id: '10000000-0000-4000-8000-000000000301',
-        name: 'Posko Balai Desa Simulasi',
+        name: 'Posko Balai Desa Tanjungreka',
         kind: SiteKind.shelter,
         status: SiteStatus.open,
-        sourceLabel: 'SIMULASI – Data Posko Contoh',
+        sourceLabel: 'SIMULASI. Lokasi fiktif.',
         dataMode: DataMode.fixture,
         latitude: -7.6100,
         longitude: 110.4300,
@@ -190,10 +213,10 @@ class FakeJagaRepository implements JagaRepository {
       ),
       SiteView(
         id: '10000000-0000-4000-8000-000000000302',
-        name: 'Titik Kumpul Lapangan RT 01',
+        name: 'Titik Kumpul Lapangan Tanjungreka',
         kind: SiteKind.assembly,
         status: SiteStatus.open,
-        sourceLabel: 'SIMULASI – Data Posko Contoh',
+        sourceLabel: 'SIMULASI. Lokasi fiktif.',
         dataMode: DataMode.fixture,
         latitude: -7.5850,
         longitude: 110.4380,
@@ -238,7 +261,9 @@ class FakeJagaRepository implements JagaRepository {
       return HouseholdView(
         id: '10000000-0000-4000-8000-0000000005$number',
         areaId: isRt1 ? _rt1AreaId : _rt2AreaId,
-        areaLabel: isRt1 ? 'RT 01 Simulasi' : 'RT 02 Simulasi',
+        areaLabel: isRt1
+            ? 'RT 01, $_fixtureVillage'
+            : 'RT 02, $_fixtureVillage',
         localCode: isRt1 ? 'RT01-HH$number' : 'RT02-HH$number',
         memberCount: 2,
         acknowledgedCurrentCycle: i < 7,
@@ -263,7 +288,7 @@ class FakeJagaRepository implements JagaRepository {
         householdId: hh.id,
         areaId: hh.areaId,
         areaLabel: hh.areaLabel,
-        displayName: 'Warga Simulasi $number',
+        displayName: _fixtureNames[i],
         ageBand: i % 4 == 0 ? '60+' : '18-59',
         priorityBand: band,
         needCodes: band == PriorityBand.assistancePriority
@@ -290,12 +315,12 @@ class FakeJagaRepository implements JagaRepository {
         version: 1,
         assignedToMe: true,
       ),
-      const TaskView(
+      TaskView(
         id: '10000000-0000-4000-8000-000000000092',
         kind: 'ASSISTANCE',
         subjectKind: 'resident',
         subjectId: '10000000-0000-4000-8000-000000000602',
-        subjectLabel: 'Warga Simulasi 02',
+        subjectLabel: _fixtureNames[1],
         status: 'ASSIGNED',
         version: 1,
         assignedToMe: false,
@@ -304,11 +329,11 @@ class FakeJagaRepository implements JagaRepository {
 
     // Request 701 is in RT 01 (resident 602); Request 702 is in RT 02 (HH08 / assigned to relawan).
     _helpRequests = <HelpRequestView>[
-      const HelpRequestView(
+      HelpRequestView(
         id: '10000000-0000-4000-8000-000000000701',
         subjectKind: 'resident',
         subjectId: '10000000-0000-4000-8000-000000000602',
-        subjectLabel: 'Warga Simulasi 02',
+        subjectLabel: _fixtureNames[1],
         category: 'mobility',
         status: 'OPEN',
         version: 1,
@@ -736,7 +761,7 @@ class FakeJagaRepository implements JagaRepository {
       accountId: accountId,
       membershipId: accountId,
       communityId: _communityId,
-      communityLabel: 'Desa Simulasi Merapi',
+      communityLabel: _fixtureVillage,
       areaId: areaId,
       deviceId: '10000000-0000-4000-8000-000000000061',
       keyId: '10000000-0000-4000-8000-000000000071',

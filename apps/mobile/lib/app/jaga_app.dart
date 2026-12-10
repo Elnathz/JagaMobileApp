@@ -41,7 +41,7 @@ class JagaApp extends ConsumerStatefulWidget {
     this.repository,
     this.passwordChangeHandler,
     this.skipSplash = false,
-    this.enableOnlineMapTiles = true,
+    this.enableOnlineMapTiles = false,
   });
 
   final JagaRepository? repository;
