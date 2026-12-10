@@ -1,11 +1,17 @@
 pub mod api;
 pub mod app_state;
+pub mod auth;
 pub mod config;
+pub mod devices;
 pub mod error;
 pub mod magma;
+pub mod middleware;
 pub mod sync;
 
-use axum::{routing::get, Router};
+use axum::{
+    routing::{get, post},
+    Router,
+};
 use tower_http::{
     limit::RequestBodyLimitLayer,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
@@ -14,6 +20,11 @@ use tower_http::{
 
 use crate::{
     api::{
+        accounts::{
+            create_account, disable_account, issue_grant, reset_account_password, revoke_grant,
+        },
+        auth::{change_password, login, logout, refresh_session},
+        devices::{get_device_trust, provision_device, revoke_device},
         health::{health, ready},
         public::{list_public_volcanoes, list_volcano_reports},
     },
@@ -21,8 +32,24 @@ use crate::{
 };
 
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
 
 pub fn build_router(state: AppState) -> Router {
+    let admin_auth_routes = Router::new()
+        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/change-password", post(change_password))
+        .route("/api/v1/auth/refresh", post(refresh_session))
+        .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/devices/provision", post(provision_device))
+        .route("/api/v1/devices/trust", get(get_device_trust))
+        .route("/api/v1/devices/{id}/revoke", post(revoke_device))
+        .route("/api/v1/accounts", post(create_account))
+        .route("/api/v1/accounts/{id}/reset", post(reset_account_password))
+        .route("/api/v1/accounts/{id}/disable", post(disable_account))
+        .route("/api/v1/grants", post(issue_grant))
+        .route("/api/v1/grants/{id}/revoke", post(revoke_grant))
+        .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
+
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
@@ -31,6 +58,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/public/volcanoes/{id}/reports",
             get(list_volcano_reports),
         )
+        .merge(admin_auth_routes)
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())

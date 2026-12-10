@@ -25,15 +25,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     sqlx::migrate!("./migrations").run(&db).await?;
 
-    let state = AppState::new(db, cfg.magma_mode);
+    let state = AppState::from_config(db, &cfg);
+    state.ensure_server_trust_key().await?;
     let app = build_router(state);
 
     let listener = TcpListener::bind(cfg.bind_addr).await?;
     tracing::info!(addr = %cfg.bind_addr, mode = cfg.magma_mode.as_str(), "jaga_backend listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     Ok(())
 }
