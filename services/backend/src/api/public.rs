@@ -4,13 +4,15 @@ use axum::{
     Json,
 };
 use serde::Serialize;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::{app_state::AppState, error::AppError};
+use crate::{app_state::AppState, config::MagmaMode, error::AppError};
 
 #[derive(Debug, Serialize)]
 pub struct EnvelopeMeta {
     pub request_id: String,
+    pub server_time: String,
     pub mode: &'static str,
 }
 
@@ -31,7 +33,21 @@ pub struct PublicVolcanoDto {
     pub mode: String,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, sqlx::FromRow)]
+struct PublicReportRow {
+    pub id: Uuid,
+    pub volcano_id: Uuid,
+    pub version_seq: i64,
+    pub title: Option<String>,
+    pub level_raw: Option<String>,
+    pub recommendation_raw: Option<String>,
+    pub issued_at: Option<OffsetDateTime>,
+    pub received_at: OffsetDateTime,
+    pub source_url: Option<String>,
+    pub mode: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct PublicReportDto {
     pub id: Uuid,
     pub volcano_id: Uuid,
@@ -39,7 +55,27 @@ pub struct PublicReportDto {
     pub title: Option<String>,
     pub level_raw: Option<String>,
     pub recommendation_raw: Option<String>,
+    pub issued_at: Option<String>,
+    pub received_at: String,
+    pub source: &'static str,
+    pub source_url: Option<String>,
+    pub disclaimer: &'static str,
     pub mode: String,
+}
+
+fn format_utc(dt: OffsetDateTime) -> String {
+    dt.replace_nanosecond(0)
+        .unwrap_or(dt)
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn current_meta(mode: MagmaMode) -> EnvelopeMeta {
+    EnvelopeMeta {
+        request_id: Uuid::new_v4().to_string(),
+        server_time: format_utc(OffsetDateTime::now_utc()),
+        mode: mode.as_str(),
+    }
 }
 
 pub async fn list_public_volcanoes(
@@ -62,10 +98,7 @@ pub async fn list_public_volcanoes(
         StatusCode::OK,
         Json(DataEnvelope {
             data: rows,
-            meta: EnvelopeMeta {
-                request_id: Uuid::new_v4().to_string(),
-                mode: state.magma_mode.as_str(),
-            },
+            meta: current_meta(state.magma_mode),
         }),
     ))
 }
@@ -74,9 +107,10 @@ pub async fn list_volcano_reports(
     State(state): State<AppState>,
     Path(volcano_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<DataEnvelope<Vec<PublicReportDto>>>), AppError> {
-    let rows = sqlx::query_as::<_, PublicReportDto>(
+    let rows = sqlx::query_as::<_, PublicReportRow>(
         r#"
-        SELECT id, volcano_id, version_seq, title, level_raw, recommendation_raw, mode
+        SELECT id, volcano_id, version_seq, title, level_raw, recommendation_raw,
+               issued_at, received_at, source_url, mode
         FROM report_versions
         WHERE volcano_id = $1 AND mode = $2
         ORDER BY version_seq DESC
@@ -88,14 +122,36 @@ pub async fn list_volcano_reports(
     .fetch_all(&state.db)
     .await?;
 
+    let dtos = rows
+        .into_iter()
+        .map(|r| {
+            let source = if r.mode == "live" {
+                "MAGMA Indonesia, PVMBG"
+            } else {
+                "SIMULASI - bukan data resmi MAGMA Indonesia, PVMBG"
+            };
+            PublicReportDto {
+                id: r.id,
+                volcano_id: r.volcano_id,
+                version_seq: r.version_seq,
+                title: r.title,
+                level_raw: r.level_raw,
+                recommendation_raw: r.recommendation_raw,
+                issued_at: r.issued_at.map(format_utc),
+                received_at: format_utc(r.received_at),
+                source,
+                source_url: r.source_url,
+                disclaimer: "JAGA bukan kanal peringatan resmi PVMBG",
+                mode: r.mode,
+            }
+        })
+        .collect();
+
     Ok((
         StatusCode::OK,
         Json(DataEnvelope {
-            data: rows,
-            meta: EnvelopeMeta {
-                request_id: Uuid::new_v4().to_string(),
-                mode: state.magma_mode.as_str(),
-            },
+            data: dtos,
+            meta: current_meta(state.magma_mode),
         }),
     ))
 }

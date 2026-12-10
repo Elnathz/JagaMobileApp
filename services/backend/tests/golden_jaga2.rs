@@ -1,39 +1,70 @@
+use std::path::PathBuf;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signer, SigningKey};
 use jaga_backend::sync::{
     canonical_hash_sha256, decode_jaga2_qr, verify_jaga2_signature, EnvelopeError,
     JAGA2_DOMAIN_PREFIX,
 };
+use serde_json::Value;
 
 const TEST_ONLY_SEED: [u8; 32] = [0x11; 32];
 
-// Canonical RFC8785 JCS (keys sorted lexicographically, compact UTF-8, no whitespace)
-const GOLDEN_CANONICAL_BODY: &str = r#"{"actor_id":"10000000-0000-4000-8000-000000000011","community_id":"10000000-0000-4000-8000-000000000001","cycle_id":"10000000-0000-4000-8000-000000000041","device_id":"10000000-0000-4000-8000-000000000061","event_id":"10000000-0000-4000-8000-000000000101","expected_version":null,"journal_id":null,"key_id":"10000000-0000-4000-8000-000000000071","lease_id":"10000000-0000-4000-8000-000000000081","mode":"operational","occurred_at":"2026-12-11T03:10:00Z","operation_id":null,"payload":{"channel":"visit","confirmation_method":"assisted","task_id":"10000000-0000-4000-8000-000000000091"},"report_version_id":"10000000-0000-4000-8000-000000000031","schema_version":2,"subject_id":"10000000-0000-4000-8000-000000000051","subject_kind":"household","type":"ACK_RECEIVED"}"#;
+fn golden_file_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/examples/jaga2-golden.json")
+}
 
 #[test]
-fn jaga2_golden_vector_roundtrip_and_tamper_checks() {
+fn jaga2_golden_file_matches_exact_canonical_bytes_and_tamper_checks() {
+    let raw = std::fs::read_to_string(golden_file_path())
+        .expect("read contracts/examples/jaga2-golden.json");
+    let doc: Value = serde_json::from_str(&raw).expect("valid golden json");
+
+    let canonical_body = &doc["canonical_body"];
+    assert!(canonical_body.is_object());
+
+    // serde_json default Map is BTreeMap (sorted keys), compact UTF-8 -> RFC8785 JCS for string/int/null/object
+    let expected_body_bytes = serde_json::to_vec(canonical_body).expect("serialize canonical_body");
+    assert!(expected_body_bytes.len() <= 1024);
+
     let signing_key = SigningKey::from_bytes(&TEST_ONLY_SEED);
-    let verifying_key = signing_key.verifying_key();
-    let pub_bytes = verifying_key.to_bytes();
+    let pub_bytes = signing_key.verifying_key().to_bytes();
 
-    let body_bytes = GOLDEN_CANONICAL_BODY.as_bytes();
-    assert!(body_bytes.len() <= 1024);
-
-    let mut message = Vec::with_capacity(JAGA2_DOMAIN_PREFIX.len() + body_bytes.len());
+    let mut message = Vec::with_capacity(JAGA2_DOMAIN_PREFIX.len() + expected_body_bytes.len());
     message.extend_from_slice(JAGA2_DOMAIN_PREFIX);
-    message.extend_from_slice(body_bytes);
+    message.extend_from_slice(&expected_body_bytes);
+    let expected_sig_bytes = signing_key.sign(&message).to_bytes();
 
-    let signature = signing_key.sign(&message);
-    let sig_bytes = signature.to_bytes();
+    let expected_pub_b64 = URL_SAFE_NO_PAD.encode(pub_bytes);
+    let expected_body_b64 = URL_SAFE_NO_PAD.encode(&expected_body_bytes);
+    let expected_sig_b64 = URL_SAFE_NO_PAD.encode(expected_sig_bytes);
+    let expected_sha256: String = canonical_hash_sha256(&expected_body_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected_qr = format!("JAGA2:{expected_body_b64}.{expected_sig_b64}");
 
-    let body_b64 = URL_SAFE_NO_PAD.encode(body_bytes);
-    let sig_b64 = URL_SAFE_NO_PAD.encode(sig_bytes);
-    let qr = format!("JAGA2:{body_b64}.{sig_b64}");
+    assert_eq!(doc["protocol"].as_str(), Some("JAGA2"));
+    assert_eq!(
+        doc["public_key_b64"].as_str(),
+        Some(expected_pub_b64.as_str())
+    );
+    assert_eq!(doc["body_b64"].as_str(), Some(expected_body_b64.as_str()));
+    assert_eq!(
+        doc["signature_b64"].as_str(),
+        Some(expected_sig_b64.as_str())
+    );
+    assert_eq!(
+        doc["body_sha256_hex"].as_str(),
+        Some(expected_sha256.as_str())
+    );
+    assert_eq!(doc["qr_string"].as_str(), Some(expected_qr.as_str()));
 
-    let (decoded_body, decoded_sig) = decode_jaga2_qr(&qr).expect("valid QR");
-    assert_eq!(decoded_body, body_bytes);
-    assert_eq!(decoded_sig, sig_bytes);
-
+    // Decode & verify the exact QR string from the golden file
+    let qr = doc["qr_string"].as_str().unwrap();
+    let (decoded_body, decoded_sig) = decode_jaga2_qr(qr).expect("valid QR");
+    assert_eq!(decoded_body, expected_body_bytes);
+    assert_eq!(decoded_sig, expected_sig_bytes);
     verify_jaga2_signature(&pub_bytes, &decoded_body, &decoded_sig).expect("valid signature");
 
     // 1-byte mutation must fail
@@ -51,13 +82,10 @@ fn jaga2_golden_vector_roundtrip_and_tamper_checks() {
         Err(EnvelopeError::InvalidPrefix)
     ));
 
-    // Print deterministic values for contracts/examples/jaga2-golden.json verification
-    let hash_hex: String = canonical_hash_sha256(body_bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    println!("pub_b64={}", URL_SAFE_NO_PAD.encode(pub_bytes));
-    println!("body_b64={body_b64}");
-    println!("sig_b64={sig_b64}");
-    println!("sha256={hash_hex}");
+    // Empty body must be rejected (matches qr.schema.json {1,1366})
+    let empty_body_qr = format!("JAGA2:.{expected_sig_b64}");
+    assert!(matches!(
+        decode_jaga2_qr(&empty_body_qr),
+        Err(EnvelopeError::EmptyBody)
+    ));
 }
