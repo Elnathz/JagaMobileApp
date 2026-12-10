@@ -1,0 +1,13 @@
+# Decisions and open gates — JAGA v0.5
+- D01 Approved scope: resident-centric preparedness + household versioned information + evacuation accountability. No safe label, GPS tracking, automatic triage/dispatch, predictions or routes.
+- D02 Quiet Resilience: monochrome light/dark/system + teal; Plus Jakarta Sans subject to license; no real data in mockups.
+- D03 Rust/Axum modular monolith, PostgreSQL server, SQLite/Drift offline; exact dependencies pinned after spike. Shared VPS preflight; no modifications to Pulih. No PostGIS required for point-only maps; no Redis.
+- D04 Account provisioned by coordinator, first-change password, Argon2id/opaque rotation, explicit person and site grants. Guest read-only.
+- D05 JAGA2 signed Ed25519 exact canonical bytes, original actor retained, offline provisional journal and conflict review. P0 test golden vectors still pending.
+- D06 SSE foreground + durable inbox, provider background conditional only, no guaranteed delivery; permission denial fallback.
+- D07 Transparent operational need/priority bands, no diagnosis or medical triage; unknown not routine, approved SOP/real data gate.
+- D08 Branches main/deployment/dev-farros/dev-iqbal/dev-satria. PR templates and mandatory rereview; skills verification and safe usage.
+- D09 Scope freeze; 58 tasks/199h estimated, infeasible at ordinary hours; reestimate and demonstrate vertical slice; record gaps, no false release claim.
+- D10 Runtime dependencies exact versions/licensing, official data/cache rights and submission deadline still unverified. Postman inaccessible here; Iqbal use actual collection sanitized and complete MAGMA_MAPPING before live.
+- D11 Proposed gov reporting/CSV/family reunification conditional P1. Do not claim compatibility until standards and user workflow validated.
+- D12 Current repo checked size 0/private earlier; check actual before any commit. This pack docs/templates only, not implemented repo or deploy.

@@ -1,0 +1,2 @@
+# AI & skill usage log
+Document tool/model/skill, version if known, date, purpose, files affected, human verification, output license/security checks. ChatGPT used for planning/specification/PR templates; implementation not generated or tested by these docs. Superpowers, Graphify, UI UX Pro Max, Taste, Frontend Design, Motion required by AGENTS where available; discover and verify before use. No claim installed. Do not expose keys or actual resident data, restricted MAGMA or private repo to unapproved tools. Keep logs redacted. 

@@ -1,0 +1,39 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.jks
+*.keystore
+key.properties
+
+# Local databases & dumps
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+
+# Rust / Cargo
+services/backend/target/
+**/target/
+
+# Flutter / Dart
+.dart_tool/
+**/build/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/ios/Pods/
+**/ios/.symlinks/
+**/android/.gradle/
+**/android/local.properties
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local knowledge graph output
+graphify-out/
