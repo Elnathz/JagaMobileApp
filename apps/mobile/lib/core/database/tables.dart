@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 /// Public cached volcano catalog (accessible offline & in guest mode).
+@DataClassName('PublicVolcanoRow')
 class PublicVolcanoes extends Table {
   TextColumn get id => text()();
   TextColumn get sourceKey => text()();
@@ -28,6 +29,7 @@ class PublicReports extends Table {
   TextColumn get recommendationRaw => text().nullable()();
   TextColumn get sourceLabel => text()();
   TextColumn get freshness => text()();
+  BoolColumn get isCurrent => boolean().withDefault(const Constant(true))();
   TextColumn get dataMode => text()();
   DateTimeColumn get issuedAtUtc => dateTime().nullable()();
   DateTimeColumn get updatedAtUtc => dateTime().nullable()();

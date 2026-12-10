@@ -1,16 +1,78 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../config/app_config.dart';
+import '../database/jaga_database.dart';
+import '../errors/app_result.dart';
+import '../maps/location_service.dart';
 import '../models/models.dart';
+import '../network/api_client.dart';
 import '../repository/fake_jaga_repository.dart';
+import '../repository/http_jaga_repository.dart';
 import '../repository/jaga_repository.dart';
 
-/// Root repository provider. Defaults to [FakeJagaRepository] (explicit SIMULASI)
-/// until wired to Drift + Dio implementation in WBS 1.07 / 2.06.
+final appConfigProvider = Provider<AppConfig>(
+  (ref) => AppConfig.fromEnvironment(),
+);
+
+/// One-shot location service. Presentation asks for a fix on user action only;
+/// the returned coordinate is transient and never persisted.
+final locationServiceProvider = Provider<LocationService>(
+  (ref) => LocationService(),
+);
+
+final jagaDatabaseProvider = Provider<JagaDatabase>((ref) {
+  final db = JagaDatabase();
+  ref.onDispose(db.close);
+  return db;
+});
+
+/// Picks the repository from build configuration.
+///
+/// Without `API_URL` the app runs on [FakeJagaRepository] and stays labelled
+/// SIMULASI. With it, the public catalogue is served by the real backend and
+/// every unimplemented capability fails closed instead of mixing fixture data
+/// into a server-backed session.
 final jagaRepositoryProvider = Provider<JagaRepository>((ref) {
-  final repo = FakeJagaRepository();
+  final config = ref.watch(appConfigProvider);
+  final JagaRepository repo;
+  if (config.hasApi) {
+    repo = HttpJagaRepository(
+      client: ApiClient.forBaseUrl(
+        baseUrl: config.apiBaseUrl!,
+        connectTimeout: config.connectTimeout,
+        receiveTimeout: config.receiveTimeout,
+      ),
+      database: ref.watch(jagaDatabaseProvider),
+    );
+  } else {
+    repo = FakeJagaRepository();
+  }
   ref.onDispose(repo.dispose);
   return repo;
 });
+
+/// Pick this up from the app shell to satisfy `PasswordChangeHandler`:
+///
+/// ```dart
+/// JagaApp(passwordChangeHandler: ref.watch(passwordChangeHandlerProvider))
+/// ```
+///
+/// The signature is intentionally identical to the presentation typedef, so no
+/// adapter is needed and the UI never talks to HTTP directly.
+final passwordChangeHandlerProvider =
+    Provider<
+      Future<AppResult<void>> Function({
+        required String currentPassword,
+        required String newPassword,
+      })
+    >((ref) {
+      final repository = ref.watch(jagaRepositoryProvider);
+      return ({required String currentPassword, required String newPassword}) =>
+          repository.changePassword(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+          );
+    });
 
 final sessionProvider = StreamProvider<SessionState>((ref) {
   return ref.watch(jagaRepositoryProvider).watchSession();

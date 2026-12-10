@@ -15,11 +15,21 @@ abstract interface class JagaRepository {
     required String deviceLabel,
   });
   Future<AppResult<void>> logout({bool discardPendingConfirmed = false});
+  Future<AppResult<void>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  });
   Future<AppResult<BootstrapSnapshot>> bootstrap();
 
   // --- Guest / Public Catalog (available without login) ---
   Stream<List<VolcanoView>> watchPublicVolcanoes();
   Stream<ReportVersionView?> watchLatestReport();
+
+  /// One current head per volcano. A single global "latest" cannot represent
+  /// two volcanoes, so screens that show a catalogue bind to this and match by
+  /// `report.volcanoId`.
+  Stream<List<ReportVersionView>> watchCurrentReports();
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId);
   Stream<List<GuideItemView>> watchPublicGuides();
   Stream<List<SiteView>> watchPublicSites();
 

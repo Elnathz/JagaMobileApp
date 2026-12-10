@@ -35,7 +35,7 @@ class JagaDatabase extends _$JagaDatabase {
     : super(executor ?? _openDefaultConnection());
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -44,6 +44,13 @@ class JagaDatabase extends _$JagaDatabase {
     },
     onUpgrade: (m, from, to) async {
       // Expand-only migrations: never drop outbox_events or event_receipts.
+      if (from < 2) {
+        await m.addColumn(publicReports, publicReports.isCurrent);
+        // Legacy rows predate snapshot validation, so none of them can be
+        // trusted as a current head. Fail closed instead of inheriting the
+        // column default of true; the outbox and receipts stay untouched.
+        await customStatement('UPDATE public_reports SET is_current = 0');
+      }
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');

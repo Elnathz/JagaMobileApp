@@ -640,6 +640,29 @@ class FakeJagaRepository implements JagaRepository {
       _seeded(() => _latestReport, _reportCtrl.stream);
 
   @override
+  Stream<List<ReportVersionView>> watchCurrentReports() => _seeded(
+    () {
+      final report = _latestReport;
+      return report == null
+          ? const <ReportVersionView>[]
+          : <ReportVersionView>[report];
+    },
+    _reportCtrl.stream.map(
+      (report) => report == null
+          ? const <ReportVersionView>[]
+          : <ReportVersionView>[report],
+    ),
+  );
+
+  @override
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId) => _seeded(
+    () => _latestReport?.volcanoId == volcanoId ? _latestReport : null,
+    _reportCtrl.stream.map(
+      (report) => report?.volcanoId == volcanoId ? report : null,
+    ),
+  );
+
+  @override
   Stream<List<GuideItemView>> watchPublicGuides() =>
       _seeded(() => List.unmodifiable(_guides), _guidesCtrl.stream);
 
@@ -793,6 +816,45 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     _session = SessionState.guest(dataMode: DataMode.fixture);
+    _emitAll();
+  });
+
+  @override
+  Future<AppResult<void>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) => guardIo(() async {
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Ganti kata sandi memerlukan koneksi internet.',
+      );
+    }
+    if (!_session.isAuthenticated) throw AppFailure.unauthorized();
+    if (newPassword.length < 12 || newPassword == currentPassword) {
+      throw AppFailure.validation(
+        code: 'INVALID_NEW_PASSWORD',
+        userMessage:
+            'Kata sandi baru minimal 12 karakter dan harus berbeda dari sandi sementara.',
+      );
+    }
+    _session = SessionState(
+      role: _session.role,
+      dataMode: _session.dataMode,
+      appMode: _session.appMode,
+      accountId: _session.accountId,
+      membershipId: _session.membershipId,
+      communityId: _session.communityId,
+      communityLabel: _session.communityLabel,
+      areaId: _session.areaId,
+      deviceId: _session.deviceId,
+      keyId: _session.keyId,
+      leaseId: _session.leaseId,
+      scopeEpoch: _session.scopeEpoch,
+      mustChangePassword: false,
+      leaseStatus: _session.leaseStatus,
+      leaseExpiresAtUtc: _session.leaseExpiresAtUtc,
+      capabilities: _session.capabilities,
+    );
     _emitAll();
   });
 
