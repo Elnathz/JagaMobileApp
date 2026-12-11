@@ -1,6 +1,11 @@
 use std::time::Duration;
 
-use jaga_backend::{app_state::AppState, build_router, config::Config};
+use jaga_backend::{
+    app_state::AppState,
+    build_router,
+    config::Config,
+    magma::live::{spawn_live_magma_poller, LiveMagmaClient},
+};
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
@@ -25,8 +30,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     sqlx::migrate!("./migrations").run(&db).await?;
 
-    let state = AppState::from_config(db, &cfg);
+    let state = AppState::from_config(db.clone(), &cfg);
     state.ensure_server_trust_key().await?;
+
+    let poller_handle = if cfg.is_live_gate_ready() {
+        if let Some(live_cfg) = cfg.live_magma.clone() {
+            let live_client = LiveMagmaClient::new(live_cfg, cfg.lease_signing_seed)?;
+            tracing::info!(
+                poll_interval_secs = live_client.poll_interval().as_secs(),
+                "starting background MAGMA live poller"
+            );
+            Some(spawn_live_magma_poller(live_client, db.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let app = build_router(state);
 
     let listener = TcpListener::bind(cfg.bind_addr).await?;
@@ -43,6 +64,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+
+    if let Some(handle) = poller_handle {
+        handle.abort();
+    }
 
     Ok(())
 }

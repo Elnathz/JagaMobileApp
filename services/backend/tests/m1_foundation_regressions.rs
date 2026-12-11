@@ -220,14 +220,15 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         "Debug must redact database_url"
     );
     assert!(
-        !valid_live.is_live_gate_ready(),
-        "live_gate_ready must stay false until live adapter is wired"
+        valid_live.is_live_gate_ready(),
+        "live_gate_ready must be true once G01 verified and live adapter is wired"
     );
 
-    // /ready fails closed (503) on healthy DB even with AppState::from_config(&valid_live).
+    // /ready fails closed (503) when live_gate_ready is false (e.g. AppState::new in Live mode),
+    // and succeeds (200 OK) when fully verified live config is passed via AppState::from_config.
     let db = TempDb::create().await;
-    let unverified_live_app = build_router(AppState::from_config(db.pool.clone(), &valid_live));
-    let resp_live = unverified_live_app
+    let unverified_live_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Live));
+    let resp_unverified = unverified_live_app
         .oneshot(
             Request::builder()
                 .uri("/ready")
@@ -236,7 +237,19 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         )
         .await
         .expect("ready resp");
-    assert_eq!(resp_live.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp_unverified.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let verified_live_app = build_router(AppState::from_config(db.pool.clone(), &valid_live));
+    let resp_live = verified_live_app
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .expect("ready req"),
+        )
+        .await
+        .expect("ready resp");
+    assert_eq!(resp_live.status(), StatusCode::OK);
 
     // /ready returns 200 OK on fully migrated DB in Fixture mode.
     let fixture_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Fixture));
