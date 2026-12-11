@@ -31,8 +31,8 @@ use crate::{
         dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
         governance::{
-            ack_handover, create_handover, list_contingency_journals, list_handovers,
-            list_review_cases, map_contingency_journal, resolve_review_case,
+            ack_handover, create_handover, list_contingency_journals, list_followup_cases,
+            list_handovers, list_review_cases, map_contingency_journal, resolve_review_case,
         },
         health::{health, ready},
         operations::{
@@ -181,6 +181,7 @@ pub fn build_router(state: AppState) -> Router {
             get(list_handovers).post(create_handover),
         )
         .route("/api/v1/handovers/{id}/ack", post(ack_handover))
+        .route("/api/v1/followups", get(list_followup_cases))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()

@@ -975,3 +975,131 @@ async fn t306_qr_relay_preserves_signer_and_enforces_original_privileges() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn list_followups_enforces_role_area_and_volunteer_assignment_scope() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    // Add RT02 area + household + RT02 coordinator to verify cross-area scoping
+    let rt02_id = Uuid::new_v4();
+    let hh_rt02 = Uuid::new_v4();
+    let rt02_coord_acc = Uuid::new_v4();
+    let rt02_coord_mem = Uuid::new_v4();
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 02', TRUE)")
+        .bind(rt02_id)
+        .bind(fix.community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT02-001', TRUE)")
+        .bind(hh_rt02)
+        .bind(fix.community_id)
+        .bind(rt02_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'rt02_m3', $2, FALSE)")
+        .bind(rt02_coord_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'coordinator', $4, TRUE)")
+        .bind(rt02_coord_mem)
+        .bind(rt02_coord_acc)
+        .bind(fix.community_id)
+        .bind(rt02_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let rt02_coord = login_and_provision(&app, "rt02_m3", pw, 49).await;
+
+    let vol_mem_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM memberships WHERE community_id = $1 AND account_id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.volunteer.account_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    let fu_rt01 = Uuid::new_v4();
+    let fu_rt02 = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO followup_cases (id, community_id, mode, context_id, subject_kind, subject_id, reason_kind, status, pic_membership_id)
+        VALUES
+            ($1, $3, 'operational', $4, 'resident', $5, 'unmet_need', 'OPEN', $6),
+            ($2, $3, 'operational', $4, 'household', $7, 'info_gap', 'OPEN', NULL)
+        "#,
+    )
+    .bind(fu_rt01)
+    .bind(fu_rt02)
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .bind(vol_mem_id)
+    .bind(hh_rt02)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // 1. Resident is forbidden (403)
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/followups",
+        Some(&fix.resident.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Desa coordinator sees both RT01 & RT02 cases
+    let (st, desa_fu) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/followups?mode=operational&status=OPEN",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "desa followups: {desa_fu}");
+    assert_eq!(desa_fu["data"].as_array().unwrap().len(), 2);
+
+    // 3. RT02 coordinator sees ONLY RT02 household case
+    let (st, rt02_fu) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/followups",
+        Some(&rt02_coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rt02 followups: {rt02_fu}");
+    let rt02_items = rt02_fu["data"].as_array().unwrap();
+    assert_eq!(rt02_items.len(), 1);
+    assert_eq!(rt02_items[0]["id"], fu_rt02.to_string());
+
+    // 4. Volunteer sees ONLY assigned case (fu_rt01)
+    let (st, vol_fu) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/followups",
+        Some(&fix.volunteer.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol followups: {vol_fu}");
+    let vol_items = vol_fu["data"].as_array().unwrap();
+    assert_eq!(vol_items.len(), 1);
+    assert_eq!(vol_items[0]["id"], fu_rt01.to_string());
+
+    temp.cleanup().await;
+}

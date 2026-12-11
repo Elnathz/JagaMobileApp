@@ -1385,3 +1385,248 @@ pub async fn ack_handover(
         )),
     ))
 }
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListFollowupsQuery {
+    pub mode: Option<String>,
+    pub status: Option<String>,
+    pub reason_kind: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct FollowupCaseRow {
+    id: Uuid,
+    community_id: Uuid,
+    mode: String,
+    context_id: Uuid,
+    subject_kind: String,
+    subject_id: Uuid,
+    reason_kind: String,
+    status: String,
+    pic_membership_id: Option<Uuid>,
+    due_at: Option<OffsetDateTime>,
+    task_id: Option<Uuid>,
+    close_reason: Option<String>,
+    version: i64,
+    created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FollowupCaseDto {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub mode: String,
+    pub context_id: Uuid,
+    pub subject_kind: String,
+    pub subject_id: Uuid,
+    pub reason_kind: String,
+    pub status: String,
+    pub pic_membership_id: Option<Uuid>,
+    pub due_at: Option<String>,
+    pub task_id: Option<Uuid>,
+    pub close_reason: Option<String>,
+    pub version: i64,
+    pub created_at: String,
+}
+
+impl FollowupCaseRow {
+    fn into_dto(self) -> FollowupCaseDto {
+        FollowupCaseDto {
+            id: self.id,
+            community_id: self.community_id,
+            mode: self.mode,
+            context_id: self.context_id,
+            subject_kind: self.subject_kind,
+            subject_id: self.subject_id,
+            reason_kind: self.reason_kind,
+            status: self.status,
+            pic_membership_id: self.pic_membership_id,
+            due_at: self.due_at.map(format_utc),
+            task_id: self.task_id,
+            close_reason: self.close_reason,
+            version: self.version,
+            created_at: format_utc(self.created_at),
+        }
+    }
+}
+
+pub async fn list_followup_cases(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListFollowupsQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<FollowupCaseDto>>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Daftar kasus tindak lanjut hanya untuk koordinator atau relawan berwenang."
+                .to_string(),
+        ));
+    }
+
+    let mode = match query
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(parse_cycle_mode(Some(raw))?.to_string()),
+        None => None,
+    };
+    let status = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => {
+            if !matches!(s, "OPEN" | "ASSIGNED" | "IN_REVIEW" | "CLOSED") {
+                return Err(AppError::InvalidInput(
+                    "status follow-up tidak valid.".to_string(),
+                ));
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    let reason_kind = match query
+        .reason_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(r) => {
+            if !matches!(
+                r,
+                "info_gap"
+                    | "unmet_need"
+                    | "conflict"
+                    | "stale_report"
+                    | "unlisted_visitor"
+                    | "unverified_target"
+            ) {
+                return Err(AppError::InvalidInput(
+                    "reason_kind follow-up tidak valid.".to_string(),
+                ));
+            }
+            Some(r.to_string())
+        }
+        None => None,
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let rows = if member.is_desa_coordinator() {
+        sqlx::query_as::<_, FollowupCaseRow>(
+            r#"
+            SELECT id, community_id, mode, context_id, subject_kind, subject_id,
+                   reason_kind, status, pic_membership_id, due_at, task_id,
+                   close_reason, version, created_at
+            FROM followup_cases
+            WHERE community_id = $1
+              AND ($2::text IS NULL OR mode = $2)
+              AND ($3::text IS NULL OR status = $3)
+              AND ($4::text IS NULL OR reason_kind = $4)
+            ORDER BY created_at DESC, id DESC
+            LIMIT $5
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode.as_deref())
+        .bind(status.as_deref())
+        .bind(reason_kind.as_deref())
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    } else if member.is_rt_coordinator() {
+        sqlx::query_as::<_, FollowupCaseRow>(
+            r#"
+            SELECT fc.id, fc.community_id, fc.mode, fc.context_id, fc.subject_kind, fc.subject_id,
+                   fc.reason_kind, fc.status, fc.pic_membership_id, fc.due_at, fc.task_id,
+                   fc.close_reason, fc.version, fc.created_at
+            FROM followup_cases fc
+            WHERE fc.community_id = $1
+              AND ($2::text IS NULL OR fc.mode = $2)
+              AND ($3::text IS NULL OR fc.status = $3)
+              AND ($4::text IS NULL OR fc.reason_kind = $4)
+              AND (
+                  fc.pic_membership_id = $5
+                  OR (
+                      fc.subject_kind = 'household'
+                      AND EXISTS (
+                          SELECT 1 FROM households h
+                          WHERE h.community_id = fc.community_id
+                            AND h.id = fc.subject_id
+                            AND h.area_id = $6
+                      )
+                  )
+                  OR (
+                      fc.subject_kind = 'resident'
+                      AND EXISTS (
+                          SELECT 1 FROM residents r
+                          JOIN households h ON h.id = r.household_id
+                          WHERE r.community_id = fc.community_id
+                            AND r.id = fc.subject_id
+                            AND h.area_id = $6
+                      )
+                  )
+              )
+            ORDER BY fc.created_at DESC, fc.id DESC
+            LIMIT $7
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode.as_deref())
+        .bind(status.as_deref())
+        .bind(reason_kind.as_deref())
+        .bind(member.membership_id)
+        .bind(member.area_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, FollowupCaseRow>(
+            r#"
+            SELECT fc.id, fc.community_id, fc.mode, fc.context_id, fc.subject_kind, fc.subject_id,
+                   fc.reason_kind, fc.status, fc.pic_membership_id, fc.due_at, fc.task_id,
+                   fc.close_reason, fc.version, fc.created_at
+            FROM followup_cases fc
+            WHERE fc.community_id = $1
+              AND ($2::text IS NULL OR fc.mode = $2)
+              AND ($3::text IS NULL OR fc.status = $3)
+              AND ($4::text IS NULL OR fc.reason_kind = $4)
+              AND (
+                  fc.pic_membership_id = $5
+                  OR (
+                      fc.task_id IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = fc.community_id
+                            AND t.id = fc.task_id
+                            AND t.assignee_membership_id = $5
+                      )
+                  )
+              )
+            ORDER BY fc.created_at DESC, fc.id DESC
+            LIMIT $6
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode.as_deref())
+        .bind(status.as_deref())
+        .bind(reason_kind.as_deref())
+        .bind(member.membership_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    let dtos = rows.into_iter().map(FollowupCaseRow::into_dto).collect();
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
