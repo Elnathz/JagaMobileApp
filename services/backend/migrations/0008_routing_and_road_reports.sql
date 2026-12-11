@@ -1,4 +1,4 @@
--- 0007_routing_and_road_reports.sql (WBS 2.19 & 2.20 — JAGA v0.6)
+-- 0008_routing_and_road_reports.sql (WBS 2.19 & 2.20 — JAGA v0.6)
 -- Published corridor graphs (operational/drill isolated), nodes, segments,
 -- authenticated road reports (PENDING -> VERIFIED | REJECTED), and authoritative
 -- road restrictions with routing_revision invalidation.
