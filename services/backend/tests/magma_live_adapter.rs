@@ -1,7 +1,7 @@
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -108,6 +108,7 @@ struct MockMagmaState {
     login_status: Arc<AtomicUsize>,
     data_status: Arc<AtomicUsize>,
     expected_token: String,
+    login_expired_at: Arc<Mutex<Option<String>>>,
 }
 
 impl MockMagmaState {
@@ -120,6 +121,7 @@ impl MockMagmaState {
             login_status: Arc::new(AtomicUsize::new(200)),
             data_status: Arc::new(AtomicUsize::new(200)),
             expected_token: "mock-pvmbg-secret-bearer-token-999".to_string(),
+            login_expired_at: Arc::new(Mutex::new(Some("2026-12-14 00:00:00".to_string()))),
         }
     }
 }
@@ -166,16 +168,15 @@ async fn mock_login(
         _ => {
             assert_eq!(q.app_id, "test-app-id");
             assert_eq!(q.secret_key, "test-secret-key");
-            (
-                StatusCode::OK,
-                headers,
-                Json(json!({
-                    "token": st.expected_token,
-                    "type": "Bearer",
-                    "days_remaining": 3,
-                    "expired_at": "2026-12-14 00:00:00"
-                })),
-            )
+            let mut body = json!({
+                "token": st.expected_token,
+                "type": "Bearer",
+                "days_remaining": 3
+            });
+            if let Some(exp) = st.login_expired_at.lock().unwrap().clone() {
+                body["expired_at"] = json!(exp);
+            }
+            (StatusCode::OK, headers, Json(body))
         }
     }
 }
@@ -724,6 +725,101 @@ async fn upstream_redirect_fails_closed_without_following_or_leaking_secrets() {
         .unwrap_err();
     assert!(get_err.to_string().contains("redirect rejected"));
     assert_eq!(mock_state.redirect_trap_calls.load(Ordering::SeqCst), 0);
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn login_rejects_missing_invalid_or_expired_expiry_fail_closed() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x89; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    // 1. Missing expired_at
+    *mock_state.login_expired_at.lock().unwrap() = None;
+    let missing_err = client.sync_once_at(&db.pool, t0).await.unwrap_err();
+    assert!(matches!(missing_err, LiveSyncError::UpstreamParse(_)));
+    let row: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT encrypted_token_ref, last_login_result FROM upstream_token_state LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(row.0.is_none());
+    assert_eq!(row.1.as_deref(), Some("invalid_expired_at"));
+    assert_eq!(mock_state.volcano_calls.load(Ordering::SeqCst), 0);
+
+    let reset_attempt = || async {
+        sqlx::query("UPDATE upstream_token_state SET last_login_attempt_at = NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    };
+
+    // 2. Empty / invalid format expired_at
+    for bad in ["   ", "not-a-timestamp"] {
+        reset_attempt().await;
+        *mock_state.login_expired_at.lock().unwrap() = Some(bad.to_string());
+        let err = client.sync_once_at(&db.pool, t0).await.unwrap_err();
+        assert!(matches!(err, LiveSyncError::UpstreamParse(_)));
+        let (tok, res): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT encrypted_token_ref, last_login_result FROM upstream_token_state LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(tok.is_none());
+        assert_eq!(res.as_deref(), Some("invalid_expired_at"));
+    }
+
+    // 3. Already-expired / at-now expired_at
+    for past in ["2026-12-11 08:00:00", "2026-12-11 07:59:59"] {
+        reset_attempt().await;
+        *mock_state.login_expired_at.lock().unwrap() = Some(past.to_string());
+        let err = client.sync_once_at(&db.pool, t0).await.unwrap_err();
+        assert!(matches!(err, LiveSyncError::AuthRejected(401)));
+        let (tok, res): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT encrypted_token_ref, last_login_result FROM upstream_token_state LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(tok.is_none());
+        assert_eq!(res.as_deref(), Some("expired_token_received"));
+    }
+    assert_eq!(mock_state.volcano_calls.load(Ordering::SeqCst), 0);
+
+    let live_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM upstream_cache WHERE classification = 'live'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(live_count, 0);
+
+    // 4. Valid future expired_at succeeds and marks cache live
+    reset_attempt().await;
+    *mock_state.login_expired_at.lock().unwrap() = Some("2026-12-14 00:00:00".to_string());
+    let report = client.sync_once_at(&db.pool, t0).await.unwrap();
+    assert!(report.volcanoes_synced >= 1);
+    let (tok, res): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT encrypted_token_ref, last_login_result FROM upstream_token_state LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(tok.is_some());
+    assert_eq!(res.as_deref(), Some("ok"));
+    let live_count_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM upstream_cache WHERE classification = 'live'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(live_count_after >= 1);
 
     server_handle.abort();
     db.cleanup().await;

@@ -494,16 +494,29 @@ impl LiveMagmaClient {
             ));
         }
 
-        let expired_at = body
+        let Some(expired_at) = body
             .expired_at
             .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .and_then(parse_magma_expired_at)
-            .unwrap_or_else(|| now + time::Duration::hours(12));
+        else {
+            self.record_login_outcome(pool, None, None, "invalid_expired_at", false)
+                .await?;
+            return Err(LiveSyncError::UpstreamParse(
+                "login response missing or invalid expired_at".into(),
+            ));
+        };
+        if expired_at <= now {
+            self.record_login_outcome(pool, None, None, "expired_token_received", false)
+                .await?;
+            return Err(LiveSyncError::AuthRejected(401));
+        }
         let expired_rfc3339 = expired_at
             .replace_nanosecond(0)
             .unwrap_or(expired_at)
             .format(&Rfc3339)
-            .unwrap_or_else(|_| "2099-01-01T00:00:00Z".to_string());
+            .map_err(|e| LiveSyncError::UpstreamParse(format!("expired_at format: {e}")))?;
 
         let encrypted = encrypt_token_payload(
             &self.token_aead_key,
