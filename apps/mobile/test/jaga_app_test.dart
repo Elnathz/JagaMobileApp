@@ -1294,9 +1294,9 @@ void main() {
       },
     );
 
-    test(
-      'Fixture provenance never fabricates government authority or verified field site labels',
-      () {
+    testWidgets(
+      'Fixture provenance never claims government authority or verified field site',
+      (tester) async {
         expect(
           displaySourceText('SIMULASI. Lokasi fiktif.'),
           'Lokasi belum diverifikasi untuk penggunaan lapangan',
@@ -1322,6 +1322,26 @@ void main() {
           displayOperationAuthorityLine('BPBD-SK-2026-04', 'BPBD Sleman'),
           'Arahan BPBD-SK-2026-04 (BPBD Sleman)',
         );
+
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Lokasi belum diverifikasi untuk penggunaan lapangan'),
+          findsWidgets,
+        );
+        expect(
+          find.textContaining('Data lokasi posko komunitas'),
+          findsNothing,
+        );
+        expect(find.textContaining('Pemerintah Desa'), findsNothing);
       },
     );
   });
