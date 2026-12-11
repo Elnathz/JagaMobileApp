@@ -48,6 +48,11 @@ abstract interface class JagaRepository {
   Future<AppResult<SyncRunResult>> syncNow();
   Future<AppResult<void>> markInboxRead(String itemId);
 
+  /// Foreground/background signal for the authenticated wake stream. The stream
+  /// only runs in the foreground; background push is not implemented, so a
+  /// backgrounded app must stop expecting realtime updates.
+  void setForeground(bool isForeground);
+
   // --- Unified Offline/Online Field Actions (JAGA2 signed events) ---
   Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
     AckCommand command,

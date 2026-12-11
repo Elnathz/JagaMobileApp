@@ -9,6 +9,9 @@ import '../network/api_client.dart';
 import '../network/auth_api.dart';
 import '../network/auth_session_client.dart';
 import '../network/public_api.dart';
+import '../realtime/realtime_controller.dart';
+import '../realtime/realtime_notifier.dart';
+import '../realtime/sse_transport.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'jaga_repository.dart';
@@ -34,11 +37,39 @@ class HttpJagaRepository implements JagaRepository {
            AuthSessionClient(
              api: AuthApi(client),
              store: SessionStore(FlutterSecureSecretStore()),
-           );
+           ) {
+    _realtime = RealtimeController(
+      transport: DioSseTransport(client),
+      readAccessToken: () async {
+        final result = await _sessionClient.accessToken();
+        return switch (result) {
+          AppSuccess<String>(:final data) => data,
+          AppError<String>() => null,
+        };
+      },
+      refreshAfterUnauthorized: () async {
+        final result = await _sessionClient.refreshAfterUnauthorized();
+        return switch (result) {
+          AppSuccess<String>(:final data) => data,
+          AppError<String>(failure: final failure) => throw failure,
+        };
+      },
+      onPull: () async {
+        // The durable scoped pull (`GET /sync/pull`) is not routed yet; the
+        // public snapshot refresh is the only real pull available, so a hint
+        // degrades to it instead of inventing a scoped cursor.
+        await syncNow();
+      },
+      notifier: InAppRealtimeNotifier(_emitSync),
+      onConnectionChanged: (_) => _emitSync(),
+      onLocked: _emitLockedSession,
+    );
+  }
 
   final PublicApi _api;
   final PublicCache _cache;
   final AuthSessionClient _sessionClient;
+  late final RealtimeController _realtime;
   bool _restoreAttempted = false;
   Future<AppResult<SyncRunResult>>? _syncInFlight;
 
@@ -77,6 +108,33 @@ class HttpJagaRepository implements JagaRepository {
     if (!_disposed) _sessionCtrl.add(next);
   }
 
+  /// Locks private scope after a stream 403 (revoked/refused). The session keeps
+  /// its identity but `isPrivateScopeLocked` becomes true, so the UI stops
+  /// showing private data until a rebootstrap.
+  void _emitLockedSession() {
+    if (!_session.isAuthenticated) return;
+    _emitSession(
+      SessionState(
+        role: _session.role,
+        dataMode: _session.dataMode,
+        appMode: _session.appMode,
+        accountId: _session.accountId,
+        membershipId: _session.membershipId,
+        communityId: _session.communityId,
+        communityLabel: _session.communityLabel,
+        areaId: _session.areaId,
+        deviceId: _session.deviceId,
+        keyId: _session.keyId,
+        leaseId: _session.leaseId,
+        scopeEpoch: _session.scopeEpoch,
+        mustChangePassword: _session.mustChangePassword,
+        leaseStatus: LeaseStatus.revoked,
+        leaseExpiresAtUtc: _session.leaseExpiresAtUtc,
+        capabilities: _session.capabilities,
+      ),
+    );
+  }
+
   void _emitSync({
     bool? isSyncing,
     DateTime? lastServerContactUtc,
@@ -84,7 +142,7 @@ class HttpJagaRepository implements JagaRepository {
   }) {
     _sync = SyncView(
       isSyncing: isSyncing ?? _sync.isSyncing,
-      sseConnected: false,
+      sseConnected: _realtime.isConnected,
       pendingCount: _sync.pendingCount,
       relayedCount: _sync.relayedCount,
       conflictCount: _sync.conflictCount,
@@ -108,6 +166,10 @@ class HttpJagaRepository implements JagaRepository {
           stored,
           leaseVerifiedOnline: false,
         );
+        // A restored session has a token, so the wake stream may start; the
+        // server re-checks scope on every request and stream, so a stale key
+        // fails closed (401/403) rather than leaking data.
+        _realtime.setAuthenticated(true);
       }
     }
     yield _session;
@@ -238,6 +300,7 @@ class HttpJagaRepository implements JagaRepository {
         );
         _restoreAttempted = true;
         _emitSession(state);
+        _realtime.setAuthenticated(true);
         return state;
       case AppError<StoredSession>(failure: final failure):
         throw failure;
@@ -249,6 +312,7 @@ class HttpJagaRepository implements JagaRepository {
       guardIo(() async {
         await _sessionClient.logout();
         _restoreAttempted = true;
+        _realtime.setAuthenticated(false);
         _emitSession(SessionState.guest(dataMode: _session.dataMode));
       });
 
@@ -389,8 +453,13 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
+  void setForeground(bool isForeground) =>
+      _realtime.setForeground(isForeground);
+
+  @override
   void dispose() {
     _disposed = true;
+    unawaited(_realtime.dispose());
     _sessionCtrl.close();
     _syncCtrl.close();
   }
