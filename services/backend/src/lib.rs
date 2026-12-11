@@ -39,6 +39,11 @@ use crate::{
         public::{list_public_volcanoes, list_volcano_reports},
         realtime::{list_inbox, mark_inbox_read, stream_events},
         road_reports::{create_road_report, list_road_reports, verify_road_report},
+        recovery::{
+            act_on_recovery_case, create_operation_evaluation, create_recovery_case,
+            get_lifecycle_phase, get_operation_evaluation, list_recovery_case_history,
+            list_recovery_cases, transition_lifecycle_phase,
+        },
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
             get_resident_priority, list_areas, list_households, list_residents,
@@ -139,6 +144,26 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/visitors", get(list_visitors))
         .route("/api/v1/visitors/{id}/match", post(match_visitor))
         .route("/api/v1/map/operational", get(get_operational_map))
+        .route(
+            "/api/v1/recovery/cases",
+            get(list_recovery_cases).post(create_recovery_case),
+        )
+        .route(
+            "/api/v1/recovery/cases/{id}/actions",
+            post(act_on_recovery_case),
+        )
+        .route(
+            "/api/v1/recovery/cases/{id}/history",
+            get(list_recovery_case_history),
+        )
+        .route(
+            "/api/v1/lifecycle/phase",
+            get(get_lifecycle_phase).post(transition_lifecycle_phase),
+        )
+        .route(
+            "/api/v1/operations/{id}/evaluation",
+            get(get_operation_evaluation).post(create_operation_evaluation),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()

@@ -1,0 +1,625 @@
+use std::time::Duration;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header::AUTHORIZATION, Method, Request, StatusCode},
+    Router,
+};
+use jaga_backend::{
+    app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
+};
+use serde_json::{json, Value};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct TempDb {
+    admin_url: String,
+    db_name: String,
+    pool: PgPool,
+}
+
+impl TempDb {
+    async fn create() -> Self {
+        let _ = dotenvy::dotenv();
+        let base_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://jaga:jaga_dev_local_only@127.0.0.1:5432/jaga_fixture".to_string()
+        });
+        let (prefix, _) = base_url
+            .rsplit_once('/')
+            .expect("DATABASE_URL must contain '/'");
+        let admin_url = format!("{prefix}/postgres");
+        let db_name = format!("jaga_test_{}", Uuid::new_v4().simple());
+        let test_url = format!("{prefix}/{db_name}");
+
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&admin_url)
+            .await
+            .expect("connect to postgres admin db");
+
+        sqlx::query(&format!(r#"CREATE DATABASE "{db_name}""#))
+            .execute(&admin_pool)
+            .await
+            .expect("create temp test database");
+        admin_pool.close().await;
+
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&test_url)
+            .await
+            .expect("connect to temp test database");
+
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations on temp test database");
+
+        Self {
+            admin_url,
+            db_name,
+            pool,
+        }
+    }
+
+    async fn cleanup(self) {
+        self.pool.close().await;
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&self.admin_url)
+            .await
+            .expect("reconnect admin db for cleanup");
+        let _ = sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(&self.db_name)
+        .execute(&admin_pool)
+        .await;
+        let _ = sqlx::query(&format!(r#"DROP DATABASE IF EXISTS "{}""#, self.db_name))
+            .execute(&admin_pool)
+            .await;
+        admin_pool.close().await;
+    }
+}
+
+async fn send_req(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = match body {
+        Some(val) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(val.to_string()))
+            .expect("build json req"),
+        None => builder.body(Body::empty()).expect("build empty req"),
+    };
+
+    let resp = app.clone().oneshot(req).await.expect("oneshot resp");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read body");
+    let val = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, val)
+}
+
+#[tokio::test]
+async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let rt03_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res1 = Uuid::new_v4();
+    let res2 = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas Pemulihan', TRUE)",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for (aid, label) in [(rt01_id, "RT 01"), (rt03_id, "RT 03")] {
+        sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', $3, TRUE)")
+            .bind(aid)
+            .bind(community_id)
+            .bind(label)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for mode in ["operational", "drill"] {
+        sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, $2)")
+            .bind(community_id)
+            .bind(mode)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-rec-01', 'fixture', 'Gunung Simulasi')")
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    for (hid, aid, code) in [
+        (hh01_id, rt01_id, "RT01-001"),
+        (hh03_id, rt03_id, "RT03-001"),
+    ] {
+        sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, $4, TRUE)")
+            .bind(hid)
+            .bind(community_id)
+            .bind(aid)
+            .bind(code)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (rid, hid, name) in [
+        (res1, hh01_id, "Warga Rahasia Satu"),
+        (res2, hh03_id, "Warga Rahasia Dua"),
+    ] {
+        sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ELDERLY', TRUE)")
+            .bind(rid)
+            .bind(community_id)
+            .bind(hid)
+            .bind(name)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO resident_needs (id, community_id, resident_id, need_code, source_method, state, observed_at) VALUES ($1, $2, $3, 'mobility_support', 'staff_verified', 'verified', NOW())")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(res1)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut tokens = Vec::new();
+    let mut vol_mem_id = Uuid::nil();
+    let mut coord_acc_id = Uuid::nil();
+    for (uname, role, area, hh) in [
+        ("desa_rec", "coordinator", None, None),
+        ("vol_rec", "volunteer", Some(rt01_id), None),
+        ("warga_rec", "resident", Some(rt01_id), Some(hh01_id)),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        if uname == "vol_rec" {
+            vol_mem_id = mem_id;
+        } else if uname == "desa_rec" {
+            coord_acc_id = acc_id;
+        }
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc_id)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, $4, $5, $6, TRUE)")
+            .bind(mem_id)
+            .bind(acc_id)
+            .bind(community_id)
+            .bind(role)
+            .bind(area)
+            .bind(hh)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+
+        let (st, login) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "login {uname}: {login}");
+        tokens.push(login["data"]["access_token"].as_str().unwrap().to_string());
+    }
+    let coord_tok = &tokens[0];
+    let vol_tok = &tokens[1];
+    let res_tok = &tokens[2];
+
+    // 1. Default lifecycle phase is PREPAREDNESS (never auto-switched)
+    let (st, phase0) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/lifecycle/phase",
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(phase0["data"]["phase"], "PREPAREDNESS");
+    assert_eq!(phase0["data"]["manual_authority_only"], true);
+
+    // Create & open operation
+    let (_, op_created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/operations",
+        Some(coord_tok),
+        Some(json!({
+            "mode": "operational",
+            "volcano_id": volcano_id,
+            "authority_ref": "SK-OPS-1",
+            "authority_source": "BPBD",
+            "authority_issued_at": "2026-12-11T10:00:00Z",
+            "target_person_ids": [res1, res2]
+        })),
+    )
+    .await;
+    let op_id = Uuid::parse_str(op_created["data"]["id"].as_str().unwrap()).unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/open"),
+        Some(coord_tok),
+        Some(json!({ "expected_version": 1, "reason": "Mulai tanggap darurat" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Operation open does NOT automatically flip phase; explicit coordinator authority transition works
+    let (st, phase1) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/lifecycle/phase",
+        Some(coord_tok),
+        Some(json!({
+            "mode": "operational",
+            "expected_version": 0,
+            "phase": "RESPONSE",
+            "authority_ref": "SK-RESP-01",
+            "authority_source": "BPBD",
+            "authority_issued_at": "2026-12-11T10:01:00Z",
+            "operation_id": op_id,
+            "reason": "Penetapan fase respons resmi"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phase1: {phase1}");
+    assert_eq!(phase1["data"]["phase"], "RESPONSE");
+    assert_eq!(phase1["data"]["version"], 1);
+
+    // Volunteer/resident forbidden from transitioning phase (403)
+    for tok in [vol_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/lifecycle/phase",
+            Some(tok),
+            Some(json!({
+                "mode": "operational",
+                "expected_version": 1,
+                "phase": "RECOVERY",
+                "authority_ref": "INVALID",
+                "authority_source": "UNAUTHORIZED",
+                "authority_issued_at": "2026-12-11T10:02:00Z",
+                "reason": "Coba ubah fase"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    // 2. Seed unresolved OPEN help request on op_id BEFORE closing op_id
+    let help_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, 'mobility', 'OPEN', $6, $7)",
+    )
+    .bind(help_id)
+    .bind(community_id)
+    .bind(hh01_id)
+    .bind(res1)
+    .bind(op_id)
+    .bind(coord_acc_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Close operation -> leaves help_request OPEN, preserves RESPONSE phase until explicit transition,
+    // AND carries over unresolved help_request into recovery_cases!
+    let (st, closed) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/close"),
+        Some(coord_tok),
+        Some(json!({
+            "expected_version": 2,
+            "reason": "Fase tanggap darurat ditutup, lanjut pemulihan"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(closed["data"]["status"], "CLOSED");
+    assert_eq!(closed["data"]["preserved_open_help_requests"], 1);
+
+    let help_status: String = sqlx::query_scalar("SELECT status FROM help_requests WHERE id = $1")
+        .bind(help_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        help_status, "OPEN",
+        "closing op must never auto-resolve help"
+    );
+
+    let (_, phase_still_resp) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/lifecycle/phase",
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(phase_still_resp["data"]["phase"], "RESPONSE");
+
+    // Coordinator explicitly moves phase to RECOVERY with authority ref
+    let (st, phase2) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/lifecycle/phase",
+        Some(coord_tok),
+        Some(json!({
+            "mode": "operational",
+            "expected_version": 1,
+            "phase": "RECOVERY",
+            "authority_ref": "SK-RECOV-01",
+            "authority_source": "BPBD",
+            "authority_issued_at": "2026-12-11T10:10:00Z",
+            "operation_id": op_id,
+            "reason": "Transisi ke fase pemulihan"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(phase2["data"]["phase"], "RECOVERY");
+
+    // 3. Verify carried-over recovery_case exists, contains NO resident PII, and deduplicates replay
+    let (st, cases) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases?mode=operational&source_operation_id={op_id}"),
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "list recovery: {cases}");
+    let items = cases["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["original_help_id"], help_id.to_string());
+    assert_eq!(items[0]["status"], "OPEN");
+    assert!(!cases.to_string().contains("Warga Rahasia"));
+    let case_id = items[0]["case_id"].as_str().unwrap().to_string();
+
+    // Idempotent duplicate carry-over returns 200 OK same case_id
+    let (st, dup_case) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(coord_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "original_help_id": help_id,
+            "subject_kind": "resident",
+            "subject_id": res1,
+            "category": "mobility"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dup_case["data"]["case_id"], case_id);
+
+    // 4. Case lifecycle actions + CAS + role boundaries (T44)
+    let (st, assigned) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(coord_tok),
+        Some(json!({
+            "expected_version": 1,
+            "action": "ASSIGN",
+            "assignee_membership_id": vol_mem_id,
+            "reason": "Tugaskan relawan RT 01 untuk pendampingan lanjutan"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "assign: {assigned}");
+    assert_eq!(assigned["data"]["version"], 2);
+    assert!(assigned["data"]["assignee_ref"]
+        .as_str()
+        .unwrap()
+        .starts_with("staff:"));
+
+    // Assigned volunteer can START & SUBMIT_VERIFICATION, but CANNOT RESOLVE (403)
+    let (st, started) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(vol_tok),
+        Some(json!({
+            "expected_version": 2,
+            "action": "START",
+            "reason": "Kunjungan awal keluarga"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(started["data"]["status"], "IN_PROGRESS");
+
+    let (st, waiting) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(vol_tok),
+        Some(json!({
+            "expected_version": 3,
+            "action": "SUBMIT_VERIFICATION",
+            "reason": "Alat bantu mobilitas telah diantar",
+            "evidence_ref": "ba-serah-terima-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(waiting["data"]["status"], "WAITING_VERIFICATION");
+
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(vol_tok),
+        Some(json!({
+            "expected_version": 4,
+            "action": "RESOLVE",
+            "reason": "Coba tutup sendiri",
+            "evidence_ref": "ba-serah-terima-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Stale version returns 409 VERSION_CONFLICT
+    let (st, cas_err) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(coord_tok),
+        Some(json!({
+            "expected_version": 2,
+            "action": "RESOLVE",
+            "reason": "Verifikasi koordinator",
+            "evidence_ref": "ba-serah-terima-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(cas_err["error"]["code"], "VERSION_CONFLICT");
+
+    // Coordinator resolves -> reopens -> closes
+    let (st, resolved) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(coord_tok),
+        Some(json!({
+            "expected_version": 4,
+            "action": "RESOLVE",
+            "reason": "Terverifikasi koordinator dengan berita acara",
+            "evidence_ref": "ba-serah-terima-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resolved["data"]["status"], "RESOLVED");
+
+    let (st, reopened) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(coord_tok),
+        Some(json!({
+            "expected_version": 5,
+            "action": "REOPEN",
+            "reason": "Perlu pengecekan ulang kebutuhan lanjutan"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reopened["data"]["status"], "OPEN");
+
+    let (st, hist) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases/{case_id}/history"),
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hist["data"].as_array().unwrap().len(), 6);
+
+    // Drill mode recovery cases remain isolated (0 items)
+    let (st, drill_cases) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/recovery/cases?mode=drill",
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(drill_cases["data"]["items"].as_array().unwrap().len(), 0);
+
+    // 5. Evaluation API & external small-cell suppression (T45)
+    let (st, eval_int) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/evaluation"),
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "eval internal: {eval_int}");
+    assert_eq!(eval_int["data"]["metrics"]["initial_targets_count"], 2);
+    assert_eq!(eval_int["data"]["metrics"]["unmet_needs_open"], 1);
+    assert_eq!(eval_int["data"]["metrics"]["help_requests_open"], 1);
+    assert_eq!(eval_int["data"]["metrics"]["recovery_cases_open"], 1);
+    assert_eq!(eval_int["data"]["small_cell_suppressed"], false);
+
+    // External view suppresses small cells (< 5) to null and hides PII
+    let (st, eval_ext) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/evaluation?external=true"),
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "eval external: {eval_ext}");
+    assert_eq!(eval_ext["data"]["small_cell_suppressed"], true);
+    let cells = eval_ext["data"]["metrics"]["area_breakdown"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cells[0]["suppressed"], true);
+    assert!(cells[0]["total_targets"].is_null());
+    assert!(!eval_ext.to_string().contains("Warga Rahasia"));
+
+    // Save immutable versioned evaluation snapshot
+    let (st, snap) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/evaluation"),
+        Some(coord_tok),
+        Some(json!({ "notes": "Evaluasi awal pasca-operasi", "external_suppressed": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "snap eval: {snap}");
+    assert_eq!(snap["data"]["snapshot_version"], 1);
+
+    temp.cleanup().await;
+}

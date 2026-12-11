@@ -399,6 +399,33 @@ async fn hydrate_projection(
             .fetch_optional(&state.db)
             .await?
         }
+        "recovery_case" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'case_id', id,
+                    'mode', mode,
+                    'source_operation_id', source_operation_id,
+                    'original_help_id', original_help_id,
+                    'subject_kind', subject_kind,
+                    'subject_ref', subject_ref,
+                    'category', category,
+                    'status', status,
+                    'assignee_ref', assignee_ref,
+                    'next_review_at', next_review_at,
+                    'version', version,
+                    'created_at', created_at,
+                    'updated_at', updated_at
+                )
+                FROM recovery_cases
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
         _ => None,
     };
 

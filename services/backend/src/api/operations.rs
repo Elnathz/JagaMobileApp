@@ -17,6 +17,7 @@ use crate::{
             InboxItemInput, ScopedChangeLogEntry,
         },
         envelope::{wrap_response, ApiEnvelope},
+        recovery::carryover_unresolved_help_on_close_tx,
     },
     app_state::AppState,
     error::AppError,
@@ -1079,7 +1080,7 @@ pub async fn close_operation(
     .fetch_one(&mut *tx)
     .await?;
 
-    // Preserve unresolved help_requests untouched (T43: operation close NEVER auto-resolves help).
+    // Preserve unresolved help_requests untouched and carry them over idempotently to recovery_cases.
     let open_help_requests: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM help_requests WHERE community_id = $1 AND mode = $2 AND status = 'OPEN'",
     )
@@ -1089,6 +1090,14 @@ pub async fn close_operation(
     .await?;
 
     let op_mode = updated.mode.clone();
+    let _carried_over = carryover_unresolved_help_on_close_tx(
+        &mut tx,
+        member.community_id,
+        &op_mode,
+        op.id,
+        member.account_id,
+    )
+    .await?;
     let seq = append_scoped_change_tx(
         &mut tx,
         ScopedChangeLogEntry {
