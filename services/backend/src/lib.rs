@@ -32,7 +32,14 @@ use crate::{
         devices::{get_device_trust, provision_device, revoke_device},
         health::{health, ready},
         public::{list_public_volcanoes, list_volcano_reports},
+        realtime::{list_inbox, mark_inbox_read, stream_events},
+        roster::{
+            create_area, create_household, create_resident, get_resident_needs,
+            get_resident_priority, list_areas, list_households, list_residents,
+            override_resident_priority, upsert_resident_need,
+        },
         sync::{pull_sync_changes, submit_sync_events},
+        sync_pull::pull_sync_projections,
     },
     app_state::AppState,
 };
@@ -69,6 +76,31 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/tasks", get(list_tasks).post(create_task))
         .route("/api/v1/tasks/{id}/review", post(review_task))
         .route("/api/v1/sync/changes", get(pull_sync_changes))
+        .route("/api/v1/sync/pull", get(pull_sync_projections))
+        .route("/api/v1/stream", get(stream_events))
+        .route("/api/v1/inbox", get(list_inbox))
+        .route("/api/v1/inbox/{id}/read", post(mark_inbox_read))
+        .route("/api/v1/areas", get(list_areas).post(create_area))
+        .route(
+            "/api/v1/households",
+            get(list_households).post(create_household),
+        )
+        .route(
+            "/api/v1/residents",
+            get(list_residents).post(create_resident),
+        )
+        .route(
+            "/api/v1/residents/{id}/needs",
+            get(get_resident_needs).post(upsert_resident_need),
+        )
+        .route(
+            "/api/v1/residents/{id}/priority",
+            get(get_resident_priority),
+        )
+        .route(
+            "/api/v1/residents/{id}/priority/override",
+            post(override_resident_priority),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()
