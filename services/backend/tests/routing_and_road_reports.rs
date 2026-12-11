@@ -129,6 +129,7 @@ struct CorridorFixture {
     drill_node_a: Uuid,
     drill_seg_ab: Uuid,
     coord_token: String,
+    rt_coord_token: String,
     vol_token: String,
     resident_token: String,
 }
@@ -182,10 +183,11 @@ async fn seed_corridor_fixture(pool: &PgPool, app: &Router) -> CorridorFixture {
     let pw = "JagaTest2026!Secure";
     let pw_hash = hash_password_sync(pw).expect("hash");
     let mut tokens = Vec::new();
-    for (uname, role) in [
-        ("coord_v06", "coordinator"),
-        ("vol_v06", "volunteer"),
-        ("warga_v06", "resident"),
+    for (uname, role, area) in [
+        ("coord_v06", "coordinator", None),
+        ("rtcoord_v06", "coordinator", Some(rt01_id)),
+        ("vol_v06", "volunteer", Some(rt01_id)),
+        ("warga_v06", "resident", Some(rt01_id)),
     ] {
         let acc_id = Uuid::new_v4();
         let mem_id = Uuid::new_v4();
@@ -205,7 +207,7 @@ async fn seed_corridor_fixture(pool: &PgPool, app: &Router) -> CorridorFixture {
         .bind(acc_id)
         .bind(community_id)
         .bind(role)
-        .bind(if role == "coordinator" { None } else { Some(rt01_id) })
+        .bind(area)
         .execute(pool)
         .await
         .expect("insert mem");
@@ -362,8 +364,9 @@ async fn seed_corridor_fixture(pool: &PgPool, app: &Router) -> CorridorFixture {
         drill_node_a,
         drill_seg_ab,
         coord_token: tokens[0].clone(),
-        vol_token: tokens[1].clone(),
-        resident_token: tokens[2].clone(),
+        rt_coord_token: tokens[1].clone(),
+        vol_token: tokens[2].clone(),
+        resident_token: tokens[3].clone(),
     }
 }
 
@@ -822,7 +825,8 @@ async fn t41_t43_cas_conflicts_rejection_mode_isolation_and_domain_edge_cases() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ver_drill["data"]["routing_revision"], 2);
 
-    // Drill route reroutes to 800m, operational route STILL 500m at rev 1 (strict mode isolation!)
+    // Drill graphs stay isolated in the database, but the anonymous public route endpoint must
+    // never serve the drill namespace: drill needs an authenticated, scoped endpoint.
     let (st, drill_route) = send_req(
         &app,
         Method::POST,
@@ -840,8 +844,29 @@ async fn t41_t43_cas_conflicts_rejection_mode_isolation_and_domain_edge_cases() 
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(drill_route["data"]["distance_m"], 800);
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "anonymous drill route must be rejected: {drill_route}"
+    );
+    assert_eq!(drill_route["error"]["code"], "INVALID_INPUT");
+
+    // Public roads overview must reject the drill namespace for anonymous callers too.
+    let (st, drill_roads) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/public/roads?community=komunitas-contoh&mode=drill",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "anonymous drill roads must be rejected: {drill_roads}"
+    );
+    assert_eq!(drill_roads["error"]["code"], "INVALID_INPUT");
 
     let (st, op_route) = send_req(
         &app,
@@ -922,6 +947,56 @@ async fn t41_t43_cas_conflicts_rejection_mode_isolation_and_domain_edge_cases() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(outside["data"]["status"], "OUTSIDE_COVERAGE");
     assert_eq!(outside["data"]["is_safety_guarantee"], false);
+
+    // 3b. A node whose manual_start_allowed = FALSE must be rejected as a manual start point,
+    // even when it is also the destination node (would otherwise return a trivial 0 m route).
+    let non_start_node: Uuid = sqlx::query_scalar(
+        r#"
+        SELECT n.id FROM road_nodes n
+        JOIN routing_graphs g ON g.id = n.graph_id
+        WHERE g.community_slug = 'komunitas-contoh'
+          AND g.mode = 'operational'
+          AND n.site_id = $1
+        "#,
+    )
+    .bind(fix.site_a_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    let manual_flag: bool =
+        sqlx::query_scalar("SELECT manual_start_allowed FROM road_nodes WHERE id = $1")
+            .bind(non_start_node)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    assert!(!manual_flag, "fixture must expose a non-start node");
+
+    let (st, manual_denied) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": non_start_node,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        manual_denied["data"]["status"], "OUTSIDE_COVERAGE",
+        "manual_start_allowed = FALSE node must not be usable as start: {manual_denied}"
+    );
+    assert!(manual_denied["data"]["edge_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let (st, dest_unavail) = send_req(
         &app,
@@ -1191,7 +1266,6 @@ async fn expired_open_reviewed_valid_until_one_way_stale_graph_version_and_idemp
     .execute(&temp.pool)
     .await
     .unwrap();
-
     let (st, fresh_route) = send_req(
         &app,
         Method::POST,
@@ -1212,6 +1286,87 @@ async fn expired_open_reviewed_valid_until_one_way_stale_graph_version_and_idemp
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fresh_route["data"]["status"], "AVAILABLE");
     assert!(fresh_route["data"]["valid_until"].is_string());
+
+    // 2b. OPEN_REVIEWED with review_due = NULL can never be treated as clean/open:
+    // there is no evidence freshness bound, so it must degrade to UNKNOWN.
+    sqlx::query(
+        "UPDATE road_restrictions SET review_due = NULL WHERE graph_id = $1 AND segment_id = $2",
+    )
+    .bind(graph_id)
+    .bind(fix.op_seg_ab)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, null_due_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        null_due_route["data"]["status"], "REVIEW_REQUIRED",
+        "OPEN_REVIEWED without review_due must degrade to UNKNOWN: {null_due_route}"
+    );
+    assert!(
+        null_due_route["data"]["valid_until"].is_null(),
+        "a NULL review_due route must not advertise valid_until"
+    );
+
+    // 2c. Verify OPEN_REVIEWED without review_due is rejected server-side (422).
+    let (st, due_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_bd,
+            "category": "OTHER",
+            "observed_at": "2026-12-11T08:30:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "create report for review_due: {due_rep}"
+    );
+    let due_rep_id = due_rep["data"]["report_id"].as_str().unwrap();
+    let (st, missing_due) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{due_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "OPEN_REVIEWED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Membuka kembali tanpa batas tinjau"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "OPEN_REVIEWED without review_due must be rejected: {missing_due}"
+    );
+    assert_eq!(missing_due["error"]["code"], "INVALID_INPUT");
 
     // 3. Explicit ONE_WAY direction restriction on TWO_WAY segment blocks forward A->B while B->A remains open
     // Close seg_ac cleanly so only A->B->D connects A to D, then add ONE_WAY CLOSED on seg_ab:
@@ -1431,6 +1586,31 @@ async fn list_queue_requires_verify_grant_and_hidden_sites_never_leak_or_route()
     );
     assert_eq!(deny_vol["error"]["code"], "FORBIDDEN");
 
+    // 2b. RT-scoped coordinator (area_id IS NOT NULL) has no desa-wide authority: must be denied.
+    let (st, deny_rt) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/road-reports?mode=operational",
+        Some(&fix.rt_coord_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT coordinator must not read the community-wide queue: {deny_rt}"
+    );
+    assert_eq!(deny_rt["error"]["code"], "FORBIDDEN");
+
+    // 2c. Area-scoped grant must fail closed while no segment->area mapping exists.
+    let rt_area_id: Uuid = sqlx::query_scalar(
+        "SELECT m.area_id FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.username_norm = 'vol_v06'",
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
     // 3. Grant verify_road_report only for operational mode -> operational succeeds, drill stays 403
     let (community_id, coord_acc_id, vol_mem_id): (Uuid, Uuid, Uuid) = sqlx::query_as(
         r#"
@@ -1490,6 +1670,100 @@ async fn list_queue_requires_verify_grant_and_hidden_sites_never_leak_or_route()
         StatusCode::FORBIDDEN,
         "mode-scoped grant must not expose drill queue: {deny_drill}"
     );
+
+    // 3b. An area-scoped grant must fail closed while no segment->area mapping exists.
+    let (community_id2, coord_acc_id2, vol_mem_id2): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        r#"
+        SELECT m_vol.community_id, a_coord.id, m_vol.id
+        FROM memberships m_vol
+        JOIN accounts a_vol ON a_vol.id = m_vol.account_id AND a_vol.username_norm = 'vol_v06'
+        JOIN memberships m_coord ON m_coord.community_id = m_vol.community_id
+        JOIN accounts a_coord ON a_coord.id = m_coord.account_id AND a_coord.username_norm = 'coord_v06'
+        "#,
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    // Retire the earlier unscoped grant so only the area-scoped one remains.
+    sqlx::query("UPDATE staff_grants SET revoked_at = NOW() WHERE membership_id = $1")
+        .bind(vol_mem_id2)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO staff_grants (
+            id, community_id, membership_id, capability, mode, area_id, granted_by
+        ) VALUES ($1, $2, $3, 'verify_road_report', 'operational', $4, $5)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id2)
+    .bind(vol_mem_id2)
+    .bind(rt_area_id)
+    .bind(coord_acc_id2)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, deny_area) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/road-reports?mode=operational",
+        Some(&fix.vol_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "area-scoped grant must fail closed without a segment->area mapping: {deny_area}"
+    );
+    assert_eq!(deny_area["error"]["code"], "FORBIDDEN");
+
+    // 3c. RT coordinator must not be able to verify either (authority is desa-wide only).
+    let (st, rt_report) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_cd,
+            "category": "HAZARD",
+            "observed_at": "2026-12-11T08:20:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "create report for RT verify: {rt_report}"
+    );
+    let rt_report_id = rt_report["data"]["report_id"].as_str().unwrap();
+    let (st, deny_rt_verify) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{rt_report_id}/verify"),
+        Some(&fix.rt_coord_token),
+        None,
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "RT mencoba verifikasi lintas area"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT coordinator must not verify community-wide reports: {deny_rt_verify}"
+    );
+    assert_eq!(deny_rt_verify["error"]["code"], "FORBIDDEN");
 
     // 4. Hidden site (public_visible = FALSE) must not appear in /public/roads and must return DESTINATION_UNAVAILABLE
     let op_graph_id: Uuid = sqlx::query_scalar(
@@ -1555,15 +1829,45 @@ async fn list_queue_requires_verify_grant_and_hidden_sites_never_leak_or_route()
             .any(|d| d["site_id"].as_str() == Some(hidden_site_str.as_str())),
         "hidden site leaked into public destinations: {dests:?}"
     );
+
+    // A node bound to a non-public site must not leak label, kind, coordinates, or site_id at all.
     let hidden_node = roads_body["data"]["nodes"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|n| n["node_id"].as_str() == Some(hidden_node_str.as_str()))
-        .expect("hidden graph node exists");
+        .find(|n| n["node_id"].as_str() == Some(hidden_node_str.as_str()));
     assert!(
-        hidden_node["site_id"].is_null(),
-        "node.site_id leaked non-public site UUID: {hidden_node}"
+        hidden_node.is_none(),
+        "node of a non-public site leaked into the public snapshot: {hidden_node:?}"
+    );
+    let roads_serialized = roads_body.to_string();
+    assert!(
+        !roads_serialized.contains("Posko Rahasia Internal"),
+        "hidden site label leaked into public snapshot: {roads_serialized}"
+    );
+    assert!(
+        !roads_serialized.contains("-7.618"),
+        "hidden site coordinates leaked into public snapshot: {roads_serialized}"
+    );
+
+    // Segments touching a hidden node must be dropped, otherwise their geometry reveals the location.
+    let leaked_segments: Vec<&Value> = roads_body["data"]["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            s["from_node_id"].as_str() == Some(hidden_node_str.as_str())
+                || s["to_node_id"].as_str() == Some(hidden_node_str.as_str())
+        })
+        .collect();
+    assert!(
+        leaked_segments.is_empty(),
+        "segments touching a hidden node leaked geometry: {leaked_segments:?}"
+    );
+    assert_eq!(
+        roads_body["data"]["segments"].as_array().unwrap().len(),
+        4,
+        "only the four public corridor segments remain: {roads_body}"
     );
 
     let (st, hidden_route) = send_req(

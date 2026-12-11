@@ -247,33 +247,18 @@ fn compute_verify_hash(
     canonical_hash_sha256(payload.as_bytes())
 }
 
+/// Road-report verification is a community-wide authority. Only the desa coordinator
+/// (`area_id IS NULL`) holds it implicitly; every other member needs an unscoped
+/// `verify_road_report` grant. Area/site/operation-scoped grants fail closed because a
+/// segment→area mapping does not exist yet — better to deny than to widen the scope.
 async fn has_road_verify_authority<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     member: &ActiveMember,
     mode: &str,
 ) -> Result<bool, AppError> {
-    if member.role == "coordinator" {
-        return Ok(true);
-    }
-    let grant_exists: Option<Uuid> = sqlx::query_scalar(
-        r#"
-        SELECT id FROM staff_grants
-        WHERE community_id = $1
-          AND membership_id = $2
-          AND capability = 'verify_road_report'
-          AND mode = $3
-          AND revoked_at IS NULL
-          AND (expires_at IS NULL OR expires_at > NOW())
-        LIMIT 1
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(member.membership_id)
-    .bind(mode)
-    .fetch_optional(exec)
-    .await?;
-
-    Ok(grant_exists.is_some())
+    member
+        .has_scoped_capability_exec(exec, "verify_road_report", Some(mode), None, None, None)
+        .await
 }
 
 pub async fn create_road_report(
@@ -635,6 +620,12 @@ pub async fn verify_road_report(
         })?),
         None => None,
     };
+    if req.decision == "OPEN_REVIEWED" && review_due.is_none() {
+        return Err(AppError::InvalidInput(
+            "review_due wajib diisi untuk keputusan OPEN_REVIEWED agar status tidak bersih selamanya."
+                .to_string(),
+        ));
+    }
 
     let verify_req_hash = compute_verify_hash(&req, reason_clean, source_ref_clean.as_deref());
 

@@ -179,12 +179,18 @@ fn current_meta(mode: MagmaMode) -> EnvelopeMeta {
     }
 }
 
-fn parse_mode(raw: Option<&str>) -> Result<&'static str, AppError> {
+/// Anonymous public endpoints serve the operational namespace only.
+/// `ROUTING_LIFECYCLE_CONTRACT.md`: drill must go through an authenticated, scoped endpoint,
+/// never through the unauthenticated public projection.
+fn parse_public_mode(raw: Option<&str>) -> Result<&'static str, AppError> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None | Some("operational") => Ok("operational"),
-        Some("drill") => Ok("drill"),
+        Some("drill") => Err(AppError::InvalidInput(
+            "mode 'drill' tidak tersedia pada endpoint publik; gunakan endpoint drill terautentikasi."
+                .to_string(),
+        )),
         _ => Err(AppError::InvalidInput(
-            "mode harus 'operational' atau 'drill'.".to_string(),
+            "mode harus 'operational' pada endpoint publik.".to_string(),
         )),
     }
 }
@@ -242,7 +248,10 @@ fn effective_restriction_state(
     match restriction.state.as_str() {
         "CLOSED" => "CLOSED",
         "OPEN_REVIEWED" => {
-            if expired {
+            // `OPEN_REVIEWED` requires affirmative recent evidence: a missing `review_due`
+            // has no freshness bound at all, so it degrades to UNKNOWN exactly like an
+            // expired one (`ROUTING_LIFECYCLE_CONTRACT.md`).
+            if expired || restriction.review_due.is_none() {
                 "UNKNOWN"
             } else {
                 "OPEN_REVIEWED"
@@ -362,7 +371,7 @@ pub async fn get_public_roads(
     State(state): State<AppState>,
     Query(query): Query<PublicRoadsQuery>,
 ) -> Result<(StatusCode, Json<DataEnvelope<PublicRoadsData>>), AppError> {
-    let mode = parse_mode(query.mode.as_deref())?;
+    let mode = parse_public_mode(query.mode.as_deref())?;
     let mut tx = state.db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
@@ -379,12 +388,15 @@ pub async fn get_public_roads(
         FROM road_nodes n
         LEFT JOIN sites s ON s.id = n.site_id
         WHERE n.graph_id = $1
+          AND (n.site_id IS NULL OR s.public_visible IS TRUE)
         ORDER BY n.label ASC, n.id ASC
         "#,
     )
     .bind(graph.id)
     .fetch_all(&mut *tx)
     .await?;
+    let visible_node_ids: std::collections::HashSet<Uuid> =
+        node_rows.iter().map(|n| n.id).collect();
 
     let dest_rows = sqlx::query_as::<_, DestinationSiteRow>(
         r#"
@@ -459,6 +471,11 @@ pub async fn get_public_roads(
 
     let segments = seg_rows
         .into_iter()
+        .filter(|s| {
+            // A segment touching a hidden node would leak that site's location through its
+            // geometry, so it must be dropped from the public projection entirely.
+            visible_node_ids.contains(&s.from_node_id) && visible_node_ids.contains(&s.to_node_id)
+        })
         .map(|s| {
             let geom: Vec<GeoPointDto> = serde_json::from_value(s.geometry).unwrap_or_default();
             let (status, review_due) = restrictions_by_seg
@@ -555,7 +572,7 @@ pub async fn calculate_public_route(
     State(state): State<AppState>,
     Json(req): Json<RouteCalculateRequest>,
 ) -> Result<(StatusCode, Json<DataEnvelope<RouteCalculateData>>), AppError> {
-    let mode = parse_mode(req.mode.as_deref())?;
+    let mode = parse_public_mode(req.mode.as_deref())?;
     if req.graph_version < 1 || req.routing_revision < 1 {
         return Err(AppError::InvalidInput(
             "graph_version dan routing_revision minimal 1.".to_string(),
@@ -595,18 +612,27 @@ pub async fn calculate_public_route(
         ));
     }
 
-    // 2. Start node coverage check
-    let start_exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM road_nodes WHERE graph_id = $1 AND id = $2")
-            .bind(graph.id)
-            .bind(req.start_node_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if start_exists.is_none() {
+    // 2. Start node coverage check (must exist, be public, and allow manual start)
+    let start_node: Option<(Uuid, bool, bool)> = sqlx::query_as(
+        r#"
+        SELECT n.id,
+               n.manual_start_allowed,
+               (n.site_id IS NULL OR s.public_visible IS TRUE) AS node_visible
+        FROM road_nodes n
+        LEFT JOIN sites s ON s.id = n.site_id
+        WHERE n.graph_id = $1 AND n.id = $2
+        "#,
+    )
+    .bind(graph.id)
+    .bind(req.start_node_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let start_allowed = start_node.is_some_and(|(_, manual_ok, visible)| manual_ok && visible);
+    if !start_allowed {
         tx.commit().await?;
         let data = empty_route_result(
             "OUTSIDE_COVERAGE",
-            "Titik awal berada di luar cakupan graph koridor evakuasi yang dipublikasikan.",
+            "Titik awal berada di luar cakupan graph koridor evakuasi yang dipublikasikan atau tidak diizinkan sebagai titik awal manual.",
             &graph,
             data_mode,
             now,
@@ -729,6 +755,21 @@ pub async fn calculate_public_route(
     }
 
     // 4. Load segments & active restrictions inside same REPEATABLE READ snapshot
+    let visible_node_ids: std::collections::HashSet<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT n.id
+        FROM road_nodes n
+        LEFT JOIN sites s ON s.id = n.site_id
+        WHERE n.graph_id = $1
+          AND (n.site_id IS NULL OR s.public_visible IS TRUE)
+        "#,
+    )
+    .bind(graph.id)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+
     let seg_rows = sqlx::query_as::<_, RoadSegmentRow>(
         r#"
         SELECT id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref
@@ -761,6 +802,13 @@ pub async fn calculate_public_route(
 
     let mut adj: HashMap<Uuid, Vec<DirectedEdge>> = HashMap::new();
     for seg in seg_rows {
+        // Never route through a node bound to a non-public site: the path geometry would
+        // otherwise reveal the hidden location.
+        if !visible_node_ids.contains(&seg.from_node_id)
+            || !visible_node_ids.contains(&seg.to_node_id)
+        {
+            continue;
+        }
         if !seg.travel_profiles.iter().any(|p| p == &req.profile) {
             continue;
         }

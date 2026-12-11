@@ -57,3 +57,8 @@ Critical demonstration: T04/05/06 → T08/09/23 → T12/13/14/18/19 → T26/27 �
 | T46 | New UI51–60 in light/dark 320dp/200%, stale/denied/no-route/map/list, simulated fixture | no clipping, accessible icons+text, persistent SIMULASI and authority disclaimer | Farros/Satria |
 | T47 | Graph import source/permission, load test only own fixture, package license, real device E2E | source/authority gate or demo synthetic; exact SHA and measured resource/latency, no MAGMA stress | All |
 All new tests PENDING at documentation update. Do not treat author reports on existing PRs as evidence for v0.6. Release claim only for tested slices. For live route publication G21/22/23 plus existing privacy/SOP/MAGMA gates; no stale or simulated route as real advice.
+
+Backend automated coverage on the routing/road-report slice (T35–T43) lives in
+`services/backend/tests/routing_and_road_reports.rs`; it proves contract behaviour only and does
+**not** satisfy the device, UI, SSE-reconnect, or real-world-route parts of those scenarios, which
+remain PENDING. Fixtures are SIMULASI and `is_safety_guarantee` is always `false`.
