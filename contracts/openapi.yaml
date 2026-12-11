@@ -743,9 +743,10 @@ paths:
       security: []
       summary: Published public road graph snapshot (nodes, destinations, segments, restrictions)
       description: >-
-        Sanitized read-only routing graph for published operational corridors (SIMULASI until
-        official authorization). Segment status is null if never restricted, or
-        CLOSED | LIMITED | UNKNOWN | OPEN_REVIEWED (UNKNOWN = expired/unresolved).
+        Sanitized read-only routing graph for published corridors (SIMULASI until official
+        authorization), strictly isolated by mode (operational vs drill). Segment status is null
+        if never restricted, or CLOSED | LIMITED | UNKNOWN | OPEN_REVIEWED (UNKNOWN =
+        expired/unresolved).
       parameters:
         - name: community
           in: query
@@ -758,7 +759,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [operational]
+            enum: [operational, drill]
             default: operational
       responses:
         "200":
@@ -782,9 +783,10 @@ paths:
       security: []
       summary: Deterministic evacuation corridor route calculation (Dijkstra, no safety guarantee)
       description: >-
-        Read-only public route computation on published corridors. Returns HTTP 200 for
-        all domain route states including NO_ROUTE, REVIEW_REQUIRED, and STALE_GRAPH
-        (never HTTP 409 for stale graph). Never claims a route is safe.
+        Read-only public route computation on published corridors, strictly isolated by mode
+        (operational vs drill, matching GET /api/v1/public/roads). Returns HTTP 200 for all domain
+        route states including NO_ROUTE, REVIEW_REQUIRED, and STALE_GRAPH (never HTTP 409 for
+        stale graph). Never claims a route is safe.
       requestBody:
         required: true
         content:
@@ -912,9 +914,16 @@ paths:
         Authorized coordinator or granted reviewer only. Server derives restriction scope from
         the original report (segment_id, direction, profile). HTTP 409 uses distinct codes
         ROUTING_REVISION_STALE vs VERSION_CONFLICT. Decision REJECTED rejects a false report
-        without issuing a new restriction.
+        without issuing a new restriction. Optional Idempotency-Key header makes lost-response
+        retries return the original verification outcome with HTTP 200 instead of 409.
       parameters:
         - $ref: "#/components/parameters/ResourceId"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
       requestBody:
         required: true
         content:
@@ -1653,6 +1662,10 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+        mode:
+          type: string
+          enum: [operational, drill]
+          default: operational
         graph_version:
           type: integer
           format: int64
