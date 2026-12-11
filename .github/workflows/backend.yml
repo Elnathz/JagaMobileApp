@@ -56,7 +56,9 @@ jobs:
       # This repository is a SHA-256 object-format repo, but a plain `git init`
       # defaults to SHA-1, which makes checkout fail with
       # "mismatched algorithms: client sha1; server sha256".
+      # Runs before checkout, so it cannot use the services/backend default.
       - name: Configure git object format
+        working-directory: .
         run: git config --global init.defaultObjectFormat sha256
 
       - uses: actions/checkout@v4
