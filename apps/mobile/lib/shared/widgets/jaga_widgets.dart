@@ -60,21 +60,25 @@ class JagaSimulationBanner extends StatelessWidget {
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
-/// Cleans internal fixture/placeholder labels into plain Indonesian while
-/// preserving official live PVMBG/MAGMA source attributions verbatim.
+/// Cleans internal fixture/placeholder labels into honest plain Indonesian
+/// without fabricating official authority or verified field claims. Official
+/// live PVMBG/MAGMA source attributions are preserved verbatim.
 String displaySourceText(String raw) {
-  final lower = raw.toLowerCase();
-  if (lower.contains('lokasi fiktif')) {
-    return 'Data lokasi posko komunitas';
+  final lower = raw.trim().toLowerCase();
+  if (lower.contains('lokasi fiktif') ||
+      lower.contains('posko fiktif') ||
+      (lower.contains('simulasi') && lower.contains('lokasi'))) {
+    return 'Lokasi belum diverifikasi untuk penggunaan lapangan';
   }
   if (lower.contains('panduan contoh')) {
     return 'Panduan kesiapsiagaan komunitas';
   }
-  if (lower.contains('simulasi') ||
+  if (lower == 'fixture' ||
+      lower.contains('simulasi') ||
       lower.contains('contoh') ||
       lower.contains('fiktif') ||
       lower.contains('sintetis')) {
-    return 'Pemantauan gunung api komunitas';
+    return 'Data belum diverifikasi';
   }
   return raw;
 }
@@ -156,15 +160,52 @@ String subjectKindLabel(String kind) => switch (kind.toLowerCase()) {
   _ => kind,
 };
 
-String displayAuthorityRef(String raw) =>
-    raw.replaceFirst(RegExp(r'^SIMULASI-', caseSensitive: false), '');
+final RegExp _fixtureOpPattern = RegExp(
+  r'^(?:SIMULASI-)?OP-\d+$',
+  caseSensitive: false,
+);
+
+bool _isFixtureText(String raw) {
+  final lower = raw.trim().toLowerCase();
+  return lower == 'fixture' ||
+      lower.contains('simulasi') ||
+      lower.contains('fiktif') ||
+      lower.contains('contoh') ||
+      lower.contains('sintetis') ||
+      _fixtureOpPattern.hasMatch(raw.trim());
+}
+
+String displayAuthorityRef(String raw) {
+  final trimmed = raw.trim();
+  if (_isFixtureText(trimmed)) return '';
+  return trimmed;
+}
 
 String displayAuthoritySource(String raw) {
-  final lower = raw.trim().toLowerCase();
-  if (lower == 'fixture' || lower.contains('simulasi')) {
-    return 'Pemerintah Desa';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || _isFixtureText(trimmed)) {
+    return 'Belum diverifikasi otoritas';
   }
-  return raw;
+  return trimmed;
+}
+
+String displayOperationTitle(String authorityRef) {
+  final cleanRef = displayAuthorityRef(authorityRef);
+  if (cleanRef.isEmpty) return 'Operasi Evakuasi';
+  return 'Operasi Evakuasi $cleanRef';
+}
+
+String displayOperationAuthorityLine(
+  String authorityRef,
+  String authoritySource,
+) {
+  final cleanRef = displayAuthorityRef(authorityRef);
+  final sourceUnverified =
+      authoritySource.trim().isEmpty || _isFixtureText(authoritySource);
+  if (cleanRef.isEmpty || sourceUnverified) {
+    return 'Referensi otoritas belum diverifikasi';
+  }
+  return 'Arahan $cleanRef (${authoritySource.trim()})';
 }
 
 /// Shown on private shells when offline lease expired/revoked or clock is uncertain.

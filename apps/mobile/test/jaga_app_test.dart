@@ -12,6 +12,7 @@ import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
+import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _wrapApp(
@@ -510,13 +511,16 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('SIMULASI'), findsNothing);
+        expect(find.textContaining('OP-01'), findsNothing);
         expect(find.text('Ringkasan'), findsWidgets);
         expect(find.text('7/12'), findsOneWidget);
-        await tester.scrollUntilVisible(
-          find.text('Operasi Evakuasi OP-01'),
-          200,
+        await tester.scrollUntilVisible(find.text('Operasi Evakuasi'), 200);
+        expect(find.text('Operasi Evakuasi'), findsOneWidget);
+        expect(
+          find.text('Referensi otoritas belum diverifikasi'),
+          findsOneWidget,
         );
-        expect(find.text('Operasi Evakuasi OP-01'), findsOneWidget);
+        expect(find.textContaining('Pemerintah Desa'), findsNothing);
         expect(find.text('Belum diketahui'), findsOneWidget);
         expect(find.text('Pengunjung luar daftar'), findsOneWidget);
         expect(find.text('Aman'), findsNothing);
@@ -958,6 +962,57 @@ void main() {
         );
         expect(find.textContaining('Jarak garis lurus'), findsOneWidget);
         expect(find.textContaining('lokasi tidak disimpan'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Fixture provenance never claims government authority or verified field site',
+      (tester) async {
+        expect(
+          displaySourceText('SIMULASI. Lokasi fiktif.'),
+          'Lokasi belum diverifikasi untuk penggunaan lapangan',
+        );
+        expect(
+          displaySourceText('SIMULASI. Lokasi fiktif.'),
+          isNot(contains('posko komunitas')),
+        );
+        expect(
+          displayAuthoritySource('fixture'),
+          'Belum diverifikasi otoritas',
+        );
+        expect(
+          displayAuthoritySource('fixture'),
+          isNot(contains('Pemerintah Desa')),
+        );
+        expect(displayOperationTitle('SIMULASI-OP-01'), 'Operasi Evakuasi');
+        expect(
+          displayOperationAuthorityLine('SIMULASI-OP-01', 'fixture'),
+          'Referensi otoritas belum diverifikasi',
+        );
+        expect(
+          displayOperationAuthorityLine('BPBD-SK-2026-04', 'BPBD Sleman'),
+          'Arahan BPBD-SK-2026-04 (BPBD Sleman)',
+        );
+
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Lokasi belum diverifikasi untuk penggunaan lapangan'),
+          findsWidgets,
+        );
+        expect(
+          find.textContaining('Data lokasi posko komunitas'),
+          findsNothing,
+        );
+        expect(find.textContaining('Pemerintah Desa'), findsNothing);
       },
     );
   });
