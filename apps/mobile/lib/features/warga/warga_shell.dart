@@ -506,7 +506,7 @@ class _FamilyTab extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             ownHousehold != null
-                ? '${ownHousehold.localCode}, ${ownHousehold.areaLabel}. Status kedatangan terpisah dari konfirmasi informasi.'
+                ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode, members: members)}. Status kedatangan terpisah dari konfirmasi informasi.'
                 : 'Status kedatangan terpisah dari konfirmasi informasi.',
             style: tt.bodyMedium,
           ),

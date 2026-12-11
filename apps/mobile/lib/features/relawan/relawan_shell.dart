@@ -368,6 +368,12 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                       ),
                       if (!controller.isPrivateScopeLocked) ...[
                         const SizedBox(height: 12),
+                        if (task.status == 'ASSIGNED' &&
+                            task.hasPendingLocalUpdate)
+                          Text(
+                            'Sinkronkan dulu sebelum mencatat hasil tugas.',
+                            style: tt.bodySmall,
+                          ),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -381,8 +387,8 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                                     : () => _handleStartTask(task),
                                 child: const Text('Mulai tugas'),
                               ),
-                            if (task.status == 'IN_PROGRESS' ||
-                                task.hasPendingLocalUpdate)
+                            if (task.status == 'IN_PROGRESS' &&
+                                !task.hasPendingLocalUpdate)
                               OutlinedButton(
                                 key: ValueKey('task-outcome-${task.id}'),
                                 onPressed: controller.isBusy

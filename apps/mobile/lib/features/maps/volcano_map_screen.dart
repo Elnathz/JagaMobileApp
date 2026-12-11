@@ -41,6 +41,8 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   bool _showVolcanoLayer = true;
   bool _showShelterLayer = true;
   bool _showAssemblyLayer = true;
+  bool _isLocating = false;
+  GeoFixResult? _lastLocationResult;
   String? _selectedSiteId;
   String? _selectedVolcanoId;
 
@@ -78,11 +80,14 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   }
 
   Future<void> _requestLocationOnce() async {
-    final res = await widget.controller.requestOneShotLocation();
-    if (!mounted || res == null) return;
-    if (res.hasFix && !_showListFallback) {
-      final fix = res.fix!;
-      _mapController.move(LatLng(fix.latitude, fix.longitude), 12.2);
+    if (_isLocating) return;
+    setState(() => _isLocating = true);
+    try {
+      final result = await widget.controller.requestOneShotLocation();
+      if (!mounted) return;
+      setState(() => _lastLocationResult = result);
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
     }
   }
 
@@ -99,7 +104,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   };
 
   String? _transientDistanceLine(double? targetLat, double? targetLon) {
-    final res = widget.controller.lastLocationResult;
+    final res = _lastLocationResult;
     if (res == null || !res.hasFix || targetLat == null || targetLon == null) {
       return null;
     }
@@ -344,9 +349,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
           IconButton.outlined(
             key: const ValueKey('map-locate-once-button'),
             tooltip: 'Gunakan lokasi sekali',
-            onPressed: widget.controller.isLocating
-                ? null
-                : _requestLocationOnce,
+            onPressed: _isLocating ? null : _requestLocationOnce,
             icon: const Icon(Icons.gps_fixed_outlined),
           ),
           const SizedBox(width: 8),
@@ -406,8 +409,8 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         ),
         const SizedBox(height: 10),
       ],
-      if (widget.controller.lastLocationResult != null) ...[
-        if (widget.controller.lastLocationResult!.fallbackToManualSelection)
+      if (_lastLocationResult != null) ...[
+        if (_lastLocationResult!.fallbackToManualSelection)
           Container(
             key: const ValueKey('map-gps-fallback-banner'),
             width: double.infinity,
@@ -419,9 +422,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
               border: Border.all(color: c.warningText.withValues(alpha: 0.4)),
             ),
             child: JagaStatusDot(
-              label: _locationFallbackMessage(
-                widget.controller.lastLocationResult!.status,
-              ),
+              label: _locationFallbackMessage(_lastLocationResult!.status),
               color: c.warningText,
             ),
           )

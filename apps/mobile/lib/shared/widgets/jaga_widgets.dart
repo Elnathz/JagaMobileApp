@@ -115,20 +115,52 @@ String displayHouseholdCode(
   return trimmed;
 }
 
+/// Plain-language label for a locally saved event status. Raw enum names must
+/// never reach the screen (AGENTS.md §9).
+String outboxStatusLabel(OutboxStatus status) => switch (status) {
+  OutboxStatus.pending => 'Menunggu terkirim',
+  OutboxStatus.relayed => 'Diteruskan, menunggu tanda terima',
+  OutboxStatus.syncing => 'Sedang dikirim',
+  OutboxStatus.synced => 'Sudah terkirim',
+  OutboxStatus.conflict => 'Perlu ditinjau',
+  OutboxStatus.rejected => 'Ditolak server',
+  OutboxStatus.reviewRequired => 'Perlu ditinjau',
+};
+
+/// Plain-language label for a locally saved event type. Raw wire names such as
+/// `TASK_STARTED` must never reach the screen (AGENTS.md §9).
+String localEventTypeLabel(Jaga2EventType type) => switch (type) {
+  Jaga2EventType.ackReceived => 'Konfirmasi penerimaan informasi',
+  Jaga2EventType.helpRequested => 'Permintaan pendampingan',
+  Jaga2EventType.taskStarted => 'Mulai tugas',
+  Jaga2EventType.taskOutcome => 'Hasil tugas',
+  Jaga2EventType.distributionRecorded => 'Catatan distribusi bantuan',
+  Jaga2EventType.whereaboutsReported => 'Laporan keberadaan warga',
+  Jaga2EventType.whereaboutsVerified => 'Verifikasi keberadaan warga',
+  Jaga2EventType.stayCheckedOut => 'Catatan keluar posko',
+  Jaga2EventType.visitorObserved => 'Catatan pengunjung',
+  Jaga2EventType.needObserved => 'Catatan kebutuhan warga',
+  Jaga2EventType.contingencyObserved => 'Catatan kondisi darurat',
+  Jaga2EventType.handoverObserved => 'Catatan serah terima',
+};
+
 String taskKindLabel(String kind) => switch (kind.toUpperCase()) {
   'OUTREACH' => 'Kunjungan warga',
   'ASSISTANCE' => 'Pendampingan warga',
+  'EVAC_SUPPORT' => 'Bantuan evakuasi',
   'CHECK_IN' => 'Pencatatan posko',
-  _ => kind,
+  _ => 'Jenis tugas belum diketahui',
 };
 
 String taskStatusLabel(String status, {bool hasPendingLocal = false}) {
   final base = switch (status.toUpperCase()) {
     'ASSIGNED' => hasPendingLocal ? 'Sedang dikerjakan' : 'Ditugaskan',
     'IN_PROGRESS' => 'Sedang dikerjakan',
+    'OUTCOME_RECORDED' => 'Hasil tercatat',
+    'REVIEWED' => 'Sudah ditinjau',
     'DONE' || 'COMPLETED' => 'Selesai',
-    'CANCELED' => 'Dibatalkan',
-    _ => status,
+    'CANCELLED' || 'CANCELED' => 'Dibatalkan',
+    _ => 'Status tugas belum diketahui',
   };
   return hasPendingLocal ? '$base · Menunggu terkirim' : base;
 }
@@ -147,8 +179,9 @@ String helpRequestStatusLabel(String status, {bool isLocalPending = false}) {
     'OPEN' => 'Sudah diterima · Menunggu ditangani',
     'ASSIGNED' || 'IN_PROGRESS' => 'Sedang ditangani relawan',
     'RESOLVED' => 'Selesai ditangani',
+    'CANCELLED' => 'Dibatalkan',
     'CLOSED' => 'Ditutup',
-    _ => 'Sudah diterima',
+    _ => 'Status bantuan belum diketahui',
   };
 }
 

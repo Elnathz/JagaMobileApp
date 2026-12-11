@@ -146,6 +146,28 @@ Future<void> _pumpOperationalMap(
 }
 
 void main() {
+  test('Label jenis dan status dari kontrak tidak menampilkan kode mentah', () {
+    expect(taskKindLabel('EVAC_SUPPORT'), 'Bantuan evakuasi');
+    expect(taskStatusLabel('OUTCOME_RECORDED'), 'Hasil tercatat');
+    expect(taskStatusLabel('REVIEWED'), 'Sudah ditinjau');
+    expect(taskStatusLabel('CANCELLED'), 'Dibatalkan');
+    expect(helpRequestStatusLabel('CANCELLED'), 'Dibatalkan');
+    expect(taskStatusLabel('STATUS_BARU'), 'Status tugas belum diketahui');
+    expect(taskKindLabel('JENIS_BARU'), 'Jenis tugas belum diketahui');
+    expect(outboxStatusLabel(OutboxStatus.pending), 'Menunggu terkirim');
+    expect(outboxStatusLabel(OutboxStatus.synced), 'Sudah terkirim');
+    expect(outboxStatusLabel(OutboxStatus.rejected), 'Ditolak server');
+    expect(outboxStatusLabel(OutboxStatus.conflict), 'Perlu ditinjau');
+    expect(localEventTypeLabel(Jaga2EventType.taskStarted), 'Mulai tugas');
+    expect(
+      localEventTypeLabel(Jaga2EventType.ackReceived),
+      'Konfirmasi penerimaan informasi',
+    );
+    expect(
+      localEventTypeLabel(Jaga2EventType.whereaboutsVerified),
+      'Verifikasi keberadaan warga',
+    );
+  });
   group('Peta: regresi review PR #7', () {
     testWidgets('okupansi belum diisi berbeda dari nol terverifikasi', (
       tester,
@@ -386,6 +408,22 @@ void main() {
         expect(find.byKey(const ValueKey('sync-now-feedback')), findsOneWidget);
         expect(find.textContaining('1 diterima'), findsOneWidget);
         expect(find.text('0 catatan tersimpan di perangkat'), findsOneWidget);
+
+        // Riwayat catatan lokal wajib bahasa awam, bukan enum mentah (AGENTS §9).
+        expect(find.text('ACK_RECEIVED'), findsNothing);
+        expect(find.text('TASK_STARTED'), findsNothing);
+        expect(find.text('pending'), findsNothing);
+        expect(find.text('Konfirmasi penerimaan informasi'), findsOneWidget);
+        expect(find.textContaining('Nomor catatan'), findsOneWidget);
+
+        // Kode rumah tangga internal tidak boleh tampil mentah (AGENTS §9).
+        Navigator.of(tester.element(find.text('Pusat Sinkronisasi'))).pop();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Keluarga'));
+        await tester.pumpAndSettle();
+        expect(find.text('Status Keluarga'), findsOneWidget);
+        expect(find.textContaining('RT02-HH08'), findsNothing);
+        expect(find.textContaining('Keluarga Teguh, RT 02'), findsWidgets);
       },
     );
 
@@ -874,8 +912,15 @@ void main() {
           findsNothing,
         );
 
-        // Record outcome via modal sheet
+        // Wait for the accepted start and the new task version before recording an outcome.
         final outcomeBtn = find.byKey(const ValueKey('task-outcome-$taskId'));
+        expect(outcomeBtn, findsNothing);
+        await tester.tap(find.byTooltip('Pusat Sinkronisasi'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sinkronkan sekarang'));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
         expect(outcomeBtn, findsOneWidget);
         await tester.tap(outcomeBtn);
         await tester.pumpAndSettle();
@@ -886,6 +931,16 @@ void main() {
         expect(find.textContaining('RT02-HH08'), findsNothing);
         expect(repo.capturedOutcomes, hasLength(1));
         expect(repo.capturedOutcomes.single.outcomeCode, 'DELIVERED');
+        expect(repo.capturedOutcomes.single.expectedVersion, 2);
+        expect(outcomeBtn, findsNothing);
+        await tester.tap(find.byTooltip('Pusat Sinkronisasi'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sinkronkan sekarang'));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(find.text('Hasil tercatat'), findsOneWidget);
+        expect(outcomeBtn, findsNothing);
 
         // Assisted household acknowledgement for OUTREACH task
         final assistedBtn = find.byKey(
@@ -962,6 +1017,12 @@ void main() {
         );
         expect(find.textContaining('Jarak garis lurus'), findsOneWidget);
         expect(find.textContaining('lokasi tidak disimpan'), findsOneWidget);
+        await tester.tap(find.text('Beranda'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('map-gps-fix-banner')), findsNothing);
+        expect(find.textContaining('Jarak garis lurus'), findsNothing);
       },
     );
 

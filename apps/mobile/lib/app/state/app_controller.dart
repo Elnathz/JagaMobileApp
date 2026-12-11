@@ -49,12 +49,10 @@ class AppController extends ChangeNotifier {
   bool _reducedMotion = false;
   bool _isDrillMode = false;
   bool _isBusy = false;
-  bool _isLocating = false;
   bool _inGuestView = false;
   bool _passwordChangedLocally = false;
   String? _lastError;
   SyncRunResult? _lastSyncResult;
-  GeoFixResult? _lastLocationResult;
 
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
@@ -96,10 +94,8 @@ class AppController extends ChangeNotifier {
   bool get reducedMotion => _reducedMotion;
   bool get isDrillMode => _isDrillMode;
   bool get isBusy => _isBusy;
-  bool get isLocating => _isLocating;
   String? get lastError => _lastError;
   SyncRunResult? get lastSyncResult => _lastSyncResult;
-  GeoFixResult? get lastLocationResult => _lastLocationResult;
 
   SessionState get session => _session;
   bool get inGuestView => _inGuestView;
@@ -222,32 +218,11 @@ class AppController extends ChangeNotifier {
 
   /// Transient one-shot location fix on explicit user action (WBS 2.16 / FR19).
   /// Coordinates stay strictly in memory and are never logged or persisted.
-  Future<GeoFixResult?> requestOneShotLocation() async {
-    final service = locationService;
-    if (service == null) {
-      _lastLocationResult = const GeoFixResult.failed();
-      notifyListeners();
-      return _lastLocationResult;
-    }
-    _isLocating = true;
-    notifyListeners();
+  Future<GeoFixResult> requestOneShotLocation() async {
     try {
-      final result = await service.requestFix();
-      _lastLocationResult = result;
-      return result;
-    } catch (_) {
-      _lastLocationResult = const GeoFixResult.failed();
-      return _lastLocationResult;
-    } finally {
-      _isLocating = false;
-      notifyListeners();
-    }
-  }
-
-  void clearTransientLocation() {
-    if (_lastLocationResult != null) {
-      _lastLocationResult = null;
-      notifyListeners();
+      return await locationService?.requestFix() ?? const GeoFixResult.failed();
+    } on Exception {
+      return const GeoFixResult.failed();
     }
   }
 
@@ -350,7 +325,6 @@ class AppController extends ChangeNotifier {
           _inGuestView = false;
           _isDrillMode = false;
           _passwordChangedLocally = false;
-          _lastLocationResult = null;
           _recentReceipts.clear();
           _lastSyncResult = null;
           return true;
