@@ -13,19 +13,23 @@ library;
 /// `data` payload (multi-line `data:` fields joined with `\n`), and an optional
 /// `id`.
 class SseFrame {
-  const SseFrame({this.event, this.data, this.id});
+  const SseFrame({this.event, this.data, this.id, this.heartbeat = false});
 
   final String? event;
   final String? data;
   final String? id;
 
-  /// A frame with no event and no data is a heartbeat/comment and is dropped by
-  /// the parser; this is only non-null when something meaningful was present.
-  bool get isEmpty => event == null && data == null && id == null;
+  /// True for a comment-only block (`:` heartbeat). It proves the stream is
+  /// alive but carries no payload, so the controller resets its watchdog on it
+  /// without notifying listeners or triggering a pull.
+  final bool heartbeat;
+
+  /// A frame is empty only when it carries neither a payload nor a heartbeat.
+  bool get isEmpty => !heartbeat && event == null && data == null && id == null;
 
   @override
   String toString() =>
-      'SseFrame(event: ${event ?? '-'}, hasData: ${data != null})';
+      'SseFrame(event: ${event ?? '-'}, hasData: ${data != null}, heartbeat: $heartbeat)';
 }
 
 /// Incremental SSE parser. Feed decoded UTF-8 text chunks in order; receive
@@ -62,9 +66,14 @@ class SseFrameParser {
     String? id;
     final data = StringBuffer();
     var hasData = false;
+    var hasComment = false;
     for (final line in block.split('\n')) {
-      if (line.isEmpty || line.startsWith(':')) {
-        continue; // blank padding or comment/heartbeat
+      if (line.isEmpty) {
+        continue; // blank padding between fields
+      }
+      if (line.startsWith(':')) {
+        hasComment = true; // comment / heartbeat line
+        continue;
       }
       final separator = line.indexOf(':');
       final String field;
@@ -87,7 +96,11 @@ class SseFrameParser {
       }
       // `retry` and any unknown field are ignored for forward compatibility.
     }
-    if (!hasData && event == null && id == null) return null;
+    if (!hasData && event == null && id == null) {
+      // A comment-only block is a heartbeat: surface it so the caller can reset
+      // liveness without treating it as a wake. Truly blank blocks are dropped.
+      return hasComment ? const SseFrame(heartbeat: true) : null;
+    }
     return SseFrame(
       event: event,
       data: hasData ? data.toString() : null,

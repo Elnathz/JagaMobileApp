@@ -17,6 +17,8 @@ import 'sse_transport.dart';
 ///   [heartbeatTimeout] is treated as dead and reconnected;
 /// - reconnect uses a jittered backoff (1/2/4/8/16/30s cap), reset on any frame;
 /// - a wake hint is generic and only triggers a single-flight pull;
+/// - "connected" is announced only after the first server signal (a wake or a
+///   comment heartbeat), never merely because the request was dispatched;
 /// - 401 -> exactly one refresh then reconnect; 403 -> lock and stop, no retry;
 /// - while the stream is down and the app is foreground, poll our own backend
 ///   with a 30-60s jittered interval. Never poll MAGMA per user.
@@ -160,16 +162,22 @@ class RealtimeController {
       onDone: _handleDone,
       cancelOnError: true,
     );
-    _setConnected(true);
+    // Arm the watchdog, but do NOT announce "connected" yet: the transport
+    // request is async, so a slow or failing server must not look healthy
+    // before its first signal. Connected is announced on the first frame.
     _resetIdleTimer();
   }
 
   void _onFrame(SseFrame frame) {
-    // A frame proves the connection is healthy: clear the backoff and allow one
-    // fresh refresh for the next 401 cycle.
+    // Any server signal (including a comment heartbeat) proves the stream is
+    // healthy: announce connected, clear the backoff and allow one fresh refresh
+    // for the next 401 cycle.
     _attempt = 0;
     _refreshedThisCycle = false;
+    if (!_connected) _setConnected(true);
     _resetIdleTimer();
+    // A bare heartbeat refreshes liveness only; it must not wake listeners.
+    if (frame.heartbeat) return;
     final hint = RealtimeHint.fromFrame(frame);
     if (hint == null) return;
     _notifier.notifyReceivedUpdate();

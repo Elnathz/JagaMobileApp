@@ -21,10 +21,20 @@ void main() {
       expect(frames.single.event, isNull);
     });
 
-    test('drops comment/heartbeat blocks', () {
+    test('comment/heartbeat blocks surface a heartbeat frame', () {
       final parser = SseFrameParser();
-      expect(parser.add(':\n\n'), isEmpty);
-      expect(parser.add(': keep-alive\n\n'), isEmpty);
+      final colon = parser.add(':\n\n');
+      expect(colon, hasLength(1));
+      expect(colon.single.heartbeat, isTrue);
+      expect(colon.single.isEmpty, isFalse);
+      final keepAlive = parser.add(': keep-alive\n\n');
+      expect(keepAlive, hasLength(1));
+      expect(keepAlive.single.heartbeat, isTrue);
+    });
+
+    test('a truly blank block is dropped', () {
+      final parser = SseFrameParser();
+      expect(parser.add('\n\n'), isEmpty);
     });
 
     test('keeps a partial block buffered across chunks', () {

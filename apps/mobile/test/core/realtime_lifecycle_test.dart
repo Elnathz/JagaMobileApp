@@ -101,8 +101,25 @@ void main() {
     controller.setAuthenticated(true);
     await settle();
     expect(transport.connectCount, 1);
+  });
+
+  test('announces connected only after the first server signal', () async {
+    controller.setAuthenticated(true);
+    await settle();
+    expect(transport.connectCount, 1);
+    expect(
+      controller.isConnected,
+      isFalse,
+      reason: 'no signal yet must not be reported as connected',
+    );
+    expect(connectedTrue, 0);
+
+    transport.emit(const SseFrame(heartbeat: true));
+    await settle();
     expect(controller.isConnected, isTrue);
     expect(connectedTrue, 1);
+    expect(pullCount, 0);
+    expect(notifier.notices, 0);
   });
 
   test('hint triggers the notifier and a single-flight pull', () async {
@@ -118,14 +135,35 @@ void main() {
     await settle();
   });
 
-  test('comment/heartbeat frames do not trigger a pull', () async {
+  test('comment/heartbeat frames refresh liveness without pulling', () async {
     controller.setAuthenticated(true);
     await settle();
-    transport.emit(const SseFrame());
+    transport.emit(const SseFrame(heartbeat: true));
     await settle();
     expect(pullCount, 0);
     expect(notifier.notices, 0);
+    expect(controller.isConnected, isTrue);
   });
+
+  test(
+    'periodic heartbeats keep a single connection past the idle timeout',
+    () async {
+      controller.setAuthenticated(true);
+      await settle();
+      expect(transport.connectCount, 1);
+      // heartbeatTimeout is 40ms; a comment every ~20ms must keep it alive.
+      for (var i = 0; i < 5; i++) {
+        transport.emit(const SseFrame(heartbeat: true));
+        await settle(20);
+      }
+      expect(
+        transport.connectCount,
+        1,
+        reason: 'heartbeats reset the watchdog, so no reconnect should happen',
+      );
+      expect(controller.isConnected, isTrue);
+    },
+  );
 
   test('401 refreshes once then reconnects, a second 401 locks', () async {
     controller.setAuthenticated(true);
@@ -156,6 +194,8 @@ void main() {
   test('background stops the stream and foreground reconnects', () async {
     controller.setAuthenticated(true);
     await settle();
+    transport.emit(const SseFrame(heartbeat: true));
+    await settle();
     expect(controller.isConnected, isTrue);
 
     controller.setForeground(false);
@@ -165,8 +205,15 @@ void main() {
 
     controller.setForeground(true);
     await settle();
-    expect(controller.isConnected, isTrue);
     expect(transport.connectCount, 2);
+    expect(
+      controller.isConnected,
+      isFalse,
+      reason: 'a fresh stream is not connected until it signals',
+    );
+    transport.emit(const SseFrame(heartbeat: true));
+    await settle();
+    expect(controller.isConnected, isTrue);
   });
 
   test('logout stops the stream', () async {

@@ -53,26 +53,36 @@ class JagaApp extends ConsumerStatefulWidget {
   ConsumerState<JagaApp> createState() => _JagaAppState();
 }
 
-class _JagaAppState extends ConsumerState<JagaApp> {
+class _JagaAppState extends ConsumerState<JagaApp> with WidgetsBindingObserver {
   late final AppController _controller;
+  late final JagaRepository _repository;
   _AuthScreen _screen = _AuthScreen.welcome;
   late bool _hasPlayedOpening;
 
   @override
   void initState() {
     super.initState();
-    final JagaRepository repo =
-        widget.repository ?? ref.read(jagaRepositoryProvider);
+    _repository = widget.repository ?? ref.read(jagaRepositoryProvider);
     _controller = AppController(
-      repository: repo,
+      repository: _repository,
       passwordChangeHandler: widget.passwordChangeHandler,
       enableOnlineMapTiles: widget.enableOnlineMapTiles,
     );
     _hasPlayedOpening = widget.skipSplash;
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    // Foreground-only wake stream: only `resumed` keeps it alive. Backgrounding
+    // the app must stop the stream; resuming reconnects it.
+    _repository.setForeground(state == AppLifecycleState.resumed);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
