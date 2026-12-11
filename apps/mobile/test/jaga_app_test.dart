@@ -12,6 +12,7 @@ import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
+import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _wrapApp(
@@ -55,6 +56,34 @@ class _StubPositionSource implements PositionSource {
     accuracyMeters: 25,
     capturedAtUtc: DateTime.utc(2026, 12, 11, 1, 0),
   );
+}
+
+class _WireCapturingRepository extends FakeJagaRepository {
+  final List<AckCommand> capturedAcks = <AckCommand>[];
+  final List<TaskOutcomeCommand> capturedOutcomes = <TaskOutcomeCommand>[];
+  final List<AdminCommand> capturedAdminCommands = <AdminCommand>[];
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
+    AckCommand command,
+  ) {
+    capturedAcks.add(command);
+    return super.enqueueAcknowledgement(command);
+  }
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueTaskOutcome(
+    TaskOutcomeCommand command,
+  ) {
+    capturedOutcomes.add(command);
+    return super.enqueueTaskOutcome(command);
+  }
+
+  @override
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) {
+    capturedAdminCommands.add(command);
+    return super.executeAdmin(command);
+  }
 }
 
 class _MapSitesRepository extends FakeJagaRepository {
@@ -235,7 +264,7 @@ void main() {
   });
   group('JAGA v0.5 Core Flows, JagaRepository Wiring & Safety Rules', () {
     testWidgets(
-      'Welcome shows real JAGA logo, SIMULASI banner, PVMBG disclaimer, and no real village/resident names',
+      'Welcome shows real JAGA logo, PVMBG disclaimer, no SIMULASI clutter, and no real village/resident names',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -245,10 +274,7 @@ void main() {
 
         expect(find.text('JAGA'), findsOneWidget);
         expect(find.text('Siaga Bencana Geologi'), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('simulasi-mode-banner')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
         expect(
           find.text('JAGA bukan kanal peringatan resmi PVMBG.'),
           findsOneWidget,
@@ -261,7 +287,7 @@ void main() {
     );
 
     testWidgets(
-      'Guest mode shows SIMULASI fixture attribution, 3 tabs, no private roster, and map list fallback',
+      'Guest mode shows clean source attribution, 3 tabs, no private roster, and map list fallback',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -272,13 +298,10 @@ void main() {
         await tester.tap(find.text('Akses Publik'));
         await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey('simulasi-mode-banner')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
         expect(find.text('Gunung Merapi'), findsOneWidget);
         expect(
-          find.textContaining('SIMULASI. Bukan data resmi PVMBG.'),
+          find.textContaining('JAGA bukan kanal peringatan resmi PVMBG.'),
           findsOneWidget,
         );
         expect(find.text('Beranda'), findsOneWidget);
@@ -340,14 +363,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.textContaining(
-            'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan',
+            'bukan tanda sudah aman atau sudah tiba di posko',
           ),
           findsOneWidget,
         );
 
         await tester.tap(ackBtn);
         await tester.pumpAndSettle();
-        expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+        expect(find.textContaining('Tersimpan di HP'), findsOneWidget);
 
         // Return to home and open SyncCenterScreen to trigger manual syncNow()
         Navigator.of(tester.element(find.text('Detail Laporan'))).pop();
@@ -472,7 +495,7 @@ void main() {
     );
 
     testWidgets(
-      'Koordinator Desa sees synthetic SIMULASI-OP-01 counts, separate buckets, and no Aman claim',
+      'Koordinator Desa sees operation counts, separate buckets, no SIMULASI clutter, and no Aman claim',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -494,17 +517,17 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey('simulasi-mode-banner')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
+        expect(find.textContaining('OP-01'), findsNothing);
         expect(find.text('Ringkasan'), findsWidgets);
         expect(find.text('7/12'), findsOneWidget);
-        await tester.scrollUntilVisible(
-          find.text('Operasi Evakuasi SIMULASI-OP-01'),
-          200,
+        await tester.scrollUntilVisible(find.text('Operasi Evakuasi'), 200);
+        expect(find.text('Operasi Evakuasi'), findsOneWidget);
+        expect(
+          find.text('Referensi otoritas belum diverifikasi'),
+          findsOneWidget,
         );
-        expect(find.text('Operasi Evakuasi SIMULASI-OP-01'), findsOneWidget);
+        expect(find.textContaining('Pemerintah Desa'), findsNothing);
         expect(find.text('Belum diketahui'), findsOneWidget);
         expect(find.text('Pengunjung luar daftar'), findsOneWidget);
         expect(find.text('Aman'), findsNothing);
@@ -748,7 +771,7 @@ void main() {
     testWidgets(
       'WBS 2.04 & 2.05: Warga multichannel ack, sanitized public share (zero PII), help request list, and 112 card',
       (tester) async {
-        final repo = FakeJagaRepository();
+        final repo = _WireCapturingRepository();
         addTearDown(repo.dispose);
         String? sharedText;
 
@@ -790,7 +813,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(sharedText, isNotNull);
-        expect(sharedText, contains('[SIMULASI]'));
+        expect(sharedText, isNot(contains('SIMULASI')));
         expect(
           sharedText,
           contains('JAGA bukan kanal peringatan resmi PVMBG.'),
@@ -798,7 +821,7 @@ void main() {
         expect(sharedText, isNot(contains('RT02-HH08')));
 
         // Select WhatsApp explicit reply channel and confirm
-        final waChip = find.byKey(const ValueKey('ack-channel-whatsapp'));
+        final waChip = find.byKey(const ValueKey('ack-channel-wa_reply'));
         await tester.scrollUntilVisible(
           waChip,
           200,
@@ -814,14 +837,17 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(ackBtn);
         await tester.pumpAndSettle();
-        expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+        expect(find.textContaining('Tersimpan di HP'), findsOneWidget);
+        expect(repo.capturedAcks, hasLength(1));
+        expect(repo.capturedAcks.single.channel, 'wa_reply');
+        expect(repo.capturedAcks.single.confirmationMethod, 'self');
       },
     );
 
     testWidgets(
       'WBS 2.08: Relawan can start assigned task, record outcome, and submit assisted ack via JagaRepository',
       (tester) async {
-        final repo = FakeJagaRepository();
+        final repo = _WireCapturingRepository();
         addTearDown(repo.dispose);
 
         await tester.pumpWidget(_wrapApp(repo));
@@ -862,7 +888,11 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('task-outcome-submit')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('REACHED_AND_CONFIRMED'), findsOneWidget);
+        expect(find.textContaining('Informasi tersampaikan'), findsOneWidget);
+        expect(find.textContaining('OUTREACH'), findsNothing);
+        expect(find.textContaining('RT02-HH08'), findsNothing);
+        expect(repo.capturedOutcomes, hasLength(1));
+        expect(repo.capturedOutcomes.single.outcomeCode, 'DELIVERED');
 
         // Assisted household acknowledgement for OUTREACH task
         final assistedBtn = find.byKey(
@@ -878,6 +908,9 @@ void main() {
           ),
           findsOneWidget,
         );
+        expect(repo.capturedAcks, hasLength(1));
+        expect(repo.capturedAcks.single.channel, 'visit');
+        expect(repo.capturedAcks.single.confirmationMethod, 'assisted');
       },
     );
 
@@ -940,9 +973,9 @@ void main() {
     );
 
     testWidgets(
-      'WBS 2.11: Koordinator dashboard shows RT coverage and cycle management fails closed offline',
+      'WBS 2.11: Koordinator dashboard shows RT coverage, cycle management fails closed offline, and retries reuse idempotencyKey',
       (tester) async {
-        final repo = FakeJagaRepository();
+        final repo = _WireCapturingRepository();
         addTearDown(repo.dispose);
 
         await tester.pumpWidget(_wrapApp(repo));
@@ -979,9 +1012,9 @@ void main() {
           find.byKey(const ValueKey('coordinator-cycle-receipt')),
           findsOneWidget,
         );
-        expect(find.textContaining('v2'), findsOneWidget);
+        expect(find.textContaining('pembaruan ke-2'), findsOneWidget);
 
-        // Offline close cycle must fail closed (never fake success)
+        // Offline close cycle must fail closed and retain its idempotencyKey
         repo.simulateOffline = true;
         final closeBtn = find.byKey(const ValueKey('cycle-close-button'));
         await tester.ensureVisible(closeBtn);
@@ -994,6 +1027,32 @@ void main() {
           findsOneWidget,
         );
         expect(find.textContaining('online'), findsWidgets);
+
+        // Retry same logical close command once online -> MUST reuse exact key
+        repo.simulateOffline = false;
+        await tester.tap(closeBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('coordinator-cycle-receipt')),
+          findsOneWidget,
+        );
+
+        // A new close call after success must generate a fresh key
+        await tester.tap(closeBtn);
+        await tester.pumpAndSettle();
+
+        final closeCommands = repo.capturedAdminCommands
+            .where((c) => c.action == 'CLOSE_CYCLE')
+            .toList();
+        expect(closeCommands, hasLength(3));
+        expect(
+          closeCommands[1].idempotencyKey,
+          closeCommands[0].idempotencyKey,
+        );
+        expect(
+          closeCommands[2].idempotencyKey,
+          isNot(closeCommands[1].idempotencyKey),
+        );
       },
     );
 
@@ -1022,7 +1081,8 @@ void main() {
         await tester.tap(find.text('Warga'));
         await tester.pumpAndSettle();
 
-        // UNASSESSED stays distinct and filterable
+        // UNASSESSED stays distinct and filterable directly in horizontal pill row
+        expect(find.byKey(const ValueKey('roster-filter-row')), findsOneWidget);
         final unassessedChip = find.byKey(
           const ValueKey('roster-filter-unassessed'),
         );
@@ -1033,7 +1093,18 @@ void main() {
         expect(tester.widget<ChoiceChip>(unassessedChip).selected, isTrue);
         expect(find.text('Profil belum dinilai'), findsWidgets);
 
-        // Reset filter, scroll back to search field, search Budi, open manage profile sheet
+        // Compact RT dropdown filters by area cleanly without a modal drawer
+        final areaDropdown = find.byKey(const ValueKey('roster-area-dropdown'));
+        expect(areaDropdown, findsOneWidget);
+        await tester.tap(areaDropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('RT 01, Desa Tanjungreka').last);
+        await tester.pumpAndSettle();
+        await tester.tap(areaDropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Semua RT').last);
+        await tester.pumpAndSettle();
+
         final allChip = find.byKey(const ValueKey('roster-filter-all'));
         await tester.ensureVisible(allChip);
         await tester.pumpAndSettle();
@@ -1131,6 +1202,14 @@ void main() {
         await tester.tap(find.text('Operasi'));
         await tester.pumpAndSettle();
 
+        // Fixture operation must never fabricate government authority claims
+        expect(
+          find.textContaining('Referensi otoritas belum diverifikasi'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Pemerintah Desa'), findsNothing);
+        expect(find.textContaining('OP-01'), findsNothing);
+
         // Opening operation without authority_ref must fail closed
         final openOpBtn = find.byKey(const ValueKey('operation-open-button'));
         await tester.ensureVisible(openOpBtn);
@@ -1192,10 +1271,11 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('operation-checkin-receipt')),
-            matching: find.textContaining('tersimpan di perangkat'),
+            matching: find.textContaining('tersimpan di HP'),
           ),
           findsOneWidget,
         );
+        expect(find.textContaining('SIMULASI'), findsNothing);
 
         final checkoutBtn = find.byKey(
           const ValueKey('op-verify-departed-$budiId'),
@@ -1210,6 +1290,37 @@ void main() {
             matching: find.textContaining('Checkout / Berangkat'),
           ),
           findsOneWidget,
+        );
+      },
+    );
+
+    test(
+      'Fixture provenance never fabricates government authority or verified field site labels',
+      () {
+        expect(
+          displaySourceText('SIMULASI. Lokasi fiktif.'),
+          'Lokasi belum diverifikasi untuk penggunaan lapangan',
+        );
+        expect(
+          displaySourceText('SIMULASI. Lokasi fiktif.'),
+          isNot(contains('posko komunitas')),
+        );
+        expect(
+          displayAuthoritySource('fixture'),
+          'Belum diverifikasi otoritas',
+        );
+        expect(
+          displayAuthoritySource('fixture'),
+          isNot(contains('Pemerintah Desa')),
+        );
+        expect(displayOperationTitle('SIMULASI-OP-01'), 'Operasi Evakuasi');
+        expect(
+          displayOperationAuthorityLine('SIMULASI-OP-01', 'fixture'),
+          'Referensi otoritas belum diverifikasi',
+        );
+        expect(
+          displayOperationAuthorityLine('BPBD-SK-2026-04', 'BPBD Sleman'),
+          'Arahan BPBD-SK-2026-04 (BPBD Sleman)',
         );
       },
     );

@@ -106,8 +106,10 @@ class _WargaHomeTab extends StatelessWidget {
 
     const categories = <(String, String)>[
       ('mobility', 'Bantuan mobilitas dan kendaraan'),
-      ('care_support', 'Pendampingan lansia atau anak'),
+      ('transport', 'Kendaraan evakuasi atau jemputan'),
+      ('escort', 'Pendampingan lansia, disabilitas, atau anak'),
       ('information_access', 'Akses informasi titik kumpul'),
+      ('other', 'Kebutuhan pendampingan lainnya'),
     ];
 
     showModalBottomSheet<void>(
@@ -139,7 +141,7 @@ class _WargaHomeTab extends StatelessWidget {
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 16),
-                    Text('Subjek anggota keluarga', style: tt.labelLarge),
+                    Text('Untuk siapa bantuan ini?', style: tt.labelLarge),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -159,7 +161,10 @@ class _WargaHomeTab extends StatelessWidget {
                         if (ownHousehold != null)
                           ChoiceChip(
                             label: Text(
-                              'Rumah tangga ${ownHousehold.localCode}',
+                              displayHouseholdCode(
+                                ownHousehold.localCode,
+                                members: members,
+                              ),
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -267,7 +272,7 @@ class _WargaHomeTab extends StatelessWidget {
                     Text('Beranda', style: tt.headlineMedium),
                     Text(
                       ownHousehold != null
-                          ? '${ownHousehold.areaLabel} · ${ownHousehold.localCode}'
+                          ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode, members: members)}'
                           : controller.roleDisplayName,
                       style: tt.bodySmall,
                     ),
@@ -331,7 +336,10 @@ class _WargaHomeTab extends StatelessWidget {
                         children: [
                           Text(
                             ownHousehold != null
-                                ? 'Rumah Tangga ${ownHousehold.localCode}'
+                                ? displayHouseholdCode(
+                                    ownHousehold.localCode,
+                                    members: members,
+                                  )
                                 : 'Anggota Keluarga',
                             style: tt.titleMedium,
                           ),
@@ -406,9 +414,10 @@ class _WargaHomeTab extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       JagaStatusDot(
-                        label: req.isLocalPending
-                            ? 'Tersimpan di perangkat · menunggu sinkronisasi'
-                            : 'Tercatat di server · ${req.status}',
+                        label: helpRequestStatusLabel(
+                          req.status,
+                          isLocalPending: req.isLocalPending,
+                        ),
                         color: req.isLocalPending ? c.warningText : c.primary,
                       ),
                       const SizedBox(height: 6),
@@ -417,7 +426,10 @@ class _WargaHomeTab extends StatelessWidget {
                         style: tt.titleMedium,
                       ),
                       Text(
-                        'Subjek ${req.subjectLabel} · Versi ${req.version}',
+                        displayHouseholdCode(
+                          req.subjectLabel,
+                          members: members,
+                        ),
                         style: tt.bodySmall,
                       ),
                     ],
@@ -454,8 +466,10 @@ class _WargaHomeTab extends StatelessWidget {
 
 String _helpCategoryLabel(String code) => switch (code) {
   'mobility' => 'Bantuan mobilitas dan kendaraan',
-  'care_support' => 'Pendampingan lansia atau anak',
+  'transport' => 'Kendaraan evakuasi atau jemputan',
+  'escort' => 'Pendampingan lansia, disabilitas, atau anak',
   'information_access' => 'Akses informasi titik kumpul',
+  'other' => 'Kebutuhan pendampingan lainnya',
   _ => code,
 };
 

@@ -380,32 +380,29 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         const SizedBox(height: 10),
       ],
       if (!showList) ...[
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              FilterChip(
-                key: const ValueKey('layer-volcano-chip'),
-                label: const Text('Gunung api'),
-                selected: _showVolcanoLayer,
-                onSelected: (v) => setState(() => _showVolcanoLayer = v),
-              ),
-              const SizedBox(width: 8),
-              FilterChip(
-                key: const ValueKey('layer-shelter-chip'),
-                label: const Text('Posko'),
-                selected: _showShelterLayer,
-                onSelected: (v) => setState(() => _showShelterLayer = v),
-              ),
-              const SizedBox(width: 8),
-              FilterChip(
-                key: const ValueKey('layer-assembly-chip'),
-                label: const Text('Titik kumpul'),
-                selected: _showAssemblyLayer,
-                onSelected: (v) => setState(() => _showAssemblyLayer = v),
-              ),
-            ],
-          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilterChip(
+              key: const ValueKey('layer-volcano-chip'),
+              label: const Text('Gunung api'),
+              selected: _showVolcanoLayer,
+              onSelected: (v) => setState(() => _showVolcanoLayer = v),
+            ),
+            FilterChip(
+              key: const ValueKey('layer-shelter-chip'),
+              label: const Text('Posko'),
+              selected: _showShelterLayer,
+              onSelected: (v) => setState(() => _showShelterLayer = v),
+            ),
+            FilterChip(
+              key: const ValueKey('layer-assembly-chip'),
+              label: const Text('Titik kumpul'),
+              selected: _showAssemblyLayer,
+              onSelected: (v) => setState(() => _showAssemblyLayer = v),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
       ],
@@ -470,7 +467,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         ),
       ],
     ];
-    const padding = EdgeInsets.fromLTRB(20, 12, 20, 104);
+    const padding = EdgeInsets.fromLTRB(20, 12, 20, 120);
     if (showList) {
       return SafeArea(
         bottom: false,
@@ -514,7 +511,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   const SizedBox(height: 8),
                   Text(_siteDetail(site), style: tt.bodyMedium),
                   const SizedBox(height: 6),
-                  Text(site.sourceLabel, style: tt.bodySmall),
+                  Text(
+                    displaySourceText(site.sourceLabel),
+                    style: tt.bodySmall,
+                  ),
                 ],
               ),
             );
@@ -529,7 +529,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         children: [
           ...header,
           SizedBox(
-            height: 390,
+            height: 340,
             child: Container(
               key: const ValueKey('interactive-flutter-map-container'),
               width: double.infinity,
@@ -682,7 +682,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   const SizedBox(height: 4),
                   Text(_siteDetail(selectedSite), style: tt.bodyMedium),
                   const SizedBox(height: 4),
-                  Text(selectedSite.sourceLabel, style: tt.bodySmall),
+                  Text(
+                    displaySourceText(selectedSite.sourceLabel),
+                    style: tt.bodySmall,
+                  ),
                 ],
               ),
             ),

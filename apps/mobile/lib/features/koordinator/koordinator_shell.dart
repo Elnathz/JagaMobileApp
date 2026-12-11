@@ -46,7 +46,7 @@ class _KoordinatorShellState extends State<KoordinatorShell> {
         onTap: (i) => setState(() => _tabIndex = i),
         items: const [
           JagaNavItem(
-            label: 'Ringkasan',
+            label: 'Beranda',
             icon: Icons.dashboard_outlined,
             activeIcon: Icons.dashboard,
           ),
@@ -104,7 +104,7 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
     setState(() {
       if (res != null) {
         _cycleFeedback =
-            'Siklus baru dibuka (v${res.version} · ${res.requestId}).';
+            'Siklus informasi baru berhasil dibuka (pembaruan ke-${res.version}).';
         _cycleError = null;
       } else {
         _cycleError =
@@ -125,7 +125,7 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
     setState(() {
       if (res != null) {
         _cycleFeedback =
-            'Siklus diperbarui ke versi laporan terbaru (v${res.version} · ${res.requestId}).';
+            'Siklus informasi berhasil diperbarui (pembaruan ke-${res.version}).';
         _cycleError = null;
       } else {
         _cycleError =
@@ -143,8 +143,7 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
     if (!mounted) return;
     setState(() {
       if (res != null) {
-        _cycleFeedback =
-            'Siklus informasi ditutup di server (v${res.version} · ${res.requestId}).';
+        _cycleFeedback = 'Siklus informasi berhasil ditutup.';
         _cycleError = null;
       } else {
         _cycleError = widget.controller.lastError ?? 'Gagal menutup siklus.';
@@ -297,7 +296,7 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
                         Text('rumah tangga', style: tt.bodySmall),
                         Text(
                           cycle != null
-                              ? 'Siklus ${cycle.status} · v${cycle.version}'
+                              ? 'Siklus aktif · Pembaruan ${cycle.version}'
                               : 'Belum ada siklus aktif',
                           style: tt.labelMedium?.copyWith(color: c.primary),
                         ),
@@ -317,7 +316,7 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
                           ),
                           Text(
                             entry.value.pending > 0
-                                ? '${entry.value.confirmed}/${entry.value.total} (+${entry.value.pending} pending)'
+                                ? '${entry.value.confirmed}/${entry.value.total} (+${entry.value.pending} menunggu)'
                                 : '${entry.value.confirmed}/${entry.value.total}',
                             style: tt.labelLarge,
                           ),
@@ -423,13 +422,16 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
                 const SizedBox(height: 8),
                 Text(
                   op != null
-                      ? 'Operasi Evakuasi ${op.authorityRef}'
+                      ? displayOperationTitle(op.authorityRef)
                       : 'Tidak ada operasi evakuasi aktif',
                   style: tt.titleLarge,
                 ),
                 if (op != null)
                   Text(
-                    'Referensi otoritas ${op.authorityRef} (${op.authoritySource})',
+                    displayOperationAuthorityLine(
+                      op.authorityRef,
+                      op.authoritySource,
+                    ),
                     style: tt.bodySmall,
                   ),
                 const SizedBox(height: 14),
@@ -604,7 +606,7 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
     if (!mounted || result == null) return;
     setState(() {
       _rosterFeedback =
-          'Profil ${person.displayName} diperbarui di server (v${result.version} · ${result.requestId}).';
+          'Profil ${person.displayName} berhasil diperbarui (pembaruan ke-${result.version}).';
       _rosterError = null;
     });
   }
@@ -718,43 +720,150 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
             ),
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                key: const ValueKey('roster-filter-all'),
-                label: Text('Semua (${allResidents.length})'),
-                selected: _selectedBand == null,
-                onSelected: (_) => setState(() => _selectedBand = null),
-              ),
-              for (final band in PriorityBand.values)
-                ChoiceChip(
-                  key: ValueKey('roster-filter-${band.name}'),
-                  label: Text(priorityLabel(band)),
-                  selected: _selectedBand == band,
-                  onSelected: (_) => setState(() => _selectedBand = band),
-                ),
-            ],
+          Builder(
+            builder: (context) {
+              final areaScoped = _selectedArea == null
+                  ? allResidents
+                  : allResidents
+                        .where((r) => r.areaLabel == _selectedArea)
+                        .toList();
+              int countBand(PriorityBand band) =>
+                  areaScoped.where((r) => r.priorityBand == band).length;
+              return _ScrollableFilterStrip(
+                key: const ValueKey('roster-filter-row'),
+                fadeColor: c.canvas,
+                children: [
+                  _buildNeutralFilterChip(
+                    context: context,
+                    chipKey: const ValueKey('roster-filter-all'),
+                    label: 'Semua (${areaScoped.length})',
+                    selected: _selectedBand == null,
+                    onSelected: () => setState(() => _selectedBand = null),
+                  ),
+                  _buildPriorityFilterChip(
+                    context: context,
+                    chipKey: const ValueKey('roster-filter-urgentReview'),
+                    band: PriorityBand.urgentReview,
+                    label:
+                        'Tinjau segera (${countBand(PriorityBand.urgentReview)})',
+                    selected: _selectedBand == PriorityBand.urgentReview,
+                    onSelected: () => setState(
+                      () => _selectedBand = PriorityBand.urgentReview,
+                    ),
+                  ),
+                  _buildPriorityFilterChip(
+                    context: context,
+                    chipKey: const ValueKey('roster-filter-unassessed'),
+                    band: PriorityBand.unassessed,
+                    label:
+                        'Belum dinilai (${countBand(PriorityBand.unassessed)})',
+                    selected: _selectedBand == PriorityBand.unassessed,
+                    onSelected: () =>
+                        setState(() => _selectedBand = PriorityBand.unassessed),
+                  ),
+                  _buildPriorityFilterChip(
+                    context: context,
+                    chipKey: const ValueKey('roster-filter-assistancePriority'),
+                    band: PriorityBand.assistancePriority,
+                    label:
+                        '${priorityLabel(PriorityBand.assistancePriority)} (${countBand(PriorityBand.assistancePriority)})',
+                    selected: _selectedBand == PriorityBand.assistancePriority,
+                    onSelected: () => setState(
+                      () => _selectedBand = PriorityBand.assistancePriority,
+                    ),
+                  ),
+                  _buildPriorityFilterChip(
+                    context: context,
+                    chipKey: const ValueKey('roster-filter-followUp'),
+                    band: PriorityBand.followUp,
+                    label:
+                        '${priorityLabel(PriorityBand.followUp)} (${countBand(PriorityBand.followUp)})',
+                    selected: _selectedBand == PriorityBand.followUp,
+                    onSelected: () =>
+                        setState(() => _selectedBand = PriorityBand.followUp),
+                  ),
+                  _buildPriorityFilterChip(
+                    context: context,
+                    chipKey: const ValueKey('roster-filter-routine'),
+                    band: PriorityBand.routine,
+                    label:
+                        '${priorityLabel(PriorityBand.routine)} (${countBand(PriorityBand.routine)})',
+                    selected: _selectedBand == PriorityBand.routine,
+                    onSelected: () =>
+                        setState(() => _selectedBand = PriorityBand.routine),
+                  ),
+                ],
+              );
+            },
           ),
           if (distinctAreas.length > 1) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('Semua RT'),
-                  selected: _selectedArea == null,
-                  onSelected: (_) => setState(() => _selectedArea = null),
-                ),
-                for (final area in distinctAreas)
-                  ChoiceChip(
-                    label: Text(area),
-                    selected: _selectedArea == area,
-                    onSelected: (_) => setState(() => _selectedArea = area),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: PopupMenuButton<String>(
+                key: const ValueKey('roster-area-dropdown'),
+                tooltip: 'Pilih wilayah RT',
+                onSelected: (value) {
+                  setState(() {
+                    _selectedArea = value == '__ALL__' ? null : value;
+                  });
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem<String>(
+                    value: '__ALL__',
+                    child: Text('Semua RT'),
                   ),
-              ],
+                  for (final area in distinctAreas)
+                    PopupMenuItem<String>(value: area, child: Text(area)),
+                ],
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _selectedArea != null
+                        ? c.brandTint
+                        : c.surfaceSecondary,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _selectedArea != null
+                          ? c.primary
+                          : c.borderControl,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.location_on_outlined,
+                        size: 16,
+                        color: _selectedArea != null
+                            ? c.primary
+                            : c.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _selectedArea ?? 'Semua RT',
+                        style: tt.labelMedium?.copyWith(
+                          color: _selectedArea != null
+                              ? c.primary
+                              : c.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.keyboard_arrow_down,
+                        size: 18,
+                        color: _selectedArea != null
+                            ? c.primary
+                            : c.textSecondary,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ],
           const SizedBox(height: 14),
@@ -835,7 +944,10 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
                                   color: c.neutralTint,
                                   borderRadius: BorderRadius.circular(10),
                                 ),
-                                child: Text(code, style: tt.labelMedium),
+                                child: Text(
+                                  _needLabel(code),
+                                  style: tt.labelMedium,
+                                ),
                               ),
                           ],
                         ),
@@ -909,8 +1021,8 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
     if (!mounted || result == null) return;
     setState(() {
       _opFeedback = isClose
-          ? 'Penutupan operasi dicatat di server (v${result.version} · ${result.requestId}).'
-          : 'Operasi baru dicatat di server (v${result.version} · ${result.requestId}).';
+          ? 'Penutupan operasi evakuasi berhasil dicatat.'
+          : 'Operasi evakuasi baru berhasil dibuka.';
       _opError = null;
     });
   }
@@ -930,7 +1042,7 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
     setState(() {
       if (receipt != null) {
         _checkInFeedback =
-            '$actionLabel untuk ${person.displayName} tersimpan di perangkat (menunggu sinkronisasi · ${receipt.eventId.substring(0, 8)}).';
+            '$actionLabel untuk ${person.displayName} tersimpan di HP, menunggu terkirim.';
         _checkInError = null;
       } else {
         _checkInError =
@@ -992,12 +1104,15 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                   )
                 else ...[
                   Text(
-                    'Operasi Evakuasi ${op.authorityRef}',
+                    displayOperationTitle(op.authorityRef),
                     style: tt.titleLarge,
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Referensi ${op.authorityRef} (${op.authoritySource})',
+                    displayOperationAuthorityLine(
+                      op.authorityRef,
+                      op.authoritySource,
+                    ),
                     style: tt.bodySmall,
                   ),
                   const SizedBox(height: 12),
@@ -1544,6 +1659,198 @@ class _OperationAuthoritySheetState extends State<_OperationAuthoritySheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+String _needLabel(String code) => switch (code) {
+  'mobility_support' => 'Dukungan mobilitas',
+  'sensory_support' => 'Dukungan sensorik / dengar',
+  'transport_needed' => 'Butuh kendaraan jemput',
+  'child_care_support' => 'Pendampingan anak / balita',
+  _ => code,
+};
+
+Widget _buildNeutralFilterChip({
+  required BuildContext context,
+  Key? chipKey,
+  required String label,
+  required bool selected,
+  required VoidCallback onSelected,
+}) {
+  final c = context.jaga;
+  return ChoiceChip(
+    key: chipKey,
+    selected: selected,
+    showCheckmark: true,
+    checkmarkColor: c.primaryOnColor,
+    backgroundColor: c.card,
+    selectedColor: c.primary,
+    side: BorderSide(color: selected ? c.primary : c.borderControl),
+    label: Text(
+      label,
+      style: TextStyle(
+        color: selected ? c.primaryOnColor : c.textPrimary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+    onSelected: (_) => onSelected(),
+  );
+}
+
+Widget _buildPriorityFilterChip({
+  required BuildContext context,
+  Key? chipKey,
+  required PriorityBand band,
+  required String label,
+  required bool selected,
+  required VoidCallback onSelected,
+}) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  final fg = priorityColor(context, band);
+  final tint = priorityTint(context, band);
+  final onSolid = isDark ? const Color(0xFF0F172A) : Colors.white;
+
+  return ChoiceChip(
+    key: chipKey,
+    selected: selected,
+    showCheckmark: true,
+    checkmarkColor: onSolid,
+    backgroundColor: tint,
+    selectedColor: fg,
+    avatar: selected
+        ? null
+        : Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+          ),
+    side: BorderSide(
+      color: selected ? fg : fg.withValues(alpha: isDark ? 0.48 : 0.30),
+      width: selected ? 1.2 : 1.0,
+    ),
+    label: Text(
+      label,
+      style: TextStyle(
+        color: selected ? onSolid : fg,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+    onSelected: (_) => onSelected(),
+  );
+}
+
+class _ScrollableFilterStrip extends StatefulWidget {
+  const _ScrollableFilterStrip({
+    super.key,
+    required this.fadeColor,
+    required this.children,
+  });
+
+  final Color fadeColor;
+  final List<Widget> children;
+
+  @override
+  State<_ScrollableFilterStrip> createState() => _ScrollableFilterStripState();
+}
+
+class _ScrollableFilterStripState extends State<_ScrollableFilterStrip> {
+  final ScrollController _scrollCtrl = ScrollController();
+  bool _showLeftFade = false;
+  bool _showRightFade = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_syncFade);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFade());
+  }
+
+  void _syncFade() {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final nextLeft = pos.pixels > 4;
+    final nextRight = pos.pixels < pos.maxScrollExtent - 4;
+    if (nextLeft != _showLeftFade || nextRight != _showRightFade) {
+      setState(() {
+        _showLeftFade = nextLeft;
+        _showRightFade = nextRight;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.removeListener(_syncFade);
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final spaced = <Widget>[];
+    for (var i = 0; i < widget.children.length; i++) {
+      if (i > 0) spaced.add(const SizedBox(width: 8));
+      spaced.add(widget.children[i]);
+    }
+
+    return Stack(
+      children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (_) {
+            _syncFade();
+            return false;
+          },
+          child: SingleChildScrollView(
+            controller: _scrollCtrl,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(right: 16),
+            child: Row(children: spaced),
+          ),
+        ),
+        if (_showLeftFade)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 24,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      widget.fadeColor,
+                      widget.fadeColor.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (_showRightFade)
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: 28,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerRight,
+                    end: Alignment.centerLeft,
+                    colors: [
+                      widget.fadeColor,
+                      widget.fadeColor.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
