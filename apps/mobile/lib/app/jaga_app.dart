@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/maps/location_service.dart';
 import '../core/models/models.dart';
 import '../core/providers/core_providers.dart';
 import '../core/repository/jaga_repository.dart';
@@ -39,13 +40,17 @@ class JagaApp extends ConsumerStatefulWidget {
   const JagaApp({
     super.key,
     this.repository,
+    this.locationService,
     this.passwordChangeHandler,
+    this.shareTextHandler,
     this.skipSplash = false,
     this.enableOnlineMapTiles = false,
   });
 
   final JagaRepository? repository;
+  final LocationService? locationService;
   final PasswordChangeHandler? passwordChangeHandler;
+  final ShareTextHandler? shareTextHandler;
   final bool skipSplash;
   final bool enableOnlineMapTiles;
 
@@ -63,9 +68,18 @@ class _JagaAppState extends ConsumerState<JagaApp> {
     super.initState();
     final JagaRepository repo =
         widget.repository ?? ref.read(jagaRepositoryProvider);
+    final LocationService locService =
+        widget.locationService ?? ref.read(locationServiceProvider);
+    final PasswordChangeHandler? pwHandler =
+        widget.passwordChangeHandler ??
+        (widget.repository == null
+            ? ref.read(passwordChangeHandlerProvider)
+            : null);
     _controller = AppController(
       repository: repo,
-      passwordChangeHandler: widget.passwordChangeHandler,
+      locationService: locService,
+      passwordChangeHandler: pwHandler,
+      shareTextHandler: widget.shareTextHandler,
       enableOnlineMapTiles: widget.enableOnlineMapTiles,
     );
     _hasPlayedOpening = widget.skipSplash;

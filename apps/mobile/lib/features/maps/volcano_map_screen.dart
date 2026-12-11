@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/maps/geo_math.dart';
+import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
@@ -73,6 +75,41 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
       _showListFallback = !_showListFallback;
       _hasTileError = false;
     });
+  }
+
+  Future<void> _requestLocationOnce() async {
+    final res = await widget.controller.requestOneShotLocation();
+    if (!mounted || res == null) return;
+    if (res.hasFix && !_showListFallback) {
+      final fix = res.fix!;
+      _mapController.move(LatLng(fix.latitude, fix.longitude), 12.2);
+    }
+  }
+
+  String _locationFallbackMessage(GeoFixStatus status) => switch (status) {
+    GeoFixStatus.permissionDenied || GeoFixStatus.permissionDeniedForever =>
+      'Izin lokasi ditolak. Pilih titik posko atau wilayah secara manual pada daftar/peta.',
+    GeoFixStatus.serviceDisabled =>
+      'Layanan GPS perangkat nonaktif. Gunakan pemilihan titik manual.',
+    GeoFixStatus.timeout =>
+      'Waktu pencarian lokasi habis. Gunakan pemilihan titik manual.',
+    GeoFixStatus.failed =>
+      'Lokasi sementara tidak tersedia. Gunakan pemilihan titik manual.',
+    GeoFixStatus.available => '',
+  };
+
+  String? _transientDistanceLine(double? targetLat, double? targetLon) {
+    final res = widget.controller.lastLocationResult;
+    if (res == null || !res.hasFix || targetLat == null || targetLon == null) {
+      return null;
+    }
+    final meters = haversineMeters(
+      fromLatitude: res.fix!.latitude,
+      fromLongitude: res.fix!.longitude,
+      toLatitude: targetLat,
+      toLongitude: targetLon,
+    );
+    return 'Jarak garis lurus ~${formatDistanceMeters(meters)} (bukan radius aman · lokasi tidak disimpan)';
   }
 
   @override
@@ -305,6 +342,15 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
             ),
           ),
           IconButton.outlined(
+            key: const ValueKey('map-locate-once-button'),
+            tooltip: 'Gunakan lokasi sekali',
+            onPressed: widget.controller.isLocating
+                ? null
+                : _requestLocationOnce,
+            icon: const Icon(Icons.gps_fixed_outlined),
+          ),
+          const SizedBox(width: 8),
+          IconButton.outlined(
             key: const ValueKey('map-legend-button'),
             tooltip: 'Legenda peta',
             onPressed: () => _openLegend(context),
@@ -362,6 +408,47 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
           ),
         ),
         const SizedBox(height: 10),
+      ],
+      if (widget.controller.lastLocationResult != null) ...[
+        if (widget.controller.lastLocationResult!.fallbackToManualSelection)
+          Container(
+            key: const ValueKey('map-gps-fallback-banner'),
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.warningTint,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.warningText.withValues(alpha: 0.4)),
+            ),
+            child: JagaStatusDot(
+              label: _locationFallbackMessage(
+                widget.controller.lastLocationResult!.status,
+              ),
+              color: c.warningText,
+            ),
+          )
+        else
+          Container(
+            key: const ValueKey('map-gps-fix-banner'),
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.infoTint,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.infoText.withValues(alpha: 0.35)),
+            ),
+            child: JagaStatusDot(
+              label:
+                  _transientDistanceLine(
+                    selectedSite?.latitude ?? primaryVolcano?.latitude,
+                    selectedSite?.longitude ?? primaryVolcano?.longitude,
+                  ) ??
+                  'Lokasi sementara dibaca sekali (tidak disimpan atau dilacak).',
+              color: c.infoText,
+            ),
+          ),
       ],
       if (hasUnverifiedCoords) ...[
         Container(

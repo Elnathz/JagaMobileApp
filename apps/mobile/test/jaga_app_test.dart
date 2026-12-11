@@ -6,24 +6,54 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
-import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:jaga_mobile/core/errors/app_result.dart';
+import 'package:jaga_mobile/core/maps/location_service.dart';
+import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _wrapApp(
   FakeJagaRepository repo, {
+  LocationService? locationService,
   PasswordChangeHandler? passwordChangeHandler,
+  ShareTextHandler? shareTextHandler,
   bool onlineTiles = false,
 }) {
   return ProviderScope(
     child: JagaApp(
       repository: repo,
+      locationService: locationService,
       passwordChangeHandler: passwordChangeHandler,
+      shareTextHandler: shareTextHandler,
       skipSplash: true,
       enableOnlineMapTiles: onlineTiles,
     ),
+  );
+}
+
+class _StubPositionSource implements PositionSource {
+  _StubPositionSource({required this.permission});
+
+  final GeoPermission permission;
+
+  @override
+  Future<bool> isServiceEnabled() async =>
+      permission != GeoPermission.serviceDisabled;
+
+  @override
+  Future<GeoPermission> checkPermission() async => permission;
+
+  @override
+  Future<GeoPermission> requestPermission() async => permission;
+
+  @override
+  Future<GeoFix> currentFix({required Duration timeout}) async => GeoFix(
+    latitude: -7.58,
+    longitude: 110.44,
+    accuracyMeters: 25,
+    capturedAtUtc: DateTime.utc(2026, 12, 11, 1, 0),
   );
 }
 
@@ -618,9 +648,10 @@ void main() {
     );
 
     testWidgets(
-      'WBS 1.08: FirstPasswordChangeScreen fails closed when no live handler and allows sign-out to Guest',
+      'WBS 1.08: FirstPasswordChangeScreen fails closed when offline via JagaRepository.changePassword and allows sign-out to Guest',
       (tester) async {
         final repo = FakeJagaRepository(
+          simulateOffline: true,
           initialSession: SessionState(
             role: UserRole.relawan,
             dataMode: DataMode.fixture,
@@ -711,6 +742,200 @@ void main() {
           find.textContaining('Kapasitas belum diketahui'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'WBS 2.04 & 2.05: Warga multichannel ack, sanitized public share (zero PII), help request list, and 112 card',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+        String? sharedText;
+
+        await tester.pumpWidget(
+          _wrapApp(repo, shareTextHandler: (text) async => sharedText = text),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'warga',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        // WBS 2.05: emergency 112 card & existing scoped help request visible
+        await tester.scrollUntilVisible(
+          find.text('Panggilan Darurat Nasional: 112'),
+          200,
+        );
+        expect(find.text('Panggilan Darurat Nasional: 112'), findsOneWidget);
+        expect(find.text('Permintaan Pendampingan'), findsOneWidget);
+
+        // Open report detail for WBS 2.04 public share & multichannel ack
+        await tester.drag(find.byType(ListView).first, const Offset(0, 500));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Lihat detail laporan'));
+        await tester.tap(find.text('Lihat detail laporan'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('share-public-report-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(sharedText, isNotNull);
+        expect(sharedText, contains('[SIMULASI]'));
+        expect(
+          sharedText,
+          contains('JAGA bukan kanal peringatan resmi PVMBG.'),
+        );
+        expect(sharedText, isNot(contains('RT02-HH08')));
+
+        // Select WhatsApp explicit reply channel and confirm
+        final waChip = find.byKey(const ValueKey('ack-channel-whatsapp'));
+        await tester.scrollUntilVisible(
+          waChip,
+          200,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.ensureVisible(waChip);
+        await tester.pumpAndSettle();
+        await tester.tap(waChip);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ChoiceChip>(waChip).selected, isTrue);
+        final ackBtn = find.byKey(const ValueKey('confirm-ack-button'));
+        await tester.ensureVisible(ackBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(ackBtn);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'WBS 2.08: Relawan can start assigned task, record outcome, and submit assisted ack via JagaRepository',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'relawan',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        const taskId = '10000000-0000-4000-8000-000000000091';
+        final startBtn = find.byKey(const ValueKey('task-start-$taskId'));
+        expect(startBtn, findsOneWidget);
+        await tester.tap(startBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('volunteer-task-receipt')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('volunteer-task-error')),
+          findsNothing,
+        );
+
+        // Record outcome via modal sheet
+        final outcomeBtn = find.byKey(const ValueKey('task-outcome-$taskId'));
+        expect(outcomeBtn, findsOneWidget);
+        await tester.tap(outcomeBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('task-outcome-submit')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('REACHED_AND_CONFIRMED'), findsOneWidget);
+
+        // Assisted household acknowledgement for OUTREACH task
+        final assistedBtn = find.byKey(
+          const ValueKey('task-assisted-ack-$taskId'),
+        );
+        expect(assistedBtn, findsOneWidget);
+        await tester.tap(assistedBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('volunteer-task-receipt')),
+            matching: find.textContaining('Konfirmasi terbantu'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'WBS 2.16 UI->GPS wiring: denied permission shows manual fallback notice and granted fix shows transient distance',
+      (tester) async {
+        final repoDenied = FakeJagaRepository();
+        addTearDown(repoDenied.dispose);
+        final deniedLoc = LocationService(
+          source: _StubPositionSource(permission: GeoPermission.denied),
+        );
+
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: const ValueKey('gps-denied-app'),
+            child: _wrapApp(repoDenied, locationService: deniedLoc),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('map-locate-once-button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('map-gps-fallback-banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Izin lokasi ditolak'), findsOneWidget);
+
+        // Granted one-shot fix computes transient straight-line distance
+        final repoOk = FakeJagaRepository();
+        addTearDown(repoOk.dispose);
+        final okLoc = LocationService(
+          source: _StubPositionSource(permission: GeoPermission.granted),
+        );
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: const ValueKey('gps-granted-app'),
+            child: _wrapApp(repoOk, locationService: okLoc),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('map-locate-once-button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('map-gps-fix-banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Jarak garis lurus'), findsOneWidget);
+        expect(find.textContaining('lokasi tidak disimpan'), findsOneWidget);
       },
     );
   });

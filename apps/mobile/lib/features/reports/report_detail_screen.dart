@@ -5,20 +5,34 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
-class ReportDetailScreen extends StatelessWidget {
+class ReportDetailScreen extends StatefulWidget {
   const ReportDetailScreen({super.key, required this.controller, this.report});
 
   final AppController controller;
   final ReportVersionView? report;
 
   @override
+  State<ReportDetailScreen> createState() => _ReportDetailScreenState();
+}
+
+class _ReportDetailScreenState extends State<ReportDetailScreen> {
+  String _selectedChannel = 'in_app';
+  String _selectedMethod = 'self_in_app';
+
+  static const _ackChannels = <(String, String, String)>[
+    ('in_app', 'self_in_app', 'Aplikasi ini'),
+    ('whatsapp', 'explicit_reply', 'Balasan WhatsApp'),
+    ('radio', 'verbal_confirmed', 'Radio / Lisan'),
+  ];
+
+  @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final currentReport = report ?? controller.latestReport;
+    final currentReport = widget.report ?? widget.controller.latestReport;
     final canAck =
-        controller.session.role == UserRole.warga &&
-        !controller.isPrivateScopeLocked;
+        widget.controller.session.role == UserRole.warga &&
+        !widget.controller.isPrivateScopeLocked;
 
     if (currentReport == null) {
       return Scaffold(
@@ -33,16 +47,36 @@ class ReportDetailScreen extends StatelessWidget {
         (currentReport.levelRaw == null || currentReport.levelRaw!.isEmpty)
         ? 'Tidak tersedia pada data ini'
         : currentReport.levelRaw!;
-    final ownHousehold = controller.households.isNotEmpty
-        ? controller.households.first
+    final ownHousehold = widget.controller.households.isNotEmpty
+        ? widget.controller.households.first
         : null;
 
     return AnimatedBuilder(
-      animation: controller,
+      animation: widget.controller,
       builder: (context, _) {
-        final confirmed = controller.isInfoConfirmedLocally;
+        final confirmed = widget.controller.isInfoConfirmedLocally;
         return Scaffold(
-          appBar: AppBar(title: const Text('Detail Laporan')),
+          appBar: AppBar(
+            title: const Text('Detail Laporan'),
+            actions: [
+              IconButton(
+                key: const ValueKey('share-public-report-button'),
+                tooltip: 'Bagikan informasi publik',
+                onPressed: () async {
+                  final ok = await widget.controller.sharePublicReport(
+                    currentReport,
+                  );
+                  if (!context.mounted) return;
+                  if (!ok && widget.controller.lastError != null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(widget.controller.lastError!)),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.share_outlined),
+              ),
+            ],
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
@@ -149,6 +183,21 @@ class ReportDetailScreen extends StatelessWidget {
                               style: tt.bodyMedium,
                             ),
                           ],
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                await widget.controller.sharePublicReport(
+                                  currentReport,
+                                );
+                              },
+                              icon: const Icon(Icons.share_outlined, size: 18),
+                              label: const Text(
+                                'Bagikan ringkasan publik (tanpa data warga)',
+                              ),
+                            ),
+                          ),
                           JagaSourceFooter(
                             sourceText: currentReport.sourceLabel,
                             asOfText: currentReport.fetchedAtUtc != null
@@ -173,10 +222,10 @@ class ReportDetailScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Catatan berlaku untuk rumah tangga ${ownHousehold?.localCode ?? "-"} pada Versi #${currentReport.versionSeq}.',
+                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Broadcast atau sekadar membaca pesan tidak dihitung sebagai konfirmasi. Catatan berlaku untuk rumah tangga ${ownHousehold?.localCode ?? "-"} pada Versi #${currentReport.versionSeq}.',
                         style: tt.bodyMedium,
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       if (confirmed)
                         Container(
                           width: double.infinity,
@@ -196,23 +245,51 @@ class ReportDetailScreen extends StatelessWidget {
                             color: c.warningText,
                           ),
                         )
-                      else
+                      else ...[
+                        Text(
+                          'Kanal konfirmasi eksplisit',
+                          style: tt.labelLarge,
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final item in _ackChannels)
+                              ChoiceChip(
+                                key: ValueKey('ack-channel-${item.$1}'),
+                                label: Text(item.$3),
+                                selected: _selectedChannel == item.$1,
+                                onSelected: (_) => setState(() {
+                                  _selectedChannel = item.$1;
+                                  _selectedMethod = item.$2;
+                                }),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
                         SizedBox(
                           width: double.infinity,
                           child: ElevatedButton(
                             key: const ValueKey('confirm-ack-button'),
-                            onPressed: controller.isBusy
+                            onPressed: widget.controller.isBusy
                                 ? null
                                 : () async {
-                                    final ok = await controller
-                                        .confirmInformationReceipt();
+                                    final ok = await widget.controller
+                                        .confirmInformationReceipt(
+                                          channel: _selectedChannel,
+                                          confirmationMethod: _selectedMethod,
+                                        );
                                     if (!context.mounted) return;
-                                    if (!ok && controller.lastError != null) {
+                                    if (!ok &&
+                                        widget.controller.lastError != null) {
                                       ScaffoldMessenger.of(
                                         context,
                                       ).showSnackBar(
                                         SnackBar(
-                                          content: Text(controller.lastError!),
+                                          content: Text(
+                                            widget.controller.lastError!,
+                                          ),
                                         ),
                                       );
                                     }
@@ -222,6 +299,7 @@ class ReportDetailScreen extends StatelessWidget {
                             ),
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),

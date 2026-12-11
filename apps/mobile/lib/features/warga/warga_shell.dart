@@ -237,6 +237,7 @@ class _WargaHomeTab extends StatelessWidget {
         ? controller.households.first
         : null;
     final members = controller.scopedResidents;
+    final helpRequests = controller.scopedHelpRequests;
     final communityLabel =
         controller.session.communityLabel ?? 'Komunitas terdaftar';
 
@@ -391,11 +392,72 @@ class _WargaHomeTab extends StatelessWidget {
               ],
             ),
           ),
+          if (!controller.isPrivateScopeLocked && helpRequests.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text('Permintaan Pendampingan', style: tt.titleMedium),
+            const SizedBox(height: 8),
+            for (final req in helpRequests)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: JagaSectionCard(
+                  padding: const EdgeInsets.all(14),
+                  radius: 18,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      JagaStatusDot(
+                        label: req.isLocalPending
+                            ? 'Tersimpan di perangkat · menunggu sinkronisasi'
+                            : 'Tercatat di server · ${req.status}',
+                        color: req.isLocalPending ? c.warningText : c.primary,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _helpCategoryLabel(req.category),
+                        style: tt.titleMedium,
+                      ),
+                      Text(
+                        'Subjek ${req.subjectLabel} · Versi ${req.version}',
+                        style: tt.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 14),
+          JagaSectionCard(
+            padding: const EdgeInsets.all(16),
+            radius: 20,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                JagaStatusDot(
+                  label: 'Kontak Darurat dan Kanal Resmi',
+                  color: c.dangerText,
+                ),
+                const SizedBox(height: 6),
+                Text('Panggilan Darurat Nasional: 112', style: tt.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Gunakan 112 atau kanal resmi PVMBG/BPBD untuk keadaan darurat jiwa. Nomor posko lokal hanya ditampilkan bila telah diverifikasi komunitas.',
+                  style: tt.bodySmall,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 }
+
+String _helpCategoryLabel(String code) => switch (code) {
+  'mobility' => 'Bantuan mobilitas dan kendaraan',
+  'care_support' => 'Pendampingan lansia atau anak',
+  'information_access' => 'Akses informasi titik kumpul',
+  _ => code,
+};
 
 class _FamilyTab extends StatelessWidget {
   const _FamilyTab({required this.controller});

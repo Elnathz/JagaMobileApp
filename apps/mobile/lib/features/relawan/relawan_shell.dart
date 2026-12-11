@@ -78,14 +78,150 @@ class _RelawanShellState extends State<RelawanShell> {
   }
 }
 
-class _VolunteerTasksTab extends StatelessWidget {
+class _VolunteerTasksTab extends StatefulWidget {
   const _VolunteerTasksTab({required this.controller});
   final AppController controller;
+
+  @override
+  State<_VolunteerTasksTab> createState() => _VolunteerTasksTabState();
+}
+
+class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
+  String? _receiptMessage;
+  String? _errorMessage;
+
+  static const _outcomeOptions = <(String, String)>[
+    ('REACHED_AND_CONFIRMED', 'Warga ditemui dan informasi tersampaikan'),
+    ('ASSISTANCE_DELIVERED', 'Pendampingan lapangan terlaksana'),
+    ('NEEDS_FOLLOW_UP', 'Memerlukan tindak lanjut koordinator'),
+    ('UNREACHABLE', 'Belum dapat ditemui di lokasi'),
+  ];
+
+  Future<void> _handleStartTask(TaskView task) async {
+    final ok = await widget.controller.startTask(task);
+    if (!mounted) return;
+    setState(() {
+      if (ok) {
+        _errorMessage = null;
+        _receiptMessage =
+            'Mulai tugas ${task.subjectLabel} tersimpan di perangkat, menunggu sinkronisasi.';
+      } else {
+        _receiptMessage = null;
+        _errorMessage =
+            widget.controller.lastError ?? 'Gagal mencatat mulai tugas.';
+      }
+    });
+  }
+
+  Future<void> _handleAssistedAck(TaskView task) async {
+    final ok = await widget.controller.confirmInformationReceipt(
+      channel: 'in_person',
+      confirmationMethod: 'assisted_volunteer',
+      householdId: task.subjectId,
+      taskId: task.id,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (ok) {
+        _errorMessage = null;
+        _receiptMessage =
+            'Konfirmasi terbantu untuk ${task.subjectLabel} tersimpan di perangkat (bukan verifikasi kedatangan).';
+      } else {
+        _receiptMessage = null;
+        _errorMessage =
+            widget.controller.lastError ??
+            'Gagal menyimpan konfirmasi terbantu.';
+      }
+    });
+  }
+
+  void _openOutcomeSheet(BuildContext context, TaskView task) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    var selectedOutcome = _outcomeOptions.first.$1;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: c.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (sheetContext, setModalState) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Catat Hasil Lapangan', style: tt.titleLarge),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Hasil lapangan bukan penutupan otomatis permintaan dan bukan jaminan keselamatan warga.',
+                      style: tt.bodySmall,
+                    ),
+                    const SizedBox(height: 14),
+                    for (final item in _outcomeOptions)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: ChoiceChip(
+                          key: ValueKey('outcome-choice-${item.$1}'),
+                          label: Text(item.$2),
+                          selected: selectedOutcome == item.$1,
+                          onSelected: (_) =>
+                              setModalState(() => selectedOutcome = item.$1),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        key: const ValueKey('task-outcome-submit'),
+                        onPressed: widget.controller.isBusy
+                            ? null
+                            : () async {
+                                final ok = await widget.controller
+                                    .recordTaskOutcome(
+                                      task: task,
+                                      outcomeCode: selectedOutcome,
+                                    );
+                                if (!sheetContext.mounted) return;
+                                Navigator.of(sheetContext).pop();
+                                if (!mounted) return;
+                                setState(() {
+                                  if (ok) {
+                                    _errorMessage = null;
+                                    _receiptMessage =
+                                        'Hasil lapangan ($selectedOutcome) tersimpan di perangkat, menunggu sinkronisasi.';
+                                  } else {
+                                    _receiptMessage = null;
+                                    _errorMessage =
+                                        widget.controller.lastError ??
+                                        'Gagal mencatat hasil lapangan.';
+                                  }
+                                });
+                              },
+                        child: const Text('Simpan hasil lapangan'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
+    final controller = widget.controller;
     final tasks = controller.scopedTasks;
     final communityLabel =
         controller.session.communityLabel ?? 'Komunitas terdaftar';
@@ -135,6 +271,39 @@ class _VolunteerTasksTab extends StatelessWidget {
               ),
             ],
           ),
+          if (_errorMessage != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('volunteer-task-error'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: c.dangerTint,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: c.dangerText.withValues(alpha: 0.4)),
+              ),
+              child: JagaStatusDot(label: _errorMessage!, color: c.dangerText),
+            ),
+          ],
+          if (_receiptMessage != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('volunteer-task-receipt'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: c.warningTint,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: c.warningText.withValues(alpha: 0.35),
+                ),
+              ),
+              child: JagaStatusDot(
+                label: _receiptMessage!,
+                color: c.warningText,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           if (tasks.isEmpty)
             JagaSectionCard(
@@ -173,6 +342,42 @@ class _VolunteerTasksTab extends StatelessWidget {
                         'Subjek ${task.subjectKind} · Versi ${task.version}',
                         style: tt.bodySmall,
                       ),
+                      if (!controller.isPrivateScopeLocked) ...[
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (task.status == 'ASSIGNED' &&
+                                !task.hasPendingLocalUpdate)
+                              ElevatedButton(
+                                key: ValueKey('task-start-${task.id}'),
+                                onPressed: controller.isBusy
+                                    ? null
+                                    : () => _handleStartTask(task),
+                                child: const Text('Mulai tugas'),
+                              ),
+                            if (task.status == 'IN_PROGRESS' ||
+                                task.hasPendingLocalUpdate)
+                              OutlinedButton(
+                                key: ValueKey('task-outcome-${task.id}'),
+                                onPressed: controller.isBusy
+                                    ? null
+                                    : () => _openOutcomeSheet(context, task),
+                                child: const Text('Catat hasil'),
+                              ),
+                            if (task.kind == 'OUTREACH' &&
+                                task.subjectKind == 'household')
+                              OutlinedButton(
+                                key: ValueKey('task-assisted-ack-${task.id}'),
+                                onPressed: controller.isBusy
+                                    ? null
+                                    : () => _handleAssistedAck(task),
+                                child: const Text('Konfirmasi terbantu'),
+                              ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
