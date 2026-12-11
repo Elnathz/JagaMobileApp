@@ -59,6 +59,8 @@ pub struct RoadSegmentDto {
     pub length_m: i64,
     pub direction: String,
     pub travel_profiles: Vec<String>,
+    /// Conservative aggregate across directions (`ONE_WAY`/`TWO_WAY`) and travel profiles for map display;
+    /// `calculate_public_route` evaluates restriction directionality and profile per request.
     pub status: Option<String>,
     pub review_due: Option<String>,
     pub source_ref: String,
@@ -324,6 +326,9 @@ fn restriction_severity_rank(state: &str) -> u8 {
     }
 }
 
+/// Summarizes active restrictions for `/api/v1/public/roads` as a conservative aggregate across
+/// all directions and travel profiles (severity order: `CLOSED` > `LIMITED` > `UNCONFIRMED` > `OPEN_REVIEWED`).
+/// Unlike `calculate_public_route`, this overview intentionally reflects worst-case active status on the segment.
 fn summarize_segment_restrictions(
     restrictions: &[ActiveRestrictionRow],
     now: OffsetDateTime,
@@ -368,10 +373,13 @@ pub async fn get_public_roads(
 
     let node_rows = sqlx::query_as::<_, RoadNodeRow>(
         r#"
-        SELECT id, label, kind, lat, lon, site_id, manual_start_allowed
-        FROM road_nodes
-        WHERE graph_id = $1
-        ORDER BY label ASC, id ASC
+        SELECT n.id, n.label, n.kind, n.lat, n.lon,
+               CASE WHEN s.public_visible IS TRUE THEN n.site_id ELSE NULL END AS site_id,
+               n.manual_start_allowed
+        FROM road_nodes n
+        LEFT JOIN sites s ON s.id = n.site_id
+        WHERE n.graph_id = $1
+        ORDER BY n.label ASC, n.id ASC
         "#,
     )
     .bind(graph.id)
@@ -383,7 +391,7 @@ pub async fn get_public_roads(
         SELECT s.id AS site_id, n.id AS node_id, s.label, s.kind, s.state
         FROM road_nodes n
         JOIN sites s ON s.id = n.site_id
-        WHERE n.graph_id = $1
+        WHERE n.graph_id = $1 AND s.public_visible = TRUE
         ORDER BY s.label ASC, s.id ASC
         "#,
     )
@@ -612,13 +620,13 @@ pub async fn calculate_public_route(
         ));
     }
 
-    // 3. Destination site availability check
+    // 3. Destination site availability check (must be public_visible)
     let dest = sqlx::query_as::<_, DestinationSiteRow>(
         r#"
         SELECT s.id AS site_id, n.id AS node_id, s.label, s.kind, s.state
         FROM road_nodes n
         JOIN sites s ON s.id = n.site_id
-        WHERE n.graph_id = $1 AND s.id = $2
+        WHERE n.graph_id = $1 AND s.id = $2 AND s.public_visible = TRUE
         LIMIT 1
         "#,
     )

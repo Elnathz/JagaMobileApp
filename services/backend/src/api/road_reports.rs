@@ -4,7 +4,6 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Transaction};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
@@ -248,8 +247,8 @@ fn compute_verify_hash(
     canonical_hash_sha256(payload.as_bytes())
 }
 
-async fn has_road_verify_authority(
-    tx: &mut Transaction<'_, Postgres>,
+async fn has_road_verify_authority<'e, E: sqlx::PgExecutor<'e>>(
+    exec: E,
     member: &ActiveMember,
     mode: &str,
 ) -> Result<bool, AppError> {
@@ -271,7 +270,7 @@ async fn has_road_verify_authority(
     .bind(member.community_id)
     .bind(member.membership_id)
     .bind(mode)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(exec)
     .await?;
 
     Ok(grant_exists.is_some())
@@ -515,15 +514,14 @@ pub async fn list_road_reports(
     member: ActiveMember,
     Query(query): Query<ListRoadReportsQuery>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<RoadReportsPageData>>), AppError> {
-    if member.role == "resident" {
+    let mode = parse_mode(query.mode.as_deref())?;
+    if member.role == "resident" || !has_road_verify_authority(&state.db, &member, mode).await? {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Antrean verifikasi laporan jalan hanya untuk petugas/koordinator berwenang."
                 .to_string(),
         ));
     }
-
-    let mode = parse_mode(query.mode.as_deref())?;
     if let Some(st) = query.state.as_deref() {
         if !matches!(st, "PENDING" | "VERIFIED" | "REJECTED") {
             return Err(AppError::InvalidInput(
@@ -659,7 +657,7 @@ pub async fn verify_road_report(
     .await?
     .ok_or(AppError::NotFound)?;
 
-    if !has_road_verify_authority(&mut tx, &member, &report.mode).await? {
+    if !has_road_verify_authority(&mut *tx, &member, &report.mode).await? {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Hanya koordinator atau petugas dengan grant verify_road_report yang dapat memverifikasi laporan jalan."

@@ -1388,3 +1388,351 @@ async fn expired_open_reviewed_valid_until_one_way_stale_graph_version_and_idemp
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn list_queue_requires_verify_grant_and_hidden_sites_never_leak_or_route() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    // 1. Resident creates a pending report containing a reporter note
+    let (st, created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T08:10:00Z",
+            "note": "Laporan sensitif antrean petugas"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create report: {created}");
+
+    // 2. Volunteer without verify_road_report grant MUST receive 403 FORBIDDEN on GET queue
+    let (st, deny_vol) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/road-reports?mode=operational",
+        Some(&fix.vol_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "ungranted volunteer denied: {deny_vol}"
+    );
+    assert_eq!(deny_vol["error"]["code"], "FORBIDDEN");
+
+    // 3. Grant verify_road_report only for operational mode -> operational succeeds, drill stays 403
+    let (community_id, coord_acc_id, vol_mem_id): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        r#"
+        SELECT m_vol.community_id, a_coord.id, m_vol.id
+        FROM memberships m_vol
+        JOIN accounts a_vol ON a_vol.id = m_vol.account_id AND a_vol.username_norm = 'vol_v06'
+        JOIN memberships m_coord ON m_coord.community_id = m_vol.community_id
+        JOIN accounts a_coord ON a_coord.id = m_coord.account_id AND a_coord.username_norm = 'coord_v06'
+        "#,
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        r#"
+        INSERT INTO staff_grants (
+            id, community_id, membership_id, capability, mode, granted_by
+        ) VALUES ($1, $2, $3, 'verify_road_report', 'operational', $4)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(vol_mem_id)
+    .bind(coord_acc_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, allow_op) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/road-reports?mode=operational",
+        Some(&fix.vol_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "granted volunteer reads operational queue: {allow_op}"
+    );
+    assert_eq!(allow_op["data"]["items"].as_array().unwrap().len(), 1);
+
+    let (st, deny_drill) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/road-reports?mode=drill",
+        Some(&fix.vol_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "mode-scoped grant must not expose drill queue: {deny_drill}"
+    );
+
+    // 4. Hidden site (public_visible = FALSE) must not appear in /public/roads and must return DESTINATION_UNAVAILABLE
+    let op_graph_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM routing_graphs WHERE community_id = $1 AND mode = 'operational' AND published = TRUE",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    let hidden_site_id = Uuid::new_v4();
+    let hidden_node_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, latitude, longitude, coords_verified, state, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko Rahasia Internal', -7.618, 110.424, TRUE, 'open', FALSE, 'SIMULASI')",
+    )
+    .bind(hidden_site_id)
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO road_nodes (id, graph_id, label, kind, lat, lon, site_id, manual_start_allowed) VALUES ($1, $2, 'Simpul Posko Internal', 'SHELTER', -7.618, 110.424, $3, FALSE)",
+    )
+    .bind(hidden_node_id)
+    .bind(op_graph_id)
+    .bind(hidden_site_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        r#"
+        INSERT INTO road_segments (id, graph_id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref)
+        VALUES ($1, $2, $3, $4, '[{"lat":-7.610,"lon":110.420},{"lat":-7.618,"lon":110.424}]'::jsonb, 400, 'TWO_WAY', ARRAY['WALK','MOTORCYCLE','CAR','EMERGENCY'], 'SIMULASI')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(op_graph_id)
+    .bind(fix.op_node_a)
+    .bind(hidden_node_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, roads_body) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/public/roads?community=komunitas-contoh&mode=operational",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "public roads: {roads_body}");
+    let hidden_site_str = hidden_site_id.to_string();
+    let hidden_node_str = hidden_node_id.to_string();
+
+    let dests = roads_body["data"]["destinations"].as_array().unwrap();
+    assert!(
+        !dests
+            .iter()
+            .any(|d| d["site_id"].as_str() == Some(hidden_site_str.as_str())),
+        "hidden site leaked into public destinations: {dests:?}"
+    );
+    let hidden_node = roads_body["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["node_id"].as_str() == Some(hidden_node_str.as_str()))
+        .expect("hidden graph node exists");
+    assert!(
+        hidden_node["site_id"].is_null(),
+        "node.site_id leaked non-public site UUID: {hidden_node}"
+    );
+
+    let (st, hidden_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": hidden_site_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hidden_route["data"]["status"], "DESTINATION_UNAVAILABLE");
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn concurrent_verify_on_same_report_allows_only_one_and_bumps_revision_once() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    // Grant verify_road_report to volunteer so two distinct authorized actors race on verify.
+    let (community_id, coord_acc_id, vol_mem_id): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        r#"
+        SELECT m_vol.community_id, a_coord.id, m_vol.id
+        FROM memberships m_vol
+        JOIN accounts a_vol ON a_vol.id = m_vol.account_id AND a_vol.username_norm = 'vol_v06'
+        JOIN memberships m_coord ON m_coord.community_id = m_vol.community_id
+        JOIN accounts a_coord ON a_coord.id = m_coord.account_id AND a_coord.username_norm = 'coord_v06'
+        "#,
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        r#"
+        INSERT INTO staff_grants (
+            id, community_id, membership_id, capability, mode, granted_by
+        ) VALUES ($1, $2, $3, 'verify_road_report', 'operational', $4)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(vol_mem_id)
+    .bind(coord_acc_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_bd,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T08:15:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let report_id = created["data"]["report_id"].as_str().unwrap().to_string();
+
+    let payload_coord = json!({
+        "decision": "CLOSED",
+        "expected_version": 1,
+        "expected_routing_revision": 1,
+        "reason": "Koordinator verifikasi penutupan segmen BD"
+    });
+    let payload_vol = json!({
+        "decision": "CLOSED",
+        "expected_version": 1,
+        "expected_routing_revision": 1,
+        "reason": "Relawan verifikasi penutupan segmen BD"
+    });
+
+    let verify_url = format!("/api/v1/road-reports/{report_id}/verify");
+    let ((s1, b1), (s2, b2)) = tokio::join!(
+        send_req(
+            &app,
+            Method::POST,
+            &verify_url,
+            Some(&fix.coord_token),
+            Some(Uuid::new_v4()),
+            Some(payload_coord),
+        ),
+        send_req(
+            &app,
+            Method::POST,
+            &verify_url,
+            Some(&fix.vol_token),
+            Some(Uuid::new_v4()),
+            Some(payload_vol),
+        )
+    );
+
+    let (ok_body, err_st, err_body) = match (s1, s2) {
+        (StatusCode::OK, st_err) => (b1, st_err, b2),
+        (st_err, StatusCode::OK) => (b2, st_err, b1),
+        _ => panic!("expected one 200 OK and one 409 CONFLICT, got ({s1}, {b1}) and ({s2}, {b2})"),
+    };
+    assert_eq!(err_st, StatusCode::CONFLICT, "loser response: {err_body}");
+    let err_code = err_body["error"]["code"].as_str().unwrap_or("");
+    assert!(
+        matches!(err_code, "VERSION_CONFLICT" | "ROUTING_REVISION_STALE"),
+        "unexpected conflict code: {err_body}"
+    );
+    assert_eq!(ok_body["data"]["routing_revision"], 2);
+
+    // Atomicity & state checks in Postgres: revision bumped exactly once, single active restriction, audit & change feed written.
+    let current_rev: i64 = sqlx::query_scalar(
+        "SELECT routing_revision FROM routing_graphs WHERE community_id = $1 AND mode = 'operational' AND published = TRUE",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(current_rev, 2);
+
+    let active_restrictions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM road_restrictions WHERE segment_id = $1 AND active = TRUE",
+    )
+    .bind(fix.op_seg_bd)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(active_restrictions, 1);
+
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_records WHERE community_id = $1 AND action = 'road_report.verify'",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
+
+    let change_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM changes WHERE community_id = $1 AND mode = 'operational' AND entity_kind = 'road_restriction'",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(change_count, 1);
+
+    let inbox_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM inbox_items WHERE community_id = $1 AND mode = 'operational' AND kind = 'road_restriction'",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(inbox_count, 1);
+
+    temp.cleanup().await;
+}
