@@ -426,6 +426,79 @@ async fn hydrate_projection(
             .fetch_optional(&state.db)
             .await?
         }
+        "contingency_journal" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'id', id,
+                    'community_id', community_id,
+                    'mode', mode,
+                    'authority_ref', authority_ref,
+                    'authority_source', authority_source,
+                    'authority_observed_at', authority_observed_at,
+                    'actor_id', actor_id,
+                    'status', status,
+                    'created_at', created_at
+                )
+                FROM contingency_journals
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        "review_case" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'id', id,
+                    'community_id', community_id,
+                    'mode', mode,
+                    'kind', kind,
+                    'subject_kind', subject_kind,
+                    'subject_id', subject_id,
+                    'status', status,
+                    'disposition', disposition,
+                    'disposition_reason', disposition_reason,
+                    'version', version,
+                    'resolved_at', resolved_at
+                )
+                FROM review_cases
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        "handover" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'id', id,
+                    'community_id', community_id,
+                    'operation_id', operation_id,
+                    'site_id', site_id,
+                    'outgoing_actor_id', outgoing_actor_id,
+                    'incoming_actor_id', incoming_actor_id,
+                    'pending_manifest', pending_manifest,
+                    'unresolved_case_ids', unresolved_case_ids,
+                    'status', status,
+                    'created_at', created_at,
+                    'acknowledged_at', acknowledged_at
+                )
+                FROM handovers
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
         _ => None,
     };
 
@@ -701,6 +774,212 @@ pub async fn pull_sync_projections(
                 next_cursor,
                 has_more,
                 items,
+            },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct BootstrapQuery {
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BootstrapSessionDto {
+    pub account_id: Uuid,
+    pub membership_id: Uuid,
+    pub community_id: Uuid,
+    pub role: String,
+    pub area_id: Option<Uuid>,
+    pub household_id: Option<Uuid>,
+    pub scope_epoch: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BootstrapCountsDto {
+    pub open_help_requests: i64,
+    pub unread_inbox_items: i64,
+    pub open_reviews: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BootstrapData {
+    pub mode: String,
+    pub data_mode: &'static str,
+    pub epoch: i64,
+    pub last_seq: i64,
+    pub cursor: String,
+    pub server_time_utc: String,
+    pub active_cycle_id: Option<Uuid>,
+    pub active_operation_id: Option<Uuid>,
+    pub session: BootstrapSessionDto,
+    pub counts: BootstrapCountsDto,
+}
+
+pub async fn get_bootstrap(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<BootstrapQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<BootstrapData>>), AppError> {
+    let mode = parse_cycle_mode(query.mode.as_deref())?.to_string();
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let seq_row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT epoch, GREATEST(next_seq - 1, 0) FROM community_seq WHERE community_id = $1 AND mode = $2",
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (epoch, last_seq) = seq_row.unwrap_or((1, 0));
+
+    let active_cycle_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM info_cycles WHERE community_id = $1 AND mode = $2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1",
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let active_operation_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM operations WHERE community_id = $1 AND mode = $2 AND status = 'OPEN' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let open_help_requests: i64 = if member.is_desa_coordinator() {
+        sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM help_requests WHERE community_id = $1 AND mode = $2 AND status IN ('OPEN', 'ACKED')",
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .fetch_one(&mut *tx)
+        .await?
+    } else if member.is_rt_coordinator() || member.role == "volunteer" {
+        sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)::bigint
+            FROM help_requests hr
+            LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+            LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = COALESCE(hr.household_id, r.household_id)
+            WHERE hr.community_id = $1
+              AND hr.mode = $2
+              AND hr.status IN ('OPEN', 'ACKED')
+              AND ($3::uuid IS NULL OR h.area_id = $3)
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(member.area_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)::bigint
+            FROM help_requests hr
+            LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+            WHERE hr.community_id = $1
+              AND hr.mode = $2
+              AND hr.status IN ('OPEN', 'ACKED')
+              AND (
+                  COALESCE(hr.household_id, r.household_id) = $3
+                  OR EXISTS (
+                      SELECT 1 FROM account_subjects asub
+                      WHERE asub.community_id = hr.community_id
+                        AND asub.membership_id = $4
+                        AND asub.revoked_at IS NULL
+                        AND (
+                            asub.household_id = COALESCE(hr.household_id, r.household_id)
+                            OR asub.resident_id = hr.resident_id
+                        )
+                  )
+              )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(member.household_id)
+        .bind(member.membership_id)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    let unread_inbox_items: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::bigint
+        FROM inbox_items ii
+        WHERE ii.community_id = $1
+          AND ii.mode = $2
+          AND NOT EXISTS (
+              SELECT 1 FROM read_state rs
+              WHERE rs.inbox_item_id = ii.id
+                AND ($6::uuid IS NULL OR rs.device_id = $6)
+          )
+          AND (ii.audience_membership_id = $3 OR (ii.audience_membership_id IS NULL AND (ii.audience_role IS NULL OR ii.audience_role = $4)))
+          AND (ii.audience_area_id IS NULL OR $5::uuid IS NULL OR ii.audience_area_id = $5)
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .bind(member.membership_id)
+    .bind(&member.role)
+    .bind(member.area_id)
+    .bind(member.device_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let open_reviews: i64 = if member.role == "coordinator" {
+        sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM review_cases WHERE community_id = $1 AND mode = $2 AND status IN ('OPEN', 'ASSIGNED')",
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        0
+    };
+
+    tx.commit().await?;
+
+    let cursor = encode_cursor(&mode, epoch, member.scope_epoch, last_seq);
+    let server_time_utc = format_utc(OffsetDateTime::now_utc());
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            BootstrapData {
+                mode,
+                data_mode: state.magma_mode.as_str(),
+                epoch,
+                last_seq,
+                cursor,
+                server_time_utc,
+                active_cycle_id,
+                active_operation_id,
+                session: BootstrapSessionDto {
+                    account_id: member.account_id,
+                    membership_id: member.membership_id,
+                    community_id: member.community_id,
+                    role: member.role,
+                    area_id: member.area_id,
+                    household_id: member.household_id,
+                    scope_epoch: member.scope_epoch,
+                },
+                counts: BootstrapCountsDto {
+                    open_help_requests,
+                    unread_inbox_items,
+                    open_reviews,
+                },
             },
             state.magma_mode,
             Some(member.scope_epoch),

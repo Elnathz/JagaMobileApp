@@ -30,13 +30,17 @@ use crate::{
         cycles::{close_cycle, get_report_detail, list_reports, open_cycle, supersede_cycle},
         dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
+        governance::{
+            ack_handover, create_handover, list_contingency_journals, list_handovers,
+            list_review_cases, map_contingency_journal, resolve_review_case,
+        },
         health::{health, ready},
         operations::{
             amend_operation_targets, close_operation, create_operation, get_operational_map,
             list_operation_stays, list_operation_targets, list_operation_whereabouts,
             list_operations, list_visitors, match_visitor, open_operation,
         },
-        public::{list_public_volcanoes, list_volcano_reports},
+        public::{list_public_guides, list_public_volcanoes, list_volcano_reports},
         realtime::{list_inbox, mark_inbox_read, stream_events},
         road_reports::{create_road_report, list_road_reports, verify_road_report},
         recovery::{
@@ -52,7 +56,7 @@ use crate::{
         routing::{calculate_public_route, get_public_roads},
         sites::{create_site, get_site_occupancy, list_public_sites, list_sites, patch_site},
         sync::{pull_sync_changes, submit_sync_events},
-        sync_pull::pull_sync_projections,
+        sync_pull::{get_bootstrap, pull_sync_projections},
     },
     app_state::AppState,
 };
@@ -88,6 +92,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/tasks", get(list_tasks).post(create_task))
         .route("/api/v1/tasks/{id}/review", post(review_task))
+        .route("/api/v1/bootstrap", get(get_bootstrap))
         .route("/api/v1/sync/changes", get(pull_sync_changes))
         .route("/api/v1/sync/pull", get(pull_sync_projections))
         .route("/api/v1/stream", get(stream_events))
@@ -164,6 +169,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/operations/{id}/evaluation",
             get(get_operation_evaluation).post(create_operation_evaluation),
         )
+        .route("/api/v1/contingency", get(list_contingency_journals))
+        .route(
+            "/api/v1/contingency/{id}/map",
+            post(map_contingency_journal),
+        )
+        .route("/api/v1/reviews", get(list_review_cases))
+        .route("/api/v1/reviews/{id}/resolve", post(resolve_review_case))
+        .route(
+            "/api/v1/handovers",
+            get(list_handovers).post(create_handover),
+        )
+        .route("/api/v1/handovers/{id}/ack", post(ack_handover))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()
@@ -184,6 +201,7 @@ pub fn build_router(state: AppState) -> Router {
             post(calculate_public_route),
         )
         .route("/api/v1/public/sites", get(list_public_sites))
+        .route("/api/v1/public/guides", get(list_public_guides))
         .merge(admin_auth_routes)
         .merge(sync_event_routes)
         .with_state(state)

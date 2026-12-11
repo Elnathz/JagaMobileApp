@@ -1,0 +1,1387 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{
+    api::{
+        cycles::{
+            append_inbox_item_tx, append_scoped_change_tx, format_utc, parse_cycle_mode,
+            InboxItemInput, ScopedChangeLogEntry,
+        },
+        envelope::{wrap_response, ApiEnvelope},
+    },
+    app_state::AppState,
+    error::AppError,
+    middleware::auth::ActiveMember,
+};
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListContingencyQuery {
+    pub mode: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JournalMappingDto {
+    pub id: Uuid,
+    pub operation_id: Uuid,
+    pub approved_by: Uuid,
+    pub reason: String,
+    pub approved_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContingencyJournalDto {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub mode: String,
+    pub authority_ref: String,
+    pub authority_source: String,
+    pub authority_observed_at: String,
+    pub actor_id: Uuid,
+    pub status: String,
+    pub created_at: String,
+    pub mapping: Option<JournalMappingDto>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ContingencyJoinRow {
+    id: Uuid,
+    community_id: Uuid,
+    mode: String,
+    authority_ref: String,
+    authority_source: String,
+    authority_observed_at: OffsetDateTime,
+    actor_id: Uuid,
+    status: String,
+    created_at: OffsetDateTime,
+    mapping_id: Option<Uuid>,
+    mapping_operation_id: Option<Uuid>,
+    mapping_approved_by: Option<Uuid>,
+    mapping_reason: Option<String>,
+    mapping_approved_at: Option<OffsetDateTime>,
+}
+
+impl ContingencyJoinRow {
+    fn into_dto(self) -> ContingencyJournalDto {
+        let mapping = match (
+            self.mapping_id,
+            self.mapping_operation_id,
+            self.mapping_approved_by,
+            self.mapping_reason,
+            self.mapping_approved_at,
+        ) {
+            (Some(id), Some(operation_id), Some(approved_by), Some(reason), Some(approved_at)) => {
+                Some(JournalMappingDto {
+                    id,
+                    operation_id,
+                    approved_by,
+                    reason,
+                    approved_at: format_utc(approved_at),
+                })
+            }
+            _ => None,
+        };
+        ContingencyJournalDto {
+            id: self.id,
+            community_id: self.community_id,
+            mode: self.mode,
+            authority_ref: self.authority_ref,
+            authority_source: self.authority_source,
+            authority_observed_at: format_utc(self.authority_observed_at),
+            actor_id: self.actor_id,
+            status: self.status,
+            created_at: format_utc(self.created_at),
+            mapping,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MapContingencyRequest {
+    pub operation_id: Uuid,
+    pub reason: String,
+}
+
+pub async fn list_contingency_journals(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListContingencyQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<ContingencyJournalDto>>>), AppError> {
+    member.require_coordinator()?;
+
+    let mode = match query
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(parse_cycle_mode(Some(raw))?.to_string()),
+        None => None,
+    };
+    let status = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => {
+            if !matches!(s, "PROVISIONAL" | "MAPPED" | "REJECTED") {
+                return Err(AppError::InvalidInput(
+                    "status kontingensi tidak valid.".to_string(),
+                ));
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let rows = sqlx::query_as::<_, ContingencyJoinRow>(
+        r#"
+        SELECT
+            cj.id,
+            cj.community_id,
+            cj.mode,
+            cj.authority_ref,
+            cj.authority_source,
+            cj.authority_observed_at,
+            cj.actor_id,
+            cj.status,
+            cj.created_at,
+            jm.id AS mapping_id,
+            jm.operation_id AS mapping_operation_id,
+            jm.approved_by AS mapping_approved_by,
+            jm.reason AS mapping_reason,
+            jm.approved_at AS mapping_approved_at
+        FROM contingency_journals cj
+        LEFT JOIN journal_mappings jm ON jm.journal_id = cj.id
+        WHERE cj.community_id = $1
+          AND ($2::text IS NULL OR cj.mode = $2)
+          AND ($3::text IS NULL OR cj.status = $3)
+        ORDER BY cj.created_at DESC
+        LIMIT $4
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(mode.as_deref())
+    .bind(status.as_deref())
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos = rows.into_iter().map(ContingencyJoinRow::into_dto).collect();
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ContingencyJournalLockRow {
+    id: Uuid,
+    mode: String,
+    authority_ref: String,
+    authority_source: String,
+    authority_observed_at: OffsetDateTime,
+    actor_id: Uuid,
+    status: String,
+    created_at: OffsetDateTime,
+}
+
+pub async fn map_contingency_journal(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(journal_id): Path<Uuid>,
+    Json(req): Json<MapContingencyRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<ContingencyJournalDto>>), AppError> {
+    member.require_coordinator()?;
+
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(AppError::InvalidInput(
+            "reason pemetaan kontingensi wajib diisi (1-500 karakter).".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let journal = sqlx::query_as::<_, ContingencyJournalLockRow>(
+        r#"
+        SELECT id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status, created_at
+        FROM contingency_journals
+        WHERE id = $1 AND community_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(journal_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(ContingencyJournalLockRow {
+        id,
+        mode,
+        authority_ref,
+        authority_source,
+        authority_observed_at,
+        actor_id,
+        status,
+        created_at,
+    }) = journal
+    else {
+        return Err(AppError::NotFound);
+    };
+
+    if status != "PROVISIONAL" {
+        return Err(AppError::Conflict(
+            "CONTINGENCY_ALREADY_PROCESSED",
+            format!("Jurnal kontingensi sudah berstatus {status}."),
+        ));
+    }
+
+    let op_mode: Option<String> =
+        sqlx::query_scalar("SELECT mode FROM operations WHERE id = $1 AND community_id = $2")
+            .bind(req.operation_id)
+            .bind(member.community_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let Some(op_mode) = op_mode else {
+        return Err(AppError::NotFound);
+    };
+    if op_mode != mode {
+        return Err(AppError::InvalidInput(format!(
+            "Mode operasi ({op_mode}) tidak cocok dengan mode jurnal kontingensi ({mode})."
+        )));
+    }
+
+    let mapping_id = Uuid::new_v4();
+    let approved_at: OffsetDateTime = sqlx::query_scalar(
+        r#"
+        INSERT INTO journal_mappings (id, journal_id, operation_id, approved_by, reason)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING approved_at
+        "#,
+    )
+    .bind(mapping_id)
+    .bind(id)
+    .bind(req.operation_id)
+    .bind(member.account_id)
+    .bind(reason)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE contingency_journals SET status = 'MAPPED' WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'contingency.map', 'contingency_journal', $4, $5, 'applied')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &mode,
+            entity_kind: "contingency_journal",
+            entity_id: id,
+            op: "upsert",
+            entity_version: None,
+            scope_area_id: None,
+            scope_operation_id: Some(req.operation_id),
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &mode, seq, "contingency_journal", None);
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            ContingencyJournalDto {
+                id,
+                community_id: member.community_id,
+                mode,
+                authority_ref,
+                authority_source,
+                authority_observed_at: format_utc(authority_observed_at),
+                actor_id,
+                status: "MAPPED".to_string(),
+                created_at: format_utc(created_at),
+                mapping: Some(JournalMappingDto {
+                    id: mapping_id,
+                    operation_id: req.operation_id,
+                    approved_by: member.account_id,
+                    reason: reason.to_string(),
+                    approved_at: format_utc(approved_at),
+                }),
+            },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListReviewsQuery {
+    pub mode: Option<String>,
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ReviewEvidenceDto {
+    pub review_id: Uuid,
+    pub evidence_kind: String,
+    pub evidence_id: Uuid,
+    pub selected: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReviewCaseDto {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub mode: String,
+    pub kind: String,
+    pub subject_kind: String,
+    pub subject_id: Uuid,
+    pub expected_version: Option<i64>,
+    pub status: String,
+    pub assigned_reviewer_id: Option<Uuid>,
+    pub disposition: Option<String>,
+    pub disposition_reason: Option<String>,
+    pub correction_event_id: Option<Uuid>,
+    pub version: i64,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub evidence: Vec<ReviewEvidenceDto>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ReviewCaseRow {
+    id: Uuid,
+    community_id: Uuid,
+    mode: String,
+    kind: String,
+    subject_kind: String,
+    subject_id: Uuid,
+    expected_version: Option<i64>,
+    status: String,
+    assigned_reviewer_id: Option<Uuid>,
+    disposition: Option<String>,
+    disposition_reason: Option<String>,
+    correction_event_id: Option<Uuid>,
+    version: i64,
+    created_at: OffsetDateTime,
+    resolved_at: Option<OffsetDateTime>,
+}
+
+impl ReviewCaseRow {
+    fn into_dto(self, evidence: Vec<ReviewEvidenceDto>) -> ReviewCaseDto {
+        ReviewCaseDto {
+            id: self.id,
+            community_id: self.community_id,
+            mode: self.mode,
+            kind: self.kind,
+            subject_kind: self.subject_kind,
+            subject_id: self.subject_id,
+            expected_version: self.expected_version,
+            status: self.status,
+            assigned_reviewer_id: self.assigned_reviewer_id,
+            disposition: self.disposition,
+            disposition_reason: self.disposition_reason,
+            correction_event_id: self.correction_event_id,
+            version: self.version,
+            created_at: format_utc(self.created_at),
+            resolved_at: self.resolved_at.map(format_utc),
+            evidence,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResolveReviewRequest {
+    pub disposition: String,
+    pub reason: String,
+    pub selected_evidence_id: Option<Uuid>,
+    #[serde(default)]
+    pub selected_evidence_ids: Vec<Uuid>,
+    pub operation_id: Option<Uuid>,
+    pub version: Option<i64>,
+}
+
+pub async fn list_review_cases(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListReviewsQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<ReviewCaseDto>>>), AppError> {
+    member.require_coordinator()?;
+
+    let mode = match query
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(parse_cycle_mode(Some(raw))?.to_string()),
+        None => None,
+    };
+    let status = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => {
+            if !matches!(s, "OPEN" | "ASSIGNED" | "RESOLVED") {
+                return Err(AppError::InvalidInput(
+                    "status review case tidak valid.".to_string(),
+                ));
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    let kind = match query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(k) => {
+            if !matches!(
+                k,
+                "whereabouts_conflict"
+                    | "expired_lease"
+                    | "contingency_mapping"
+                    | "paper_transcription"
+                    | "visitor_match"
+                    | "priority_rule_change"
+            ) {
+                return Err(AppError::InvalidInput(
+                    "kind review case tidak valid.".to_string(),
+                ));
+            }
+            Some(k.to_string())
+        }
+        None => None,
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let cases = sqlx::query_as::<_, ReviewCaseRow>(
+        r#"
+        SELECT
+            id, community_id, mode, kind, subject_kind, subject_id, expected_version,
+            status, assigned_reviewer_id, disposition, disposition_reason,
+            correction_event_id, version, created_at, resolved_at
+        FROM review_cases
+        WHERE community_id = $1
+          AND ($2::text IS NULL OR mode = $2)
+          AND ($3::text IS NULL OR status = $3)
+          AND ($4::text IS NULL OR kind = $4)
+        ORDER BY created_at DESC
+        LIMIT $5
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(mode.as_deref())
+    .bind(status.as_deref())
+    .bind(kind.as_deref())
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let case_ids: Vec<Uuid> = cases.iter().map(|c| c.id).collect();
+    let evidence_rows = if case_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, ReviewEvidenceDto>(
+            r#"
+            SELECT review_id, evidence_kind, evidence_id, selected
+            FROM review_evidence
+            WHERE review_id = ANY($1)
+            ORDER BY evidence_kind ASC, evidence_id ASC
+            "#,
+        )
+        .bind(&case_ids)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    let dtos = cases
+        .into_iter()
+        .map(|case| {
+            let cid = case.id;
+            let attached: Vec<ReviewEvidenceDto> = evidence_rows
+                .iter()
+                .filter(|e| e.review_id == cid)
+                .map(|e| ReviewEvidenceDto {
+                    review_id: e.review_id,
+                    evidence_kind: e.evidence_kind.clone(),
+                    evidence_id: e.evidence_id,
+                    selected: e.selected,
+                })
+                .collect();
+            case.into_dto(attached)
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SelectedObservationRow {
+    id: Uuid,
+    operation_id: Uuid,
+    resident_id: Uuid,
+    kind: String,
+    site_id: Option<Uuid>,
+    area_id: Option<Uuid>,
+    observed_at: OffsetDateTime,
+}
+
+pub async fn resolve_review_case(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(review_id): Path<Uuid>,
+    Json(req): Json<ResolveReviewRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<ReviewCaseDto>>), AppError> {
+    member.require_coordinator()?;
+
+    let disposition = req.disposition.trim();
+    if disposition.is_empty() || disposition.chars().count() > 64 {
+        return Err(AppError::InvalidInput(
+            "disposition review wajib diisi (1-64 karakter).".to_string(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(AppError::InvalidInput(
+            "reason resolusi review wajib diisi (1-500 karakter).".to_string(),
+        ));
+    }
+
+    let mut selected_ids = req.selected_evidence_ids;
+    if let Some(single) = req.selected_evidence_id {
+        if !selected_ids.contains(&single) {
+            selected_ids.push(single);
+        }
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let case = sqlx::query_as::<_, ReviewCaseRow>(
+        r#"
+        SELECT
+            id, community_id, mode, kind, subject_kind, subject_id, expected_version,
+            status, assigned_reviewer_id, disposition, disposition_reason,
+            correction_event_id, version, created_at, resolved_at
+        FROM review_cases
+        WHERE id = $1 AND community_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(review_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(case) = case else {
+        return Err(AppError::NotFound);
+    };
+
+    if let Some(expected_ver) = req.version {
+        if expected_ver != case.version {
+            return Err(AppError::Conflict(
+                "VERSION_CONFLICT",
+                format!(
+                    "Versi review case tidak cocok (diharapkan {expected_ver}, aktual {}).",
+                    case.version
+                ),
+            ));
+        }
+    }
+    if case.status == "RESOLVED" {
+        return Err(AppError::Conflict(
+            "REVIEW_ALREADY_RESOLVED",
+            "Review case ini sudah diselesaikan.".to_string(),
+        ));
+    }
+
+    let existing_evidence = sqlx::query_as::<_, ReviewEvidenceDto>(
+        r#"
+        SELECT review_id, evidence_kind, evidence_id, selected
+        FROM review_evidence
+        WHERE review_id = $1
+        ORDER BY evidence_kind ASC, evidence_id ASC
+        FOR UPDATE
+        "#,
+    )
+    .bind(case.id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for sid in &selected_ids {
+        if !existing_evidence.iter().any(|e| e.evidence_id == *sid) {
+            return Err(AppError::InvalidInput(format!(
+                "evidence_id {sid} tidak terdaftar pada review case ini."
+            )));
+        }
+    }
+
+    if !selected_ids.is_empty() {
+        sqlx::query(
+            r#"
+            UPDATE review_evidence
+            SET selected = (evidence_id = ANY($2))
+            WHERE review_id = $1
+            "#,
+        )
+        .bind(case.id)
+        .bind(&selected_ids)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let mut scope_area_id: Option<Uuid> = None;
+    let mut scope_operation_id: Option<Uuid> = req.operation_id;
+
+    if case.kind == "whereabouts_conflict" && case.subject_kind == "resident" {
+        let selected_obs_id = existing_evidence
+            .iter()
+            .rev()
+            .find(|e| e.evidence_kind == "observation" && selected_ids.contains(&e.evidence_id))
+            .map(|e| e.evidence_id);
+
+        if let Some(obs_id) = selected_obs_id {
+            let obs = sqlx::query_as::<_, SelectedObservationRow>(
+                r#"
+                SELECT id, operation_id, resident_id, kind, site_id, area_id, observed_at
+                FROM whereabouts_observations
+                WHERE id = $1 AND community_id = $2
+                "#,
+            )
+            .bind(obs_id)
+            .bind(member.community_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some(obs) = obs {
+                let target_op = req.operation_id.unwrap_or(obs.operation_id);
+                scope_operation_id = Some(target_op);
+                scope_area_id = obs.area_id;
+
+                // Keep active stays consistent when the selected observation confirms a shelter or other status.
+                if obs.kind == "VERIFIED_SHELTER" {
+                    if let Some(target_site) = obs.site_id {
+                        sqlx::query(
+                            r#"
+                            UPDATE shelter_stays
+                            SET checked_out_at = COALESCE(checked_out_at, NOW())
+                            WHERE operation_id = $1 AND resident_id = $2 AND site_id <> $3 AND checked_out_at IS NULL
+                            "#,
+                        )
+                        .bind(target_op)
+                        .bind(obs.resident_id)
+                        .bind(target_site)
+                        .execute(&mut *tx)
+                        .await?;
+
+                        let has_target_stay: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM shelter_stays WHERE operation_id = $1 AND resident_id = $2 AND site_id = $3 AND checked_out_at IS NULL)",
+                        )
+                        .bind(target_op)
+                        .bind(obs.resident_id)
+                        .bind(target_site)
+                        .fetch_one(&mut *tx)
+                        .await?;
+
+                        if !has_target_stay {
+                            sqlx::query(
+                                r#"
+                                INSERT INTO shelter_stays (
+                                    id, community_id, operation_id, resident_id, site_id,
+                                    arrival_observation_id, opened_at
+                                )
+                                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                                ON CONFLICT DO NOTHING
+                                "#,
+                            )
+                            .bind(Uuid::new_v4())
+                            .bind(member.community_id)
+                            .bind(target_op)
+                            .bind(obs.resident_id)
+                            .bind(target_site)
+                            .bind(obs.id)
+                            .bind(obs.observed_at)
+                            .execute(&mut *tx)
+                            .await?;
+                        }
+                    }
+                } else if matches!(
+                    obs.kind.as_str(),
+                    "VERIFIED_DEPARTED"
+                        | "VERIFIED_ASSEMBLY"
+                        | "VERIFIED_ELSEWHERE"
+                        | "VERIFIED_RETURNED"
+                        | "VERIFIED_SAFE"
+                        | "RETURNED_HOME"
+                        | "NOT_FOUND"
+                ) {
+                    sqlx::query(
+                        r#"
+                        UPDATE shelter_stays
+                        SET checked_out_at = COALESCE(checked_out_at, NOW())
+                        WHERE operation_id = $1 AND resident_id = $2 AND checked_out_at IS NULL
+                        "#,
+                    )
+                    .bind(target_op)
+                    .bind(obs.resident_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+
+                let updated_pos: Option<(i64, Uuid)> = sqlx::query_as(
+                    r#"
+                    UPDATE person_operation_state pos
+                    SET status = $3,
+                        last_verified_observation_id = $4,
+                        conflict = FALSE,
+                        version = pos.version + 1,
+                        as_of = GREATEST(pos.as_of, $5)
+                    FROM operation_targets ot
+                    WHERE pos.operation_id = $1
+                      AND pos.resident_id = $2
+                      AND ot.operation_id = pos.operation_id
+                      AND ot.resident_id = pos.resident_id
+                    RETURNING pos.version, ot.area_id_snapshot
+                    "#,
+                )
+                .bind(target_op)
+                .bind(obs.resident_id)
+                .bind(&obs.kind)
+                .bind(obs.id)
+                .bind(obs.observed_at)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+                if let Some((pos_ver, pos_area)) = updated_pos {
+                    let pos_seq = append_scoped_change_tx(
+                        &mut tx,
+                        ScopedChangeLogEntry {
+                            community_id: member.community_id,
+                            mode: &case.mode,
+                            entity_kind: "person_operation_state",
+                            entity_id: obs.resident_id,
+                            op: "upsert",
+                            entity_version: Some(pos_ver),
+                            scope_area_id: Some(pos_area),
+                            scope_operation_id: Some(target_op),
+                            scope_site_id: obs.site_id,
+                        },
+                    )
+                    .await?;
+                    scope_area_id = Some(pos_area);
+                    let _ = pos_seq;
+                }
+            }
+        } else {
+            let cleared_rows: Vec<(Uuid, i64, Uuid)> = sqlx::query_as(
+                r#"
+                UPDATE person_operation_state pos
+                SET conflict = FALSE,
+                    version = pos.version + 1
+                FROM operations op, operation_targets ot
+                WHERE pos.operation_id = op.id
+                  AND ot.operation_id = pos.operation_id
+                  AND ot.resident_id = pos.resident_id
+                  AND op.community_id = $1
+                  AND op.mode = $2
+                  AND pos.resident_id = $3
+                  AND pos.conflict = TRUE
+                  AND ($4::uuid IS NULL OR pos.operation_id = $4)
+                RETURNING pos.operation_id, pos.version, ot.area_id_snapshot
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(&case.mode)
+            .bind(case.subject_id)
+            .bind(req.operation_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            for (op_id, pos_ver, pos_area) in cleared_rows {
+                scope_operation_id = Some(op_id);
+                scope_area_id = Some(pos_area);
+                let _ = append_scoped_change_tx(
+                    &mut tx,
+                    ScopedChangeLogEntry {
+                        community_id: member.community_id,
+                        mode: &case.mode,
+                        entity_kind: "person_operation_state",
+                        entity_id: case.subject_id,
+                        op: "upsert",
+                        entity_version: Some(pos_ver),
+                        scope_area_id: Some(pos_area),
+                        scope_operation_id: Some(op_id),
+                        scope_site_id: None,
+                    },
+                )
+                .await?;
+            }
+        }
+    }
+
+    let updated_case = sqlx::query_as::<_, ReviewCaseRow>(
+        r#"
+        UPDATE review_cases
+        SET status = 'RESOLVED',
+            assigned_reviewer_id = COALESCE(assigned_reviewer_id, $2),
+            disposition = $3,
+            disposition_reason = $4,
+            version = version + 1,
+            resolved_at = NOW()
+        WHERE id = $1
+        RETURNING
+            id, community_id, mode, kind, subject_kind, subject_id, expected_version,
+            status, assigned_reviewer_id, disposition, disposition_reason,
+            correction_event_id, version, created_at, resolved_at
+        "#,
+    )
+    .bind(case.id)
+    .bind(member.account_id)
+    .bind(disposition)
+    .bind(reason)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let updated_evidence = sqlx::query_as::<_, ReviewEvidenceDto>(
+        r#"
+        SELECT review_id, evidence_kind, evidence_id, selected
+        FROM review_evidence
+        WHERE review_id = $1
+        ORDER BY evidence_kind ASC, evidence_id ASC
+        "#,
+    )
+    .bind(case.id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'review.resolve', 'review_case', $4, $5, 'applied')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(case.id)
+    .bind(format!("{disposition}: {reason}"))
+    .execute(&mut *tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &case.mode,
+            entity_kind: "review_case",
+            entity_id: case.id,
+            op: "upsert",
+            entity_version: Some(updated_case.version),
+            scope_area_id,
+            scope_operation_id,
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+    state.notify_invalidate(
+        member.community_id,
+        &case.mode,
+        seq,
+        "review_case",
+        scope_area_id,
+    );
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            updated_case.into_dto(updated_evidence),
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListHandoversQuery {
+    pub status: Option<String>,
+    pub operation_id: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct HandoverRow {
+    id: Uuid,
+    community_id: Uuid,
+    operation_id: Option<Uuid>,
+    site_id: Option<Uuid>,
+    outgoing_actor_id: Uuid,
+    incoming_actor_id: Uuid,
+    pending_manifest: Value,
+    unresolved_case_ids: Vec<Uuid>,
+    status: String,
+    created_at: OffsetDateTime,
+    acknowledged_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HandoverDto {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub operation_id: Option<Uuid>,
+    pub site_id: Option<Uuid>,
+    pub outgoing_actor_id: Uuid,
+    pub incoming_actor_id: Uuid,
+    pub pending_manifest: Value,
+    pub unresolved_case_ids: Vec<Uuid>,
+    pub status: String,
+    pub created_at: String,
+    pub acknowledged_at: Option<String>,
+}
+
+impl HandoverRow {
+    fn into_dto(self) -> HandoverDto {
+        HandoverDto {
+            id: self.id,
+            community_id: self.community_id,
+            operation_id: self.operation_id,
+            site_id: self.site_id,
+            outgoing_actor_id: self.outgoing_actor_id,
+            incoming_actor_id: self.incoming_actor_id,
+            pending_manifest: self.pending_manifest,
+            unresolved_case_ids: self.unresolved_case_ids,
+            status: self.status,
+            created_at: format_utc(self.created_at),
+            acknowledged_at: self.acknowledged_at.map(format_utc),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateHandoverRequest {
+    pub operation_id: Option<Uuid>,
+    pub site_id: Option<Uuid>,
+    pub incoming_actor_id: Uuid,
+    pub pending_manifest: Option<Value>,
+    #[serde(default)]
+    pub unresolved_case_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AckHandoverRequest {
+    pub status: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub async fn list_handovers(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListHandoversQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<HandoverDto>>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Warga tidak memiliki akses daftar handover petugas.".to_string(),
+        ));
+    }
+
+    let status = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => {
+            if !matches!(s, "PENDING" | "ACKNOWLEDGED" | "REVIEW") {
+                return Err(AppError::InvalidInput(
+                    "status handover tidak valid.".to_string(),
+                ));
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let rows = sqlx::query_as::<_, HandoverRow>(
+        r#"
+        SELECT
+            id, community_id, operation_id, site_id,
+            outgoing_actor_id, incoming_actor_id,
+            pending_manifest, unresolved_case_ids,
+            status, created_at, acknowledged_at
+        FROM handovers
+        WHERE community_id = $1
+          AND ($2::text IS NULL OR status = $2)
+          AND ($3::uuid IS NULL OR operation_id = $3)
+          AND ($4 = 'coordinator' OR outgoing_actor_id = $5 OR incoming_actor_id = $5)
+        ORDER BY created_at DESC
+        LIMIT $6
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(status.as_deref())
+    .bind(query.operation_id)
+    .bind(&member.role)
+    .bind(member.account_id)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos = rows.into_iter().map(HandoverRow::into_dto).collect();
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn create_handover(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Json(req): Json<CreateHandoverRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<HandoverDto>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Warga tidak dapat membuat handover shift.".to_string(),
+        ));
+    }
+
+    if req.incoming_actor_id == member.account_id {
+        return Err(AppError::InvalidInput(
+            "incoming_actor_id tidak boleh sama dengan pengirim handover.".to_string(),
+        ));
+    }
+
+    let manifest = req.pending_manifest.unwrap_or_else(|| Value::Array(vec![]));
+    if !manifest.is_array() {
+        return Err(AppError::InvalidInput(
+            "pending_manifest harus berupa array JSON.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let incoming: Option<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT id, role
+        FROM memberships
+        WHERE community_id = $1
+          AND account_id = $2
+          AND active = TRUE
+        LIMIT 1
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(req.incoming_actor_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((incoming_membership_id, incoming_role)) = incoming else {
+        return Err(AppError::InvalidInput(
+            "Penerima handover bukan anggota aktif komunitas ini.".to_string(),
+        ));
+    };
+    if incoming_role == "resident" {
+        return Err(AppError::InvalidInput(
+            "Penerima handover harus koordinator atau relawan aktif.".to_string(),
+        ));
+    }
+
+    let mode = if let Some(op_id) = req.operation_id {
+        let op_mode: Option<String> =
+            sqlx::query_scalar("SELECT mode FROM operations WHERE id = $1 AND community_id = $2")
+                .bind(op_id)
+                .bind(member.community_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(op_mode) = op_mode else {
+            return Err(AppError::NotFound);
+        };
+        op_mode
+    } else {
+        "operational".to_string()
+    };
+
+    if let Some(site_id) = req.site_id {
+        let site_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sites WHERE id = $1 AND community_id = $2)",
+        )
+        .bind(site_id)
+        .bind(member.community_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !site_exists {
+            return Err(AppError::NotFound);
+        }
+    }
+
+    let handover_id = Uuid::new_v4();
+    let row = sqlx::query_as::<_, HandoverRow>(
+        r#"
+        INSERT INTO handovers (
+            id, community_id, operation_id, site_id,
+            outgoing_actor_id, incoming_actor_id,
+            pending_manifest, unresolved_case_ids, status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING')
+        RETURNING
+            id, community_id, operation_id, site_id,
+            outgoing_actor_id, incoming_actor_id,
+            pending_manifest, unresolved_case_ids,
+            status, created_at, acknowledged_at
+        "#,
+    )
+    .bind(handover_id)
+    .bind(member.community_id)
+    .bind(req.operation_id)
+    .bind(req.site_id)
+    .bind(member.account_id)
+    .bind(req.incoming_actor_id)
+    .bind(&manifest)
+    .bind(&req.unresolved_case_ids)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'handover.create', 'handover', $4, 'shift_or_device_handover', 'applied')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(handover_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &mode,
+            entity_kind: "handover",
+            entity_id: handover_id,
+            op: "upsert",
+            entity_version: None,
+            scope_area_id: member.area_id,
+            scope_operation_id: req.operation_id,
+            scope_site_id: req.site_id,
+        },
+    )
+    .await?;
+
+    append_inbox_item_tx(
+        &mut tx,
+        InboxItemInput {
+            community_id: member.community_id,
+            mode: &mode,
+            kind: "assignment",
+            audience_role: None,
+            audience_membership_id: Some(incoming_membership_id),
+            audience_area_id: member.area_id,
+            ref_entity_kind: "handover",
+            ref_entity_id: handover_id,
+            change_seq: Some(seq),
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &mode, seq, "handover", member.area_id);
+
+    Ok((
+        StatusCode::CREATED,
+        Json(wrap_response(
+            row.into_dto(),
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn ack_handover(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(handover_id): Path<Uuid>,
+    Json(req): Json<AckHandoverRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<HandoverDto>>), AppError> {
+    let next_status = req
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ACKNOWLEDGED");
+    if !matches!(next_status, "ACKNOWLEDGED" | "REVIEW") {
+        return Err(AppError::InvalidInput(
+            "status ack handover harus ACKNOWLEDGED atau REVIEW.".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let row = sqlx::query_as::<_, HandoverRow>(
+        r#"
+        SELECT
+            id, community_id, operation_id, site_id,
+            outgoing_actor_id, incoming_actor_id,
+            pending_manifest, unresolved_case_ids,
+            status, created_at, acknowledged_at
+        FROM handovers
+        WHERE id = $1 AND community_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(handover_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(AppError::NotFound);
+    };
+
+    if row.incoming_actor_id != member.account_id {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Hanya penerima handover yang berhak melakukan konfirmasi.".to_string(),
+        ));
+    }
+
+    if row.status == "ACKNOWLEDGED" {
+        return Err(AppError::Conflict(
+            "HANDOVER_ALREADY_ACKNOWLEDGED",
+            "Handover sudah dikonfirmasi sebelumnya.".to_string(),
+        ));
+    }
+
+    let updated = sqlx::query_as::<_, HandoverRow>(
+        r#"
+        UPDATE handovers
+        SET status = $2,
+            acknowledged_at = CASE WHEN $2 = 'ACKNOWLEDGED' THEN NOW() ELSE acknowledged_at END
+        WHERE id = $1
+        RETURNING
+            id, community_id, operation_id, site_id,
+            outgoing_actor_id, incoming_actor_id,
+            pending_manifest, unresolved_case_ids,
+            status, created_at, acknowledged_at
+        "#,
+    )
+    .bind(row.id)
+    .bind(next_status)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let mode = if let Some(op_id) = updated.operation_id {
+        sqlx::query_scalar::<_, String>("SELECT mode FROM operations WHERE id = $1")
+            .bind(op_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| "operational".to_string())
+    } else {
+        "operational".to_string()
+    };
+
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(next_status);
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'handover.ack', 'handover', $4, $5, 'applied')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(updated.id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &mode,
+            entity_kind: "handover",
+            entity_id: updated.id,
+            op: "upsert",
+            entity_version: None,
+            scope_area_id: member.area_id,
+            scope_operation_id: updated.operation_id,
+            scope_site_id: updated.site_id,
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &mode, seq, "handover", member.area_id);
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            updated.into_dto(),
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}

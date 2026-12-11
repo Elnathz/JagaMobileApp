@@ -1,0 +1,977 @@
+use std::time::Duration;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header::AUTHORIZATION, Method, Request, StatusCode},
+    Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use ed25519_dalek::{Signer, SigningKey};
+use jaga_backend::{
+    app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
+};
+use serde_json::{json, Map, Value};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct TempDb {
+    admin_url: String,
+    db_name: String,
+    pool: PgPool,
+}
+
+impl TempDb {
+    async fn create() -> Self {
+        let _ = dotenvy::dotenv();
+        let base_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://jaga:jaga_dev_local_only@127.0.0.1:5432/jaga_fixture".to_string()
+        });
+        let (prefix, _) = base_url
+            .rsplit_once('/')
+            .expect("DATABASE_URL must contain '/'");
+        let admin_url = format!("{prefix}/postgres");
+        let db_name = format!("jaga_test_{}", Uuid::new_v4().simple());
+        let test_url = format!("{prefix}/{db_name}");
+
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&admin_url)
+            .await
+            .expect("connect to postgres admin db");
+
+        sqlx::query(&format!(r#"CREATE DATABASE "{db_name}""#))
+            .execute(&admin_pool)
+            .await
+            .expect("create temp test database");
+        admin_pool.close().await;
+
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&test_url)
+            .await
+            .expect("connect to temp test database");
+
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations on temp test database");
+
+        Self {
+            admin_url,
+            db_name,
+            pool,
+        }
+    }
+
+    async fn cleanup(self) {
+        self.pool.close().await;
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&self.admin_url)
+            .await
+            .expect("reconnect admin db for cleanup");
+        let _ = sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(&self.db_name)
+        .execute(&admin_pool)
+        .await;
+        let _ = sqlx::query(&format!(r#"DROP DATABASE IF EXISTS "{}""#, self.db_name))
+            .execute(&admin_pool)
+            .await;
+        admin_pool.close().await;
+    }
+}
+
+async fn send_req(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = match body {
+        Some(val) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(val.to_string()))
+            .expect("build json req"),
+        None => builder.body(Body::empty()).expect("build empty req"),
+    };
+
+    let resp = app.clone().oneshot(req).await.expect("oneshot resp");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read body");
+    let parsed = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, parsed)
+}
+
+fn canonicalize_jcs(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = String::from("{");
+            for (idx, key) in keys.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap());
+                out.push(':');
+                out.push_str(&canonicalize_jcs(&map[*key]));
+            }
+            out.push('}');
+            out
+        }
+        Value::Array(arr) => {
+            let mut out = String::from("[");
+            for (idx, item) in arr.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonicalize_jcs(item));
+            }
+            out.push(']');
+            out
+        }
+        _ => serde_json::to_string(value).unwrap(),
+    }
+}
+
+struct DeviceCreds {
+    access_token: String,
+    account_id: Uuid,
+    device_id: Uuid,
+    key_id: Uuid,
+    lease_id: Uuid,
+    signing_key: SigningKey,
+}
+
+impl DeviceCreds {
+    fn sign_event(&self, raw_body: Value) -> Value {
+        let mut obj: Map<String, Value> = serde_json::from_value(raw_body).unwrap();
+        obj.insert("actor_id".to_string(), json!(self.account_id));
+        obj.insert("device_id".to_string(), json!(self.device_id));
+        obj.insert("key_id".to_string(), json!(self.key_id));
+        obj.insert("lease_id".to_string(), json!(self.lease_id));
+        let canonical = canonicalize_jcs(&Value::Object(obj));
+        let bytes = canonical.as_bytes();
+
+        let mut domain_msg = Vec::with_capacity(14 + bytes.len());
+        domain_msg.extend_from_slice(b"JAGA-EVENT-V2\0");
+        domain_msg.extend_from_slice(bytes);
+        let sig = self.signing_key.sign(&domain_msg);
+
+        json!({
+            "body_b64": URL_SAFE_NO_PAD.encode(bytes),
+            "signature_b64": URL_SAFE_NO_PAD.encode(sig.to_bytes()),
+        })
+    }
+}
+
+async fn login_and_provision(
+    app: &Router,
+    username: &str,
+    password: &str,
+    seed_byte: u8,
+) -> DeviceCreds {
+    let (st, login) = send_req(
+        app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": username, "password": password })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "login {username}: {login}");
+    let access_token = login["data"]["access_token"].as_str().unwrap().to_string();
+    let account_id = Uuid::parse_str(login["data"]["account_id"].as_str().unwrap()).unwrap();
+
+    let signing_key = SigningKey::from_bytes(&[seed_byte; 32]);
+    let pub_b64 = URL_SAFE_NO_PAD.encode(signing_key.verifying_key().to_bytes());
+    let key_id = Uuid::new_v4();
+    let (st, prov) = send_req(
+        app,
+        Method::POST,
+        "/api/v1/devices/provision",
+        Some(&access_token),
+        Some(json!({
+            "key_id": key_id,
+            "public_key_b64": pub_b64,
+            "label": format!("dev-{username}")
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "provision {username}: {prov}");
+
+    DeviceCreds {
+        access_token,
+        account_id,
+        device_id: Uuid::parse_str(prov["data"]["device_id"].as_str().unwrap()).unwrap(),
+        key_id,
+        lease_id: Uuid::parse_str(prov["data"]["lease"]["lease_id"].as_str().unwrap()).unwrap(),
+        signing_key,
+    }
+}
+
+struct M3Fixture {
+    community_id: Uuid,
+    res_rt01: Uuid,
+    site_a: Uuid,
+    site_b: Uuid,
+    coord: DeviceCreds,
+    volunteer: DeviceCreds,
+    resident: DeviceCreds,
+    resident2: DeviceCreds,
+    op_id: Uuid,
+    drill_op_id: Uuid,
+}
+
+async fn seed_m3_fixture(pool: &PgPool, app: &Router) -> M3Fixture {
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let rep_ver_id = Uuid::new_v4();
+    let cycle_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let hh02_id = Uuid::new_v4();
+    let res_rt01 = Uuid::new_v4();
+    let res_rt02 = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas Uji M3', TRUE)",
+    )
+    .bind(community_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 01', TRUE)",
+    )
+    .bind(rt01_id)
+    .bind(community_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    for mode in ["operational", "drill"] {
+        sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, $2)")
+            .bind(community_id)
+            .bind(mode)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-m3-01', 'fixture', 'Gunung Simulasi M3')")
+        .bind(volcano_id)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        r#"
+        INSERT INTO report_versions (id, volcano_id, version_seq, source_report_id, title, content_hash, mode)
+        VALUES ($1, $2, 1, 'sim-rep-m3', 'Laporan Simulasi M3', $3, 'fixture')
+        "#,
+    )
+    .bind(rep_ver_id)
+    .bind(volcano_id)
+    .bind(vec![7_u8; 32].as_slice())
+    .execute(pool)
+    .await
+    .unwrap();
+
+    for (hid, code) in [(hh01_id, "RT01-001"), (hh02_id, "RT01-002")] {
+        sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, $4, TRUE)")
+            .bind(hid)
+            .bind(community_id)
+            .bind(rt01_id)
+            .bind(code)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    for (rid, hid, name) in [
+        (res_rt01, hh01_id, "Warga M3 Satu"),
+        (res_rt02, hh02_id, "Warga M3 Dua"),
+    ] {
+        sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ADULT', TRUE)")
+            .bind(rid)
+            .bind(community_id)
+            .bind(hid)
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+
+    for (uname, role, area, hh) in [
+        ("desa_m3", "coordinator", None, None),
+        ("vol_m3", "volunteer", Some(rt01_id), None),
+        ("warga1_m3", "resident", Some(rt01_id), Some(hh01_id)),
+        ("warga2_m3", "resident", Some(rt01_id), Some(hh02_id)),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc_id)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, $4, $5, $6, TRUE)")
+            .bind(mem_id)
+            .bind(acc_id)
+            .bind(community_id)
+            .bind(role)
+            .bind(area)
+            .bind(hh)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    let coord = login_and_provision(app, "desa_m3", pw, 41).await;
+    let volunteer = login_and_provision(app, "vol_m3", pw, 42).await;
+    let resident = login_and_provision(app, "warga1_m3", pw, 43).await;
+    let resident2 = login_and_provision(app, "warga2_m3", pw, 44).await;
+
+    sqlx::query(
+        r#"
+        INSERT INTO info_cycles (id, community_id, mode, report_version_id, opened_by, status)
+        VALUES ($1, $2, 'operational', $3, $4, 'OPEN')
+        "#,
+    )
+    .bind(cycle_id)
+    .bind(community_id)
+    .bind(rep_ver_id)
+    .bind(coord.account_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Create 2 verified sites via API
+    let mut site_ids = Vec::new();
+    for (idx, label) in ["Posko M3 Alpha", "Posko M3 Beta"].iter().enumerate() {
+        let (st, s_body) = send_req(
+            app,
+            Method::POST,
+            "/api/v1/sites",
+            Some(&coord.access_token),
+            Some(json!({
+                "kind": "SHELTER",
+                "label": label,
+                "latitude": -7.615 + (idx as f64) * 0.01,
+                "longitude": 110.420,
+                "state": "open",
+                "capacity": 100,
+                "public_visible": true,
+                "source": "SIMULASI",
+                "facilities": { "accessible": true, "water": true, "toilet": true, "health_post": false }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "create site: {s_body}");
+        site_ids.push(Uuid::parse_str(s_body["data"]["id"].as_str().unwrap()).unwrap());
+    }
+
+    // Create and open an operational evacuation
+    let (st, op_body) = send_req(
+        app,
+        Method::POST,
+        "/api/v1/operations",
+        Some(&coord.access_token),
+        Some(json!({
+            "mode": "operational",
+            "volcano_id": volcano_id,
+            "authority_ref": "SK-M3-OP-001",
+            "authority_source": "BPBD Simulasi",
+            "authority_issued_at": "2026-12-11T08:00:00Z",
+            "target_person_ids": [res_rt01, res_rt02],
+            "site_ids": site_ids
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create op: {op_body}");
+    let op_id = Uuid::parse_str(op_body["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (st, open_body) = send_req(
+        app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/open"),
+        Some(&coord.access_token),
+        Some(json!({ "expected_version": 1, "reason": "Aktivasi evakuasi M3" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "open op: {open_body}");
+
+    // Create a drill operation for cross-mode mapping validation
+    let drill_cycle_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO info_cycles (id, community_id, mode, report_version_id, opened_by, status)
+        VALUES ($1, $2, 'drill', $3, $4, 'OPEN')
+        "#,
+    )
+    .bind(drill_cycle_id)
+    .bind(community_id)
+    .bind(rep_ver_id)
+    .bind(coord.account_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let (st, drill_op_body) = send_req(
+        app,
+        Method::POST,
+        "/api/v1/operations",
+        Some(&coord.access_token),
+        Some(json!({
+            "mode": "drill",
+            "volcano_id": volcano_id,
+            "authority_ref": "SK-M3-DRILL-001",
+            "authority_source": "BPBD Simulasi",
+            "authority_issued_at": "2026-12-11T08:00:00Z",
+            "target_person_ids": [res_rt01],
+            "site_ids": [site_ids[0]]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create drill op: {drill_op_body}");
+    let drill_op_id = Uuid::parse_str(drill_op_body["data"]["id"].as_str().unwrap()).unwrap();
+
+    M3Fixture {
+        community_id,
+        res_rt01,
+        site_a: site_ids[0],
+        site_b: site_ids[1],
+        coord,
+        volunteer,
+        resident,
+        resident2,
+        op_id,
+        drill_op_id,
+    }
+}
+
+fn utc_now_str() -> String {
+    OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .unwrap()
+        .format(&Rfc3339)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn t301_t311_t316_guides_bootstrap_reviews_contingency_and_handovers() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    // 1. Guest public guides: no fabricated phone numbers + simulation label
+    let (st, guides_body) = send_req(&app, Method::GET, "/api/v1/public/guides", None, None).await;
+    assert_eq!(st, StatusCode::OK, "guides: {guides_body}");
+    let guides = guides_body["data"].as_array().unwrap();
+    assert!(!guides.is_empty());
+    for g in guides {
+        assert_eq!(g["data_mode"], "fixture");
+        assert!(g["source_label"].as_str().unwrap().contains("SIMULASI"));
+        assert!(
+            g["public_contact_phone"].is_null(),
+            "guides must not fabricate external emergency phone numbers"
+        );
+    }
+
+    // 2. Bootstrap repeatable-read snapshot
+    let (st, boot_body) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bootstrap: {boot_body}");
+    assert_eq!(boot_body["data"]["mode"], "operational");
+    assert_eq!(boot_body["data"]["data_mode"], "fixture");
+    assert_eq!(
+        boot_body["data"]["session"]["account_id"],
+        fix.coord.account_id.to_string()
+    );
+    assert_eq!(
+        boot_body["data"]["active_operation_id"],
+        fix.op_id.to_string()
+    );
+    assert!(boot_body["data"]["cursor"].as_str().is_some());
+
+    // 3. Trigger whereabouts conflict -> list reviews -> resolve clearing conflict cleanly
+    let now_s = utc_now_str();
+    let verify_a = fix.coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "expected_version": 1,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": fix.site_a,
+            "method": "officer_physical"
+        }
+    }));
+    let verify_b_conflict = fix.coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "expected_version": 1,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": fix.site_b,
+            "method": "trusted_counterpart"
+        }
+    }));
+
+    let (st, sync_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [verify_a, verify_b_conflict] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "whereabouts conflict sync: {sync_res}");
+    assert_eq!(sync_res["data"]["receipts"][0]["applied"], true);
+    assert_eq!(sync_res["data"]["receipts"][1]["result"], "review_required");
+    assert_eq!(
+        sync_res["data"]["receipts"][1]["code"],
+        "WHEREABOUTS_CONFLICT"
+    );
+
+    let (st, rev_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/reviews?status=OPEN&kind=whereabouts_conflict",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "list reviews: {rev_list}");
+    let rev_items = rev_list["data"].as_array().unwrap();
+    assert_eq!(rev_items.len(), 1);
+    let rev_id = rev_items[0]["id"].as_str().unwrap();
+    let evidence = rev_items[0]["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 2);
+    let selected_obs_id = evidence[1]["evidence_id"].as_str().unwrap();
+
+    // Non-coordinator cannot resolve review case
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{rev_id}/resolve"),
+        Some(&fix.volunteer.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "percobaan non-koordinator",
+            "selected_evidence_id": selected_obs_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Coordinator resolves review case selecting one observation
+    let (st, resolved) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{rev_id}/resolve"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Verifikasi ulang oleh petugas posko",
+            "selected_evidence_id": selected_obs_id,
+            "operation_id": fix.op_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "resolve review: {resolved}");
+    assert_eq!(resolved["data"]["status"], "RESOLVED");
+
+    let conflict_flag: bool = sqlx::query_scalar(
+        "SELECT conflict FROM person_operation_state WHERE operation_id = $1 AND resident_id = $2",
+    )
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert!(!conflict_flag, "conflict must be cleared after resolution");
+
+    let obs_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM whereabouts_observations WHERE operation_id = $1 AND resident_id = $2",
+    )
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        obs_count, 2,
+        "immutable observations must never be deleted on conflict resolution"
+    );
+
+    // 4. Contingency journal -> cross-mode guard -> map to operational
+    let journal_id = Uuid::new_v4();
+    let cont_ev = fix.coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "CONTINGENCY_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "subject_kind": "journal",
+        "subject_id": journal_id,
+        "occurred_at": now_s,
+        "payload": {
+            "authority_ref": "BPBD-SURAT-01",
+            "site_id": fix.site_a,
+            "kind": "posko_darurat"
+        }
+    }));
+    let (st, cont_sync) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [cont_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "contingency sync: {cont_sync}");
+    assert_eq!(cont_sync["data"]["receipts"][0]["applied"], true);
+
+    let (st, cont_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/contingency?status=PROVISIONAL",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "list contingency: {cont_list}");
+    assert_eq!(cont_list["data"].as_array().unwrap().len(), 1);
+
+    // Cross-mode mapping (operational journal -> drill op) rejected
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/contingency/{journal_id}/map"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.drill_op_id,
+            "reason": "uji beda mode"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Valid operational mapping succeeds
+    let (st, mapped) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/contingency/{journal_id}/map"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "reason": "Dipetakan ke operasi evakuasi aktif"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "map contingency: {mapped}");
+    assert_eq!(mapped["data"]["status"], "MAPPED");
+    assert_eq!(
+        mapped["data"]["mapping"]["operation_id"],
+        fix.op_id.to_string()
+    );
+
+    // 5. Handover lifecycle: self-handover 422, non-recipient ack 403, incoming ack 200
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, created_ho) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.volunteer.account_id,
+            "pending_manifest": [{"kind": "help_request", "note": "follow up logistik"}]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create handover: {created_ho}");
+    let ho_id = created_ho["data"]["id"].as_str().unwrap();
+
+    // Outgoing coordinator cannot ack handover meant for volunteer
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/handovers/{ho_id}/ack"),
+        Some(&fix.coord.access_token),
+        Some(json!({ "status": "ACKNOWLEDGED" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, acked_ho) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/handovers/{ho_id}/ack"),
+        Some(&fix.volunteer.access_token),
+        Some(json!({ "status": "ACKNOWLEDGED", "reason": "Shift diterima" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "ack handover: {acked_ho}");
+    assert_eq!(acked_ho["data"]["status"], "ACKNOWLEDGED");
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn t306_qr_relay_preserves_signer_and_enforces_original_privileges() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let now_s = utc_now_str();
+    let need_event_id = Uuid::new_v4();
+    let resident_need_ev = fix.resident.sign_event(json!({
+        "schema_version": 2,
+        "event_id": need_event_id,
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "mobility_support",
+            "observed_state": "reported",
+            "source_method": "self_report"
+        }
+    }));
+
+    // 1. Another resident cannot relay someone else's signed QR event
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.resident2.access_token),
+        Some(json!({ "events": [resident_need_ev.clone()] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Coordinator relays resident's unchanged signed event
+    let (st, relayed) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [resident_need_ev.clone()] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "qr relay: {relayed}");
+    assert_eq!(relayed["data"]["receipts"][0]["result"], "accepted");
+    assert_eq!(relayed["data"]["receipts"][0]["applied"], true);
+
+    // Check DB persisted both actor_id (resident) and relay_actor_id (coordinator)
+    let ev_row: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT actor_id, relay_actor_id FROM events WHERE event_id = $1")
+            .bind(need_event_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    assert_eq!(ev_row.0, fix.resident.account_id);
+    assert_eq!(ev_row.1, Some(fix.coord.account_id));
+
+    // Confirm need stayed 'reported' (never silently auto-verified)
+    let need_state: (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state, reviewed_by FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'mobility_support'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(need_state.0, "reported");
+    assert!(need_state.1.is_none());
+
+    // Replay of relayed event returns duplicate receipt cleanly
+    let (st, replay_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [resident_need_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "qr relay replay: {replay_res}");
+    assert_eq!(replay_res["data"]["receipts"][0]["duplicate"], true);
+
+    // 3. Relay NEVER escalates privileges: resident signs WHEREABOUTS_VERIFIED -> rejected FORBIDDEN
+    let forged_priv_ev = fix.resident.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": fix.site_a,
+            "method": "officer_physical"
+        }
+    }));
+    let (st, esc_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [forged_priv_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "privilege relay test: {esc_res}");
+    assert_eq!(esc_res["data"]["receipts"][0]["result"], "rejected");
+    assert_eq!(esc_res["data"]["receipts"][0]["code"], "FORBIDDEN");
+
+    // 4. Handover acknowledged via HANDOVER_OBSERVED JAGA2 event
+    let (st, created_ho) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.volunteer.account_id,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ho_id = Uuid::parse_str(created_ho["data"]["id"].as_str().unwrap()).unwrap();
+
+    let ho_ev = fix.volunteer.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HANDOVER_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "handover",
+        "subject_id": ho_id,
+        "occurred_at": now_s,
+        "payload": {
+            "handover_id": ho_id,
+            "ack_code": "ACKNOWLEDGED"
+        }
+    }));
+    let (st, ho_sync) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [ho_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "handover observed relay: {ho_sync}");
+    assert_eq!(ho_sync["data"]["receipts"][0]["result"], "accepted");
+    assert_eq!(ho_sync["data"]["receipts"][0]["code"], "HANDOVER_OBSERVED");
+
+    let ho_status: String = sqlx::query_scalar("SELECT status FROM handovers WHERE id = $1")
+        .bind(ho_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(ho_status, "ACKNOWLEDGED");
+
+    // 5. Revoking original sender device blocks relaying new events from that device
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/devices/{}/revoke", fix.resident.device_id),
+        Some(&fix.coord.access_token),
+        Some(json!({ "reason": "perangkat hilang" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let revoked_ev = fix.resident.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "escort",
+            "observed_state": "reported",
+            "source_method": "self_report"
+        }
+    }));
+    let (st, revoked_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [revoked_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "revoked relay: {revoked_res}");
+    assert_eq!(revoked_res["error"]["code"], "DEVICE_REVOKED_OR_INVALID");
+
+    temp.cleanup().await;
+}
