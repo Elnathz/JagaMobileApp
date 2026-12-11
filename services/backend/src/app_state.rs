@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
+use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -11,6 +11,18 @@ use crate::{
 };
 
 pub const MAX_HASH_WORKERS: usize = 2;
+pub const SSE_BROADCAST_CAPACITY: usize = 256;
+
+/// Scoped wake hint published after commit so foreground SSE clients know to pull.
+/// Never carries PII or full record payloads.
+#[derive(Debug, Clone)]
+pub struct SseHint {
+    pub community_id: Uuid,
+    pub mode: String,
+    pub seq: i64,
+    pub entity_kind: String,
+    pub scope_area_id: Option<Uuid>,
+}
 
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -21,6 +33,7 @@ pub struct AppState {
     pub login_limiter: Arc<LoginRateLimiter>,
     pub lease_signing_key: Arc<SigningKey>,
     pub lease_signing_key_id: Uuid,
+    pub sse_tx: broadcast::Sender<SseHint>,
 }
 
 impl AppState {
@@ -47,6 +60,7 @@ impl AppState {
         lease_signing_key_id: Uuid,
         lease_signing_seed: [u8; 32],
     ) -> Self {
+        let (sse_tx, _) = broadcast::channel(SSE_BROADCAST_CAPACITY);
         Self {
             db,
             magma_mode,
@@ -55,7 +69,25 @@ impl AppState {
             login_limiter: Arc::new(LoginRateLimiter::new()),
             lease_signing_key: Arc::new(SigningKey::from_bytes(&lease_signing_seed)),
             lease_signing_key_id,
+            sse_tx,
         }
+    }
+
+    pub fn notify_invalidate(
+        &self,
+        community_id: Uuid,
+        mode: impl Into<String>,
+        seq: i64,
+        entity_kind: impl Into<String>,
+        scope_area_id: Option<Uuid>,
+    ) {
+        let _ = self.sse_tx.send(SseHint {
+            community_id,
+            mode: mode.into(),
+            seq,
+            entity_kind: entity_kind.into(),
+            scope_area_id,
+        });
     }
 
     pub async fn ensure_server_trust_key(&self) -> Result<(), sqlx::Error> {
