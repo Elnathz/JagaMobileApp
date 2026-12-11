@@ -1,10 +1,11 @@
 openapi: 3.1.0
 info:
   title: JAGA Internal API
-  version: 0.5.0
+  version: 0.6.0
   description: >
-    Internal REST & SSE contract for JAGA v0.5 (mobile <-> Rust/Axum backend).
-    These endpoints are JAGA-internal and NOT MAGMA upstream endpoints.
+    Internal REST & SSE contract for JAGA v0.6 (compatible extension over v0.5,
+    mobile <-> Rust/Axum backend). These endpoints are JAGA-internal and NOT
+    MAGMA upstream endpoints.
 servers:
   - url: http://127.0.0.1:18081
     description: Local dev server
@@ -737,6 +738,260 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/roads:
+    get:
+      security: []
+      summary: Published public road graph snapshot (nodes, destinations, segments, restrictions)
+      description: >-
+        Sanitized read-only routing graph for published operational corridors (SIMULASI until
+        official authorization). Segment status is null if never restricted, or
+        CLOSED | LIMITED | UNKNOWN | OPEN_REVIEWED (UNKNOWN = expired/unresolved).
+      parameters:
+        - name: community
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational]
+            default: operational
+      responses:
+        "200":
+          description: Published road graph snapshot envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PublicRoadsData"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/public/routes/calculate:
+    post:
+      security: []
+      summary: Deterministic evacuation corridor route calculation (Dijkstra, no safety guarantee)
+      description: >-
+        Read-only public route computation on published corridors. Returns HTTP 200 for
+        all domain route states including NO_ROUTE, REVIEW_REQUIRED, and STALE_GRAPH
+        (never HTTP 409 for stale graph). Never claims a route is safe.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RouteCalculateRequest"
+      responses:
+        "200":
+          description: Route calculation result envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RouteCalculateData"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/road-reports:
+    get:
+      summary: List scoped road access observations for verification queue
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, VERIFIED, REJECTED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Scoped road reports page envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RoadReportsPageData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+    post:
+      summary: Submit authenticated road access observation (PENDING; never direct closure)
+      description: >-
+        Requires active community membership (guest read-only). Idempotency is derived solely
+        from the Idempotency-Key UUID header; replays with the same key and body return the
+        original report with HTTP 200, while mismatched bodies return HTTP 409.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoadReportRequest"
+      responses:
+        "201":
+          description: Road report created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RoadReportDto"
+        "200":
+          description: Idempotent replay returning original road report
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RoadReportDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/road-reports/{id}/verify:
+    post:
+      summary: Verify or reject a road report with CAS version and routing revision
+      description: >-
+        Authorized coordinator or granted reviewer only. Server derives restriction scope from
+        the original report (segment_id, direction, profile). HTTP 409 uses distinct codes
+        ROUTING_REVISION_STALE vs VERSION_CONFLICT. Decision REJECTED rejects a false report
+        without issuing a new restriction.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyRoadReportRequest"
+      responses:
+        "200":
+          description: Road report verification result and updated routing revision
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/VerifyRoadReportData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/recovery/cases:
+    get:
+      summary: List scoped post-evacuation recovery cases (opaque subject/assignee refs)
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: source_operation_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, IN_PROGRESS, WAITING_VERIFICATION, RESOLVED, CLOSED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Scoped recovery cases page envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RecoveryCasesPageData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
 components:
   securitySchemes:
     bearerAuth:
@@ -1232,6 +1487,497 @@ components:
         override_reason:
           type: [string, "null"]
           maxLength: 240
+    GeoPointDto:
+      type: object
+      required: [lat, lon]
+      properties:
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          minimum: -180
+          maximum: 180
+    RoadNodeDto:
+      type: object
+      required: [node_id, label, kind, lat, lon, manual_start_allowed]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        kind:
+          type: string
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          minimum: -180
+          maximum: 180
+        site_id:
+          type: [string, "null"]
+          format: uuid
+        manual_start_allowed:
+          type: boolean
+    RoutingDestinationDto:
+      type: object
+      required: [site_id, node_id, label, kind, state, eligible]
+      properties:
+        site_id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        kind:
+          type: string
+          enum: [SHELTER, ASSEMBLY, HEALTH, COORDINATION]
+        state:
+          type: string
+          enum: [unknown, open, limited, closed]
+        eligible:
+          type: boolean
+    RoadSegmentDto:
+      type: object
+      required:
+        [
+          segment_id,
+          from_node_id,
+          to_node_id,
+          geometry,
+          length_m,
+          direction,
+          travel_profiles,
+          status,
+          source_ref,
+        ]
+      properties:
+        segment_id:
+          type: string
+          format: uuid
+        from_node_id:
+          type: string
+          format: uuid
+        to_node_id:
+          type: string
+          format: uuid
+        geometry:
+          type: array
+          items:
+            $ref: "#/components/schemas/GeoPointDto"
+        length_m:
+          type: integer
+          format: int64
+          minimum: 1
+        direction:
+          type: string
+          enum: [ONE_WAY, TWO_WAY]
+        travel_profiles:
+          type: array
+          items:
+            type: string
+            enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE]
+        status:
+          type: [string, "null"]
+          enum: [CLOSED, LIMITED, UNKNOWN, OPEN_REVIEWED, null]
+        review_due:
+          type: [string, "null"]
+          format: date-time
+        source_ref:
+          type: string
+    PublicRoadsData:
+      type: object
+      required:
+        [
+          graph_version,
+          routing_revision,
+          as_of,
+          source_ref,
+          mode,
+          data_mode,
+          nodes,
+          destinations,
+          segments,
+        ]
+      properties:
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        as_of:
+          type: string
+          format: date-time
+        source_ref:
+          type: string
+        mode:
+          type: string
+          enum: [operational, drill]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoadNodeDto"
+        destinations:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoutingDestinationDto"
+        segments:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoadSegmentDto"
+    RouteCalculateRequest:
+      type: object
+      required:
+        [
+          community,
+          graph_version,
+          routing_revision,
+          start_node_id,
+          destination_site_id,
+          profile,
+        ]
+      properties:
+        community:
+          type: string
+          minLength: 1
+          maxLength: 64
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        start_node_id:
+          type: string
+          format: uuid
+        destination_site_id:
+          type: string
+          format: uuid
+        profile:
+          type: string
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE]
+    RouteCalculateData:
+      type: object
+      required:
+        [
+          status,
+          edge_ids,
+          geometry,
+          graph_version,
+          routing_revision,
+          computed_at,
+          source_ref,
+          mode,
+          data_mode,
+          is_safety_guarantee,
+        ]
+      properties:
+        status:
+          type: string
+          enum:
+            [
+              AVAILABLE,
+              NO_ROUTE,
+              OUTSIDE_COVERAGE,
+              STALE_GRAPH,
+              DESTINATION_UNAVAILABLE,
+              REVIEW_REQUIRED,
+            ]
+        reason:
+          type: [string, "null"]
+        edge_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        geometry:
+          type: array
+          items:
+            $ref: "#/components/schemas/GeoPointDto"
+        distance_m:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        computed_at:
+          type: string
+          format: date-time
+        valid_until:
+          type: [string, "null"]
+          format: date-time
+        source_ref:
+          type: string
+        mode:
+          type: string
+          enum: [operational, drill]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        is_safety_guarantee:
+          type: boolean
+          const: false
+    CreateRoadReportRequest:
+      type: object
+      required: [graph_version, segment_id, category, observed_at]
+      properties:
+        mode:
+          type: [string, "null"]
+          enum: [operational, drill, null]
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        segment_id:
+          type: string
+          format: uuid
+        proposed_pin:
+          type: "null"
+        category:
+          type: string
+          enum: [CLOSED, PARTIAL, HAZARD, OTHER]
+        direction:
+          type: [string, "null"]
+          enum: [ONE_WAY, TWO_WAY, null]
+        profile:
+          type: [string, "null"]
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE, null]
+        observed_at:
+          type: string
+          format: date-time
+        note:
+          type: [string, "null"]
+          maxLength: 240
+    RoadReportDto:
+      type: object
+      required:
+        [
+          report_id,
+          graph_version,
+          segment_id,
+          category,
+          observed_at,
+          received_at,
+          state,
+          version,
+        ]
+      properties:
+        report_id:
+          type: string
+          format: uuid
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        segment_id:
+          type: string
+          format: uuid
+        category:
+          type: string
+          enum: [CLOSED, PARTIAL, HAZARD, OTHER]
+        direction:
+          type: [string, "null"]
+          enum: [ONE_WAY, TWO_WAY, null]
+        profile:
+          type: [string, "null"]
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE, null]
+        observed_at:
+          type: string
+          format: date-time
+        received_at:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum: [PENDING, VERIFIED, REJECTED]
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        note:
+          type: [string, "null"]
+          maxLength: 240
+    RoadReportsPageData:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoadReportDto"
+        next_cursor:
+          type: [string, "null"]
+    VerifyRoadReportRequest:
+      type: object
+      required: [decision, expected_version, expected_routing_revision, reason]
+      properties:
+        decision:
+          type: string
+          enum: [CLOSED, LIMITED, UNKNOWN, OPEN_REVIEWED, REJECTED]
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        expected_routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 240
+        review_due:
+          type: [string, "null"]
+          format: date-time
+        source_ref:
+          type: [string, "null"]
+          maxLength: 120
+    RoadRestrictionDto:
+      type: object
+      required:
+        [
+          restriction_id,
+          segment_id,
+          state,
+          effective_from,
+          version,
+          reason,
+        ]
+      properties:
+        restriction_id:
+          type: string
+          format: uuid
+        segment_id:
+          type: string
+          format: uuid
+        direction:
+          type: [string, "null"]
+          enum: [ONE_WAY, TWO_WAY, null]
+        profile:
+          type: [string, "null"]
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE, null]
+        state:
+          type: string
+          enum: [CLOSED, LIMITED, UNKNOWN, OPEN_REVIEWED]
+        effective_from:
+          type: string
+          format: date-time
+        review_due:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+        source_ref:
+          type: [string, "null"]
+    VerifyRoadReportData:
+      type: object
+      required: [report_id, report_state, report_version, routing_revision]
+      properties:
+        report_id:
+          type: string
+          format: uuid
+        report_state:
+          type: string
+          enum: [VERIFIED, REJECTED]
+        report_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        restriction:
+          anyOf:
+            - $ref: "#/components/schemas/RoadRestrictionDto"
+            - type: "null"
+    RecoveryCaseDto:
+      type: object
+      required:
+        [
+          case_id,
+          mode,
+          source_operation_id,
+          subject_kind,
+          subject_ref,
+          category,
+          status,
+          version,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        source_operation_id:
+          type: string
+          format: uuid
+        original_help_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+          enum: [household, resident]
+        subject_ref:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+          enum: [OPEN, IN_PROGRESS, WAITING_VERIFICATION, RESOLVED, CLOSED]
+        assignee_ref:
+          type: [string, "null"]
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RecoveryCasesPageData:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecoveryCaseDto"
+        next_cursor:
+          type: [string, "null"]
   responses:
     SuccessEnvelope:
       description: Standard {data, meta} response
