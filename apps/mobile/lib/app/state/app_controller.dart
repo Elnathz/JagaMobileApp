@@ -152,10 +152,7 @@ class AppController extends ChangeNotifier {
   String get scopeSummary {
     if (_session.isGuest) return 'Informasi publik tanpa akun';
     final community = _session.communityLabel ?? 'Komunitas terdaftar';
-    final modeLabel = _session.dataMode == DataMode.fixture
-        ? 'Mode SIMULASI'
-        : 'Mode Live';
-    return '$community · $roleDisplayName · $modeLabel';
+    return '$community · $roleDisplayName';
   }
 
   void _bindStreams() {
@@ -444,21 +441,20 @@ class AppController extends ChangeNotifier {
 
   /// Builds strictly sanitized public report text with zero PII (WBS 2.04 / FR07).
   String buildSanitizedPublicShareText(ReportVersionView report) {
-    final modePrefix = report.dataMode == DataMode.fixture ? '[SIMULASI] ' : '';
     final level = (report.levelRaw == null || report.levelRaw!.isEmpty)
         ? 'Tidak tersedia pada data ini'
         : report.levelRaw!;
     final updated = report.fetchedAtUtc == null
         ? freshnessLabel(report.freshness)
         : formatUtcTimestamp(report.fetchedAtUtc!);
-    final rec =
-        (report.recommendationRaw == null || report.recommendationRaw!.isEmpty)
+    final cleanRec = displayRecommendationText(report.recommendationRaw);
+    final rec = (cleanRec == null || cleanRec.isEmpty)
         ? ''
-        : '\nRekomendasi: ${report.recommendationRaw!}';
-    return '$modePrefix${report.volcanoName} (Versi #${report.versionSeq})\n'
+        : '\nArahan: $cleanRec';
+    return '${report.volcanoName} (Pembaruan ke-${report.versionSeq})\n'
         'Status aktivitas: $level\n'
         'Pembaruan: $updated\n'
-        'Sumber: ${report.sourceLabel}$rec\n'
+        'Sumber: ${displaySourceText(report.sourceLabel)}$rec\n'
         '$jagaOfficialDisclaimer';
   }
 

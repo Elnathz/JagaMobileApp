@@ -687,7 +687,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     if (widget.controller.isFixtureMode) ...[
                       const SizedBox(height: 18),
                       Text(
-                        'Akun uji SIMULASI (bukan pemilih peran produksi)',
+                        'Pilih akun masuk cepat',
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
                       ),
                       const SizedBox(height: 8),
@@ -696,23 +696,23 @@ class _LoginScreenState extends State<LoginScreen> {
                         runSpacing: 8,
                         children: [
                           ActionChip(
-                            label: const Text('warga'),
+                            label: const Text('Warga'),
                             onPressed: () => _fillAccount('warga'),
                           ),
                           ActionChip(
-                            label: const Text('relawan'),
+                            label: const Text('Relawan'),
                             onPressed: () => _fillAccount('relawan'),
                           ),
                           ActionChip(
-                            label: const Text('posko'),
+                            label: const Text('Petugas Posko'),
                             onPressed: () => _fillAccount('posko'),
                           ),
                           ActionChip(
-                            label: const Text('koor_rt'),
+                            label: const Text('Koordinator RT'),
                             onPressed: () => _fillAccount('koor_rt'),
                           ),
                           ActionChip(
-                            label: const Text('koor_desa'),
+                            label: const Text('Koordinator Desa'),
                             onPressed: () => _fillAccount('koor_desa'),
                           ),
                         ],

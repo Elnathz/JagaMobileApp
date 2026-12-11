@@ -256,7 +256,7 @@ void main() {
   });
   group('JAGA v0.5 Core Flows, JagaRepository Wiring & Safety Rules', () {
     testWidgets(
-      'Welcome shows real JAGA logo, SIMULASI banner, PVMBG disclaimer, and no real village/resident names',
+      'Welcome shows real JAGA logo, PVMBG disclaimer, no SIMULASI clutter, and no real village/resident names',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -266,10 +266,7 @@ void main() {
 
         expect(find.text('JAGA'), findsOneWidget);
         expect(find.text('Siaga Bencana Geologi'), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('simulasi-mode-banner')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
         expect(
           find.text('JAGA bukan kanal peringatan resmi PVMBG.'),
           findsOneWidget,
@@ -282,7 +279,7 @@ void main() {
     );
 
     testWidgets(
-      'Guest mode shows SIMULASI fixture attribution, 3 tabs, no private roster, and map list fallback',
+      'Guest mode shows clean source attribution, 3 tabs, no private roster, and map list fallback',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -293,13 +290,10 @@ void main() {
         await tester.tap(find.text('Akses Publik'));
         await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey('simulasi-mode-banner')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
         expect(find.text('Gunung Merapi'), findsOneWidget);
         expect(
-          find.textContaining('SIMULASI. Bukan data resmi PVMBG.'),
+          find.textContaining('JAGA bukan kanal peringatan resmi PVMBG.'),
           findsOneWidget,
         );
         expect(find.text('Beranda'), findsOneWidget);
@@ -361,14 +355,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.textContaining(
-            'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan',
+            'bukan tanda sudah aman atau sudah tiba di posko',
           ),
           findsOneWidget,
         );
 
         await tester.tap(ackBtn);
         await tester.pumpAndSettle();
-        expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+        expect(find.textContaining('Tersimpan di HP'), findsOneWidget);
 
         // Return to home and open SyncCenterScreen to trigger manual syncNow()
         Navigator.of(tester.element(find.text('Detail Laporan'))).pop();
@@ -493,7 +487,7 @@ void main() {
     );
 
     testWidgets(
-      'Koordinator Desa sees synthetic SIMULASI-OP-01 counts, separate buckets, and no Aman claim',
+      'Koordinator Desa sees operation counts, separate buckets, no SIMULASI clutter, and no Aman claim',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -515,17 +509,14 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey('simulasi-mode-banner')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
         expect(find.text('Ringkasan'), findsWidgets);
         expect(find.text('7/12'), findsOneWidget);
         await tester.scrollUntilVisible(
-          find.text('Operasi Evakuasi SIMULASI-OP-01'),
+          find.text('Operasi Evakuasi OP-01'),
           200,
         );
-        expect(find.text('Operasi Evakuasi SIMULASI-OP-01'), findsOneWidget);
+        expect(find.text('Operasi Evakuasi OP-01'), findsOneWidget);
         expect(find.text('Belum diketahui'), findsOneWidget);
         expect(find.text('Pengunjung luar daftar'), findsOneWidget);
         expect(find.text('Aman'), findsNothing);
@@ -811,7 +802,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(sharedText, isNotNull);
-        expect(sharedText, contains('[SIMULASI]'));
+        expect(sharedText, isNot(contains('SIMULASI')));
         expect(
           sharedText,
           contains('JAGA bukan kanal peringatan resmi PVMBG.'),
@@ -835,7 +826,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(ackBtn);
         await tester.pumpAndSettle();
-        expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+        expect(find.textContaining('Tersimpan di HP'), findsOneWidget);
         expect(repo.capturedAcks, hasLength(1));
         expect(repo.capturedAcks.single.channel, 'wa_reply');
         expect(repo.capturedAcks.single.confirmationMethod, 'self');
@@ -886,7 +877,9 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('task-outcome-submit')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('DELIVERED'), findsOneWidget);
+        expect(find.textContaining('Informasi tersampaikan'), findsOneWidget);
+        expect(find.textContaining('OUTREACH'), findsNothing);
+        expect(find.textContaining('RT02-HH08'), findsNothing);
         expect(repo.capturedOutcomes, hasLength(1));
         expect(repo.capturedOutcomes.single.outcomeCode, 'DELIVERED');
 

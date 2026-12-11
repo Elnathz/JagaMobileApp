@@ -102,9 +102,13 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
     if (!mounted) return;
     setState(() {
       if (ok) {
+        final target = displayHouseholdCode(
+          task.subjectLabel,
+          members: widget.controller.scopedResidents,
+        );
         _errorMessage = null;
         _receiptMessage =
-            'Mulai tugas ${task.subjectLabel} tersimpan di perangkat, menunggu sinkronisasi.';
+            'Tugas untuk $target dimulai dan tersimpan di HP, menunggu terkirim.';
       } else {
         _receiptMessage = null;
         _errorMessage =
@@ -123,9 +127,13 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
     if (!mounted) return;
     setState(() {
       if (ok) {
+        final target = displayHouseholdCode(
+          task.subjectLabel,
+          members: widget.controller.scopedResidents,
+        );
         _errorMessage = null;
         _receiptMessage =
-            'Konfirmasi terbantu untuk ${task.subjectLabel} tersimpan di perangkat (bukan verifikasi kedatangan).';
+            'Konfirmasi terbantu untuk $target tersimpan di HP (bukan tanda kedatangan di posko).';
       } else {
         _receiptMessage = null;
         _errorMessage =
@@ -195,7 +203,7 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                                   if (ok) {
                                     _errorMessage = null;
                                     _receiptMessage =
-                                        'Hasil lapangan ($selectedOutcome) tersimpan di perangkat, menunggu sinkronisasi.';
+                                        'Hasil lapangan (${taskOutcomeLabel(selectedOutcome)}) tersimpan di HP, menunggu terkirim.';
                                   } else {
                                     _receiptMessage = null;
                                     _errorMessage =
@@ -327,19 +335,35 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          JagaStatusDot(label: task.kind, color: c.primary),
-                          Text(
-                            task.hasPendingLocalUpdate
-                                ? '${task.status} (pending lokal)'
-                                : task.status,
-                            style: tt.bodySmall,
+                          Flexible(
+                            child: JagaStatusDot(
+                              label: taskKindLabel(task.kind),
+                              color: c.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              taskStatusLabel(
+                                task.status,
+                                hasPendingLocal: task.hasPendingLocalUpdate,
+                              ),
+                              style: tt.bodySmall,
+                              textAlign: TextAlign.end,
+                            ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Text(task.subjectLabel, style: tt.titleMedium),
                       Text(
-                        'Subjek ${task.subjectKind} · Versi ${task.version}',
+                        displayHouseholdCode(
+                          task.subjectLabel,
+                          members: controller.scopedResidents,
+                        ),
+                        style: tt.titleMedium,
+                      ),
+                      Text(
+                        '${subjectKindLabel(task.subjectKind)} · Pembaruan ${task.version}',
                         style: tt.bodySmall,
                       ),
                       if (!controller.isPrivateScopeLocked) ...[

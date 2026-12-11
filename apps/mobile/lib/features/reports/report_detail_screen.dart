@@ -132,7 +132,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             children: [
                               Flexible(
                                 child: Text(
-                                  'Versi #${currentReport.versionSeq}',
+                                  'Pembaruan ke-${currentReport.versionSeq}',
                                   style: tt.labelLarge?.copyWith(
                                     color: c.primary,
                                   ),
@@ -171,16 +171,17 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                               ],
                             ),
                           ),
-                          if (currentReport.recommendationRaw != null &&
-                              currentReport.recommendationRaw!.isNotEmpty) ...[
+                          if (displayRecommendationText(
+                                currentReport.recommendationRaw,
+                              ) !=
+                              null) ...[
                             const SizedBox(height: 16),
-                            Text(
-                              'Rekomendasi pada data',
-                              style: tt.titleMedium,
-                            ),
+                            Text('Arahan dan Imbauan', style: tt.titleMedium),
                             const SizedBox(height: 8),
                             Text(
-                              currentReport.recommendationRaw!,
+                              displayRecommendationText(
+                                currentReport.recommendationRaw,
+                              )!,
                               style: tt.bodyMedium,
                             ),
                           ],
@@ -194,13 +195,13 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                                 );
                               },
                               icon: const Icon(Icons.share_outlined, size: 18),
-                              label: const Text(
-                                'Bagikan ringkasan publik (tanpa data warga)',
-                              ),
+                              label: const Text('Bagikan informasi gunung api'),
                             ),
                           ),
                           JagaSourceFooter(
-                            sourceText: currentReport.sourceLabel,
+                            sourceText: displaySourceText(
+                              currentReport.sourceLabel,
+                            ),
                             asOfText: currentReport.fetchedAtUtc != null
                                 ? 'Diperbarui ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
                                 : null,
@@ -223,7 +224,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Penerimaan informasi bukan verifikasi keberadaan atau keselamatan. Broadcast atau sekadar membaca pesan tidak dihitung sebagai konfirmasi. Catatan berlaku untuk rumah tangga ${ownHousehold?.localCode ?? "-"} pada Versi #${currentReport.versionSeq}.',
+                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. Berlaku untuk ${ownHousehold != null ? displayHouseholdCode(ownHousehold.localCode, members: widget.controller.scopedResidents) : "keluarga Anda"} pada pembaruan ke-${currentReport.versionSeq}.',
                         style: tt.bodyMedium,
                       ),
                       const SizedBox(height: 12),
@@ -241,14 +242,14 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                           child: JagaStatusDot(
                             label:
                                 ownHousehold?.acknowledgedCurrentCycle == true
-                                ? 'Terkonfirmasi pada siklus aktif'
-                                : 'Tersimpan di perangkat, belum diterima server',
+                                ? 'Sudah dikonfirmasi untuk pembaruan ini'
+                                : 'Tersimpan di HP, menunggu terkirim',
                             color: c.warningText,
                           ),
                         )
                       else ...[
                         Text(
-                          'Kanal konfirmasi eksplisit',
+                          'Lewat mana informasi diterima?',
                           style: tt.labelLarge,
                         ),
                         const SizedBox(height: 8),

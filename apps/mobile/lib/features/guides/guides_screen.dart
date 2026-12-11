@@ -34,13 +34,15 @@ class GuidesScreen extends StatelessWidget {
                 Text(guide.title, style: tt.headlineMedium),
                 const SizedBox(height: 6),
                 Text(
-                  '${guide.sourceLabel} · Diverifikasi ${formatUtcTimestamp(guide.verifiedAtUtc)}',
+                  '${displaySourceText(guide.sourceLabel)} · Diperbarui ${formatUtcTimestamp(guide.verifiedAtUtc)}',
                   style: tt.bodySmall,
                 ),
                 Divider(color: c.borderHairline, height: 24),
                 Text(guide.body, style: tt.bodyLarge),
                 const SizedBox(height: 16),
-                JagaSourceFooter(sourceText: guide.sourceLabel),
+                JagaSourceFooter(
+                  sourceText: displaySourceText(guide.sourceLabel),
+                ),
               ],
             );
           },

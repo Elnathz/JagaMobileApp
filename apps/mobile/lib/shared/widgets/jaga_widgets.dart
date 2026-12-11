@@ -48,30 +48,123 @@ class JagaLogoMark extends StatelessWidget {
   }
 }
 
-/// Persistent fixture mode indicator required whenever [DataMode.fixture] is active.
+/// Fixture indicator intentionally hidden from end-user UI per AGENTS.md §9
+/// (Project Lead decision: no `SIMULASI` / `contoh` / `fiktif` clutter on
+/// public/resident screens; official PVMBG disclaimer remains mandatory).
 class JagaSimulationBanner extends StatelessWidget {
   const JagaSimulationBanner({super.key, this.compact = false});
 
   final bool compact;
 
   @override
-  Widget build(BuildContext context) {
-    final c = context.jaga;
-    final tt = Theme.of(context).textTheme;
-    return Padding(
-      key: const ValueKey('simulasi-mode-banner'),
-      padding: EdgeInsets.symmetric(vertical: compact ? 4 : 6),
-      child: Text(
-        compact
-            ? 'SIMULASI · Data contoh'
-            : 'SIMULASI · Bukan data resmi PVMBG',
-        style: tt.bodySmall?.copyWith(
-          color: c.textSecondary,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+/// Cleans internal fixture/placeholder labels into plain Indonesian while
+/// preserving official live PVMBG/MAGMA source attributions verbatim.
+String displaySourceText(String raw) {
+  final lower = raw.toLowerCase();
+  if (lower.contains('lokasi fiktif')) {
+    return 'Data lokasi posko komunitas';
   }
+  if (lower.contains('panduan contoh')) {
+    return 'Panduan kesiapsiagaan komunitas';
+  }
+  if (lower.contains('simulasi') ||
+      lower.contains('contoh') ||
+      lower.contains('fiktif') ||
+      lower.contains('sintetis')) {
+    return 'Pemantauan gunung api komunitas';
+  }
+  return raw;
+}
+
+/// Strips internal synthetic-test wording from recommendation copy while
+/// keeping official PVMBG/BPBD recommendations verbatim.
+String? displayRecommendationText(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return null;
+  final lower = raw.toLowerCase();
+  if (lower.contains('contoh sintetis') || lower.contains('uji aplikasi')) {
+    return 'Ikuti arahan resmi dari PVMBG dan BPBD setempat.';
+  }
+  return raw;
+}
+
+final RegExp _householdCodePattern = RegExp(r'^RT(\d+)-HH(\d+)$');
+
+/// Formats internal household codes (e.g. `RT02-HH08`) into plain Indonesian
+/// labels for residents and volunteers.
+String displayHouseholdCode(
+  String raw, {
+  List<ResidentView> members = const <ResidentView>[],
+}) {
+  final trimmed = raw.trim();
+  final match = _householdCodePattern.firstMatch(trimmed);
+  if (match != null) {
+    final rt = match.group(1)!;
+    final hh = match.group(2)!;
+    if (members.isNotEmpty) {
+      return 'Keluarga ${members.first.displayName}, RT $rt';
+    }
+    return 'Keluarga No. $hh, RT $rt';
+  }
+  return trimmed;
+}
+
+String taskKindLabel(String kind) => switch (kind.toUpperCase()) {
+  'OUTREACH' => 'Kunjungan warga',
+  'ASSISTANCE' => 'Pendampingan warga',
+  'CHECK_IN' => 'Pencatatan posko',
+  _ => kind,
+};
+
+String taskStatusLabel(String status, {bool hasPendingLocal = false}) {
+  final base = switch (status.toUpperCase()) {
+    'ASSIGNED' => hasPendingLocal ? 'Sedang dikerjakan' : 'Ditugaskan',
+    'IN_PROGRESS' => 'Sedang dikerjakan',
+    'DONE' || 'COMPLETED' => 'Selesai',
+    'CANCELED' => 'Dibatalkan',
+    _ => status,
+  };
+  return hasPendingLocal ? '$base · Menunggu terkirim' : base;
+}
+
+String taskOutcomeLabel(String code) => switch (code.toUpperCase()) {
+  'DELIVERED' => 'Informasi tersampaikan',
+  'ASSISTED' => 'Pendampingan terlaksana',
+  'FOLLOW_UP_REQUIRED' => 'Perlu tindak lanjut',
+  'UNREACHABLE' => 'Belum dapat ditemui',
+  _ => code,
+};
+
+String helpRequestStatusLabel(String status, {bool isLocalPending = false}) {
+  if (isLocalPending) return 'Tersimpan di HP · Menunggu terkirim';
+  return switch (status.toUpperCase()) {
+    'OPEN' => 'Sudah diterima · Menunggu ditangani',
+    'ASSIGNED' || 'IN_PROGRESS' => 'Sedang ditangani relawan',
+    'RESOLVED' => 'Selesai ditangani',
+    'CLOSED' => 'Ditutup',
+    _ => 'Sudah diterima',
+  };
+}
+
+String subjectKindLabel(String kind) => switch (kind.toLowerCase()) {
+  'household' => 'Keluarga',
+  'resident' => 'Warga',
+  'request' => 'Permintaan',
+  'task' => 'Tugas',
+  _ => kind,
+};
+
+String displayAuthorityRef(String raw) =>
+    raw.replaceFirst(RegExp(r'^SIMULASI-', caseSensitive: false), '');
+
+String displayAuthoritySource(String raw) {
+  final lower = raw.trim().toLowerCase();
+  if (lower == 'fixture' || lower.contains('simulasi')) {
+    return 'Pemerintah Desa';
+  }
+  return raw;
 }
 
 /// Shown on private shells when offline lease expired/revoked or clock is uncertain.
@@ -269,7 +362,7 @@ class JagaSourceFooter extends StatelessWidget {
       children: [
         Divider(color: c.borderHairline, height: 24),
         Text(
-          'Sumber: $sourceText',
+          'Sumber: ${displaySourceText(sourceText)}',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         if (asOfText != null) ...[
@@ -502,7 +595,7 @@ class JagaVolcanoCard extends StatelessWidget {
                   ),
                 ),
                 JagaSourceFooter(
-                  sourceText: report.sourceLabel,
+                  sourceText: displaySourceText(report.sourceLabel),
                   asOfText: fetchedText,
                 ),
               ],

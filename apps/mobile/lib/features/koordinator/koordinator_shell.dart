@@ -224,13 +224,13 @@ class _CoordinatorSummaryTab extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   op != null
-                      ? 'Operasi Evakuasi ${op.authorityRef}'
+                      ? 'Operasi Evakuasi ${displayAuthorityRef(op.authorityRef)}'
                       : 'Tidak ada operasi evakuasi aktif',
                   style: tt.titleLarge,
                 ),
                 if (op != null)
                   Text(
-                    'Referensi otoritas ${op.authorityRef} (${op.authoritySource})',
+                    'Referensi otoritas ${displayAuthorityRef(op.authorityRef)} (${displayAuthoritySource(op.authoritySource)})',
                     style: tt.bodySmall,
                   ),
                 const SizedBox(height: 14),
@@ -460,12 +460,12 @@ class _CoordinatorOperationTab extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Operasi Evakuasi ${op.authorityRef}',
+                        'Operasi Evakuasi ${displayAuthorityRef(op.authorityRef)}',
                         style: tt.titleLarge,
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Referensi ${op.authorityRef} (${op.authoritySource})',
+                        'Referensi ${displayAuthorityRef(op.authorityRef)} (${displayAuthoritySource(op.authoritySource)})',
                         style: tt.bodySmall,
                       ),
                       const SizedBox(height: 12),
