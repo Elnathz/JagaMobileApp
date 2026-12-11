@@ -6,7 +6,7 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
 };
 use rand::RngCore;
-use reqwest::StatusCode;
+use reqwest::{redirect::Policy as RedirectPolicy, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -165,6 +165,7 @@ impl LiveMagmaClient {
     pub fn new(cfg: LiveMagmaConfig, lease_signing_seed: [u8; 32]) -> Result<Self, reqwest::Error> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECONDS))
+            .redirect(RedirectPolicy::none())
             .user_agent("JAGA-Backend/0.6 (PVMBG-MAGMA-Client)")
             .build()?;
         let token_aead_key = derive_token_aead_key(&cfg.secret_key, &lease_signing_seed);
@@ -436,9 +437,20 @@ impl LiveMagmaClient {
             ])
             .send()
             .await
-            .map_err(|_| LiveSyncError::UpstreamHttp("login request transport failed".into()))?;
+            .map_err(|e| {
+                let sanitized = e.without_url();
+                LiveSyncError::UpstreamHttp(format!("login request transport failed: {sanitized}"))
+            })?;
 
         let status = resp.status();
+        if status.is_redirection() {
+            self.record_login_outcome(pool, None, None, "redirect_rejected", false)
+                .await?;
+            return Err(LiveSyncError::UpstreamHttp(format!(
+                "login upstream redirect rejected (HTTP {})",
+                status.as_u16()
+            )));
+        }
         if status == StatusCode::UNAUTHORIZED {
             self.record_login_outcome(pool, None, None, "401_invalid_credentials", false)
                 .await?;
@@ -550,6 +562,27 @@ impl LiveMagmaClient {
         Ok(())
     }
 
+    async fn mark_credential_disabled(
+        &self,
+        pool: &PgPool,
+        result_label: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            UPDATE upstream_token_state
+            SET encrypted_token_ref = NULL,
+                disabled = TRUE,
+                last_login_result = $2
+            WHERE credential_fingerprint = $1
+            "#,
+        )
+        .bind(&self.credential_fp)
+        .bind(result_label)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
     async fn fetch_bearer_json<T: for<'de> Deserialize<'de>>(
         &self,
         pool: &PgPool,
@@ -563,15 +596,26 @@ impl LiveMagmaClient {
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|_| LiveSyncError::UpstreamHttp("upstream GET transport failed".into()))?;
+            .map_err(|e| {
+                let sanitized = e.without_url();
+                LiveSyncError::UpstreamHttp(format!("upstream GET transport failed: {sanitized}"))
+            })?;
 
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(LiveSyncError::UpstreamHttp(format!(
+                "upstream GET redirect rejected (HTTP {})",
+                status.as_u16()
+            )));
+        }
         if status == StatusCode::UNAUTHORIZED {
             self.clear_cached_token(pool).await?;
             return Err(LiveSyncError::AuthRejected(401));
         }
         if status == StatusCode::FORBIDDEN {
-            return Err(LiveSyncError::AuthRejected(403));
+            self.mark_credential_disabled(pool, "403_fetch_forbidden")
+                .await?;
+            return Err(LiveSyncError::CredentialDisabled);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after =
@@ -603,7 +647,9 @@ impl LiveMagmaClient {
                 ("RATE_LIMITED", Some(*retry_after_secs))
             }
             LiveSyncError::AuthRejected(401) => ("AUTH_401", None),
-            LiveSyncError::AuthRejected(403) => ("AUTH_403", None),
+            LiveSyncError::AuthRejected(403) | LiveSyncError::CredentialDisabled => {
+                ("CREDENTIAL_DISABLED", None)
+            }
             LiveSyncError::UpstreamParse(_) => ("PARSE_ERROR", None),
             _ => ("UPSTREAM_ERROR", None),
         };

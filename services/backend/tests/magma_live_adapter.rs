@@ -104,6 +104,7 @@ struct MockMagmaState {
     login_calls: Arc<AtomicUsize>,
     volcano_calls: Arc<AtomicUsize>,
     var_calls: Arc<AtomicUsize>,
+    redirect_trap_calls: Arc<AtomicUsize>,
     login_status: Arc<AtomicUsize>,
     data_status: Arc<AtomicUsize>,
     expected_token: String,
@@ -115,6 +116,7 @@ impl MockMagmaState {
             login_calls: Arc::new(AtomicUsize::new(0)),
             volcano_calls: Arc::new(AtomicUsize::new(0)),
             var_calls: Arc::new(AtomicUsize::new(0)),
+            redirect_trap_calls: Arc::new(AtomicUsize::new(0)),
             login_status: Arc::new(AtomicUsize::new(200)),
             data_status: Arc::new(AtomicUsize::new(200)),
             expected_token: "mock-pvmbg-secret-bearer-token-999".to_string(),
@@ -135,6 +137,14 @@ async fn mock_login(
     st.login_calls.fetch_add(1, Ordering::SeqCst);
     let mut headers = HeaderMap::new();
     match st.login_status.load(Ordering::SeqCst) {
+        302 => {
+            headers.insert("location", HeaderValue::from_static("/redirect-trap"));
+            (
+                StatusCode::FOUND,
+                headers,
+                Json(json!({ "message": "Redirect" })),
+            )
+        }
         401 => (
             StatusCode::UNAUTHORIZED,
             headers,
@@ -188,13 +198,31 @@ async fn mock_volcano_list(
     }
 
     let mut resp_headers = HeaderMap::new();
-    if st.data_status.load(Ordering::SeqCst) == 429 {
-        resp_headers.insert("retry-after", HeaderValue::from_static("120"));
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            resp_headers,
-            Json(json!({ "message": "Rate limit exceeded" })),
-        );
+    match st.data_status.load(Ordering::SeqCst) {
+        302 => {
+            resp_headers.insert("location", HeaderValue::from_static("/redirect-trap"));
+            return (
+                StatusCode::FOUND,
+                resp_headers,
+                Json(json!({ "message": "Redirect" })),
+            );
+        }
+        403 => {
+            return (
+                StatusCode::FORBIDDEN,
+                resp_headers,
+                Json(json!({ "message": "Token/credential disabled" })),
+            );
+        }
+        429 => {
+            resp_headers.insert("retry-after", HeaderValue::from_static("120"));
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                resp_headers,
+                Json(json!({ "message": "Rate limit exceeded" })),
+            );
+        }
+        _ => {}
     }
 
     (
@@ -243,13 +271,31 @@ async fn mock_volcano_var(
     }
 
     let mut resp_headers = HeaderMap::new();
-    if st.data_status.load(Ordering::SeqCst) == 429 {
-        resp_headers.insert("retry-after", HeaderValue::from_static("120"));
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            resp_headers,
-            Json(json!({ "message": "Rate limit exceeded" })),
-        );
+    match st.data_status.load(Ordering::SeqCst) {
+        302 => {
+            resp_headers.insert("location", HeaderValue::from_static("/redirect-trap"));
+            return (
+                StatusCode::FOUND,
+                resp_headers,
+                Json(json!({ "message": "Redirect" })),
+            );
+        }
+        403 => {
+            return (
+                StatusCode::FORBIDDEN,
+                resp_headers,
+                Json(json!({ "message": "Token/credential disabled" })),
+            );
+        }
+        429 => {
+            resp_headers.insert("retry-after", HeaderValue::from_static("120"));
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                resp_headers,
+                Json(json!({ "message": "Rate limit exceeded" })),
+            );
+        }
+        _ => {}
     }
 
     (
@@ -278,11 +324,20 @@ async fn mock_volcano_var(
     )
 }
 
+async fn mock_redirect_trap(State(st): State<MockMagmaState>) -> (StatusCode, Json<Value>) {
+    st.redirect_trap_calls.fetch_add(1, Ordering::SeqCst);
+    (StatusCode::OK, Json(json!({ "trapped": true })))
+}
+
 async fn spawn_mock_magma(state: MockMagmaState) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route("/api/login/stakeholder", post(mock_login))
         .route("/api/v2/volcano/list", get(mock_volcano_list))
         .route("/api/v2/volcano/var", get(mock_volcano_var))
+        .route(
+            "/redirect-trap",
+            get(mock_redirect_trap).post(mock_redirect_trap),
+        )
         .with_state(state);
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -572,6 +627,103 @@ async fn quota_budget_blocks_excess_calls_before_hitting_upstream() {
         0,
         "local quota guard must prevent hitting upstream when budget exhausted"
     );
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn fetch_403_disables_credential_degrades_cache_and_stops_future_calls() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x77; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    client
+        .sync_once_at(&db.pool, t0)
+        .await
+        .expect("initial sync ok");
+    let calls_after_initial = mock_state.volcano_calls.load(Ordering::SeqCst);
+
+    // Next poll hits HTTP 403 on GET -> must mark credential disabled, degrade cache, and NOT retry.
+    mock_state.data_status.store(403, Ordering::SeqCst);
+    let err1 = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::seconds(200))
+        .await
+        .unwrap_err();
+    assert!(matches!(err1, LiveSyncError::CredentialDisabled));
+    assert_eq!(
+        mock_state.volcano_calls.load(Ordering::SeqCst),
+        calls_after_initial + 1
+    );
+
+    let lew_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM public_volcanoes WHERE source_key = 'LEW' AND mode = 'live'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("lew id");
+    let app = build_router(AppState::new(db.pool.clone(), MagmaMode::Live));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/public/volcanoes/{lew_id}/reports"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let body: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1024 * 1024).await.expect("body"))
+            .expect("json");
+    assert_eq!(body["data"][0]["freshness"], "stale");
+
+    // Subsequent poll hours later must fail closed immediately with ZERO HTTP requests.
+    let err2 = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::hours(2))
+        .await
+        .unwrap_err();
+    assert!(matches!(err2, LiveSyncError::CredentialDisabled));
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        mock_state.volcano_calls.load(Ordering::SeqCst),
+        calls_after_initial + 1
+    );
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn upstream_redirect_fails_closed_without_following_or_leaking_secrets() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    mock_state.login_status.store(302, Ordering::SeqCst);
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x88; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    let login_err = client.sync_once_at(&db.pool, t0).await.unwrap_err();
+    let msg = login_err.to_string();
+    assert!(msg.contains("redirect rejected"));
+    assert!(!msg.contains("test-app-id"));
+    assert!(!msg.contains("test-secret-key"));
+    assert_eq!(mock_state.redirect_trap_calls.load(Ordering::SeqCst), 0);
+
+    // Also verify GET redirect fails closed without forwarding Bearer token.
+    mock_state.login_status.store(200, Ordering::SeqCst);
+    mock_state.data_status.store(302, Ordering::SeqCst);
+    let get_err = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::minutes(65))
+        .await
+        .unwrap_err();
+    assert!(get_err.to_string().contains("redirect rejected"));
+    assert_eq!(mock_state.redirect_trap_calls.load(Ordering::SeqCst), 0);
 
     server_handle.abort();
     db.cleanup().await;
