@@ -1,0 +1,1984 @@
+use std::collections::HashSet;
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Transaction};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::{
+    api::{
+        cycles::{
+            append_inbox_item_tx, append_scoped_change_tx, format_utc, parse_cycle_mode,
+            InboxItemInput, ScopedChangeLogEntry,
+        },
+        envelope::{wrap_response, ApiEnvelope},
+    },
+    app_state::AppState,
+    error::AppError,
+    middleware::auth::ActiveMember,
+};
+
+#[derive(Debug, Serialize)]
+pub struct OperationDto {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub mode: String,
+    pub volcano_id: Uuid,
+    pub authority_ref: String,
+    pub authority_source: String,
+    pub authority_issued_at: String,
+    pub status: String,
+    pub version: i64,
+    pub created_at: String,
+    pub opened_at: Option<String>,
+    pub closed_at: Option<String>,
+    pub close_reason: Option<String>,
+    pub initial_targets_count: i64,
+    pub active_targets_count: i64,
+    pub site_ids: Vec<Uuid>,
+    pub preserved_open_help_requests: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListOperationsQuery {
+    pub mode: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateOperationRequest {
+    pub mode: Option<String>,
+    pub volcano_id: Uuid,
+    pub authority_ref: String,
+    pub authority_source: String,
+    pub authority_issued_at: String,
+    pub target_person_ids: Vec<Uuid>,
+    pub site_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransitionOperationRequest {
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmendTargetsRequest {
+    pub expected_version: i64,
+    pub action: String,
+    pub resident_id: Uuid,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OperationTargetsQuery {
+    pub status: Option<String>,
+    pub conflict_only: Option<bool>,
+    pub include_excluded: Option<bool>,
+    pub limit: Option<i64>,
+    pub cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OperationTargetProjectionDto {
+    pub operation_id: Uuid,
+    pub resident_id: Uuid,
+    pub display_name: String,
+    pub household_id: Uuid,
+    pub area_id: Uuid,
+    pub in_initial_snapshot: bool,
+    pub excluded_at: Option<String>,
+    pub status: String,
+    pub version: i64,
+    pub conflict: bool,
+    pub last_verified_observation_id: Option<Uuid>,
+    pub latest_report_observation_id: Option<Uuid>,
+    pub as_of: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct WhereaboutsQuery {
+    pub resident_id: Option<Uuid>,
+    pub kind: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WhereaboutsObservationDto {
+    pub id: Uuid,
+    pub operation_id: Uuid,
+    pub resident_id: Uuid,
+    pub kind: String,
+    pub site_id: Option<Uuid>,
+    pub area_id: Option<Uuid>,
+    pub method: String,
+    pub observer_id: Uuid,
+    pub event_id: Option<Uuid>,
+    pub evidence_ref: Option<String>,
+    pub observed_at: String,
+    pub received_at: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct StaysQuery {
+    pub active_only: Option<bool>,
+    pub site_id: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShelterStayDto {
+    pub id: Uuid,
+    pub operation_id: Uuid,
+    pub resident_id: Uuid,
+    pub site_id: Uuid,
+    pub arrival_observation_id: Uuid,
+    pub checkout_observation_id: Option<Uuid>,
+    pub opened_at: String,
+    pub checked_out_at: Option<String>,
+    pub conflict: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListVisitorsQuery {
+    pub mode: Option<String>,
+    pub operation_id: Option<Uuid>,
+    pub site_id: Option<Uuid>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VisitorDto {
+    pub id: Uuid,
+    pub community_id: Uuid,
+    pub operation_id: Option<Uuid>,
+    pub journal_id: Option<Uuid>,
+    pub site_id: Uuid,
+    pub minimal_label: String,
+    pub observation_code: String,
+    pub observer_id: Uuid,
+    pub event_id: Option<Uuid>,
+    pub observed_at: String,
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MatchVisitorRequest {
+    pub decision: String,
+    pub resident_id: Option<Uuid>,
+    pub reason: String,
+    pub amend_into_operation: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VisitorMatchDto {
+    pub id: Uuid,
+    pub visitor_id: Uuid,
+    pub status: String,
+    pub decision: String,
+    pub resident_id: Option<Uuid>,
+    pub target_amendment_id: Option<Uuid>,
+    pub reason: String,
+    pub decided_at: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OperationalMapQuery {
+    pub operation_id: Option<Uuid>,
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct MapAreaAggregateDto {
+    pub area_id: Uuid,
+    pub area_label: String,
+    pub total_targets: i64,
+    pub verified_shelter: i64,
+    pub verified_assembly: i64,
+    pub verified_other: i64,
+    pub reported_unverified: i64,
+    pub unknown: i64,
+    pub conflicts: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct MapSiteMarkerDto {
+    pub site_id: Uuid,
+    pub label: String,
+    pub kind: String,
+    pub state: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub coords_verified: bool,
+    pub capacity: Option<i32>,
+    pub verified_occupancy: i64,
+    pub unlisted_visitors_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OperationalMapData {
+    pub mode: String,
+    pub operation_id: Option<Uuid>,
+    pub as_of: String,
+    pub area_aggregates: Vec<MapAreaAggregateDto>,
+    pub sites: Vec<MapSiteMarkerDto>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct OperationRow {
+    id: Uuid,
+    community_id: Uuid,
+    mode: String,
+    volcano_id: Uuid,
+    authority_ref: String,
+    authority_source: String,
+    authority_issued_at: OffsetDateTime,
+    status: String,
+    version: i64,
+    created_at: OffsetDateTime,
+    opened_at: Option<OffsetDateTime>,
+    closed_at: Option<OffsetDateTime>,
+    close_reason: Option<String>,
+}
+
+async fn has_manage_operation_authority(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    mode: Option<&str>,
+    op_id: Option<Uuid>,
+) -> Result<bool, AppError> {
+    if member.is_desa_coordinator() {
+        return Ok(true);
+    }
+    member
+        .has_scoped_capability_exec(
+            &mut **tx,
+            "manage_operation",
+            mode,
+            member.area_id,
+            None,
+            op_id,
+        )
+        .await
+}
+
+async fn has_op_read_authority(
+    state: &AppState,
+    member: &ActiveMember,
+    mode: &str,
+    op_id: Uuid,
+) -> Result<bool, AppError> {
+    if member.role == "coordinator" {
+        return Ok(true);
+    }
+    if member.role == "volunteer" {
+        for cap in ["manage_operation", "verify_whereabouts", "manage_sites"] {
+            if member
+                .has_scoped_capability(
+                    &state.db,
+                    cap,
+                    Some(mode),
+                    member.area_id,
+                    None,
+                    Some(op_id),
+                )
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+        let has_op_task: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM tasks
+                WHERE community_id = $1
+                  AND operation_id = $2
+                  AND assignee_membership_id = $3
+                  AND status NOT IN ('CANCELLED')
+            )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op_id)
+        .bind(member.membership_id)
+        .fetch_one(&state.db)
+        .await?;
+        return Ok(has_op_task);
+    }
+    Ok(false)
+}
+
+async fn hydrate_operation_dto(
+    conn: &mut sqlx::PgConnection,
+    row: OperationRow,
+    preserved_open_help_requests: Option<i64>,
+) -> Result<OperationDto, AppError> {
+    let (initial_targets_count, active_targets_count): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*) FILTER (WHERE in_initial_snapshot)::BIGINT,
+            COUNT(*) FILTER (WHERE excluded_at IS NULL)::BIGINT
+        FROM operation_targets
+        WHERE operation_id = $1
+        "#,
+    )
+    .bind(row.id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let site_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT site_id FROM operation_sites WHERE operation_id = $1 ORDER BY site_id",
+    )
+    .bind(row.id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(OperationDto {
+        id: row.id,
+        community_id: row.community_id,
+        mode: row.mode,
+        volcano_id: row.volcano_id,
+        authority_ref: row.authority_ref,
+        authority_source: row.authority_source,
+        authority_issued_at: format_utc(row.authority_issued_at),
+        status: row.status,
+        version: row.version,
+        created_at: format_utc(row.created_at),
+        opened_at: row.opened_at.map(format_utc),
+        closed_at: row.closed_at.map(format_utc),
+        close_reason: row.close_reason,
+        initial_targets_count,
+        active_targets_count,
+        site_ids,
+        preserved_open_help_requests,
+    })
+}
+
+pub async fn list_operations(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListOperationsQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<OperationDto>>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Daftar operasi evakuasi hanya untuk petugas berwenang.".to_string(),
+        ));
+    }
+
+    let mode_filter = match query.mode.as_deref() {
+        Some(raw) => Some(parse_cycle_mode(Some(raw))?.to_string()),
+        None => None,
+    };
+    if let Some(st) = query.status.as_deref() {
+        if !matches!(st, "DRAFT" | "OPEN" | "CLOSED") {
+            return Err(AppError::InvalidInput(
+                "status operasi harus DRAFT, OPEN, atau CLOSED.".to_string(),
+            ));
+        }
+    }
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let rows = sqlx::query_as::<_, OperationRow>(
+        r#"
+        SELECT id, community_id, mode, volcano_id, authority_ref, authority_source,
+               authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        FROM operations
+        WHERE community_id = $1
+          AND ($2::TEXT IS NULL OR mode = $2)
+          AND ($3::TEXT IS NULL OR status = $3)
+        ORDER BY created_at DESC, id DESC
+        LIMIT $4
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode_filter)
+    .bind(&query.status)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut conn = state.db.acquire().await?;
+    let mut dtos = Vec::with_capacity(rows.len());
+    for row in rows {
+        if member.role == "coordinator"
+            || has_op_read_authority(&state, &member, &row.mode, row.id).await?
+        {
+            dtos.push(hydrate_operation_dto(&mut conn, row, None).await?);
+        }
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn create_operation(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Json(req): Json<CreateOperationRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<OperationDto>>), AppError> {
+    let mode = parse_cycle_mode(req.mode.as_deref())?;
+    let auth_ref = req.authority_ref.trim();
+    if auth_ref.is_empty() || auth_ref.chars().count() > 128 {
+        return Err(AppError::InvalidInput(
+            "authority_ref wajib diisi (1-128 karakter) sebelum membuat operasi.".to_string(),
+        ));
+    }
+    let auth_source = req.authority_source.trim();
+    if auth_source.is_empty() || auth_source.chars().count() > 120 {
+        return Err(AppError::InvalidInput(
+            "authority_source wajib diisi (1-120 karakter).".to_string(),
+        ));
+    }
+    let auth_issued_at =
+        OffsetDateTime::parse(req.authority_issued_at.trim(), &Rfc3339).map_err(|_| {
+            AppError::InvalidInput("authority_issued_at harus berformat RFC3339.".to_string())
+        })?;
+
+    if req.target_person_ids.is_empty() {
+        return Err(AppError::InvalidInput(
+            "target_person_ids tidak boleh kosong; pilih minimal satu warga sasaran.".to_string(),
+        ));
+    }
+
+    // Deduplicate target IDs preserving order
+    let mut seen_targets = HashSet::new();
+    let unique_targets: Vec<Uuid> = req
+        .target_person_ids
+        .into_iter()
+        .filter(|id| seen_targets.insert(*id))
+        .collect();
+
+    let mut seen_sites = HashSet::new();
+    let unique_sites: Vec<Uuid> = req
+        .site_ids
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| seen_sites.insert(*id))
+        .collect();
+
+    let mut tx = state.db.begin().await?;
+    if !has_manage_operation_authority(&mut tx, &member, Some(mode), None).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Hanya koordinator desa atau petugas dengan grant manage_operation yang berwenang membuat operasi."
+                .to_string(),
+        ));
+    }
+
+    let volcano_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM public_volcanoes WHERE id = $1 AND mode = $2)",
+    )
+    .bind(req.volcano_id)
+    .bind(state.magma_mode.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    if !volcano_exists {
+        return Err(AppError::InvalidInput(
+            "volcano_id tidak ditemukan pada katalog mode server saat ini.".to_string(),
+        ));
+    }
+
+    // Validate all sites belong to community
+    for site_id in &unique_sites {
+        let site_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sites WHERE community_id = $1 AND id = $2)",
+        )
+        .bind(member.community_id)
+        .bind(site_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !site_ok {
+            return Err(AppError::InvalidInput(format!(
+                "site_id {site_id} tidak ditemukan di komunitas ini."
+            )));
+        }
+    }
+
+    let op_id = Uuid::new_v4();
+    let op_row = sqlx::query_as::<_, OperationRow>(
+        r#"
+        INSERT INTO operations (
+            id, community_id, mode, volcano_id, authority_ref, authority_source,
+            authority_issued_at, status, version, created_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT', 1, $8)
+        RETURNING id, community_id, mode, volcano_id, authority_ref, authority_source,
+                  authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        "#,
+    )
+    .bind(op_id)
+    .bind(member.community_id)
+    .bind(mode)
+    .bind(req.volcano_id)
+    .bind(auth_ref)
+    .bind(auth_source)
+    .bind(auth_issued_at)
+    .bind(member.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    for site_id in &unique_sites {
+        sqlx::query(
+            "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+        )
+        .bind(member.community_id)
+        .bind(op_id)
+        .bind(site_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for res_id in &unique_targets {
+        let target_info: Option<(Uuid, Uuid)> = sqlx::query_as(
+            r#"
+            SELECT r.household_id, h.area_id
+            FROM residents r
+            JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+            WHERE r.community_id = $1 AND r.id = $2 AND r.active = TRUE
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(res_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some((hh_id, area_id)) = target_info else {
+            return Err(AppError::InvalidInput(format!(
+                "resident {res_id} tidak ditemukan atau tidak aktif di komunitas ini."
+            )));
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO operation_targets (
+                community_id, operation_id, resident_id, household_id_snapshot,
+                area_id_snapshot, in_initial_snapshot
+            )
+            VALUES ($1, $2, $3, $4, $5, TRUE)
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .bind(hh_id)
+        .bind(area_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO person_operation_state (community_id, operation_id, resident_id, status, version)
+            VALUES ($1, $2, $3, 'UNKNOWN', 1)
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode,
+            entity_kind: "operation",
+            entity_id: op_id,
+            op: "upsert",
+            entity_version: Some(1),
+            scope_area_id: None,
+            scope_operation_id: Some(op_id),
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'operation.create', 'operation', $4, $5, 'ok')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(op_id)
+    .bind(auth_ref)
+    .execute(&mut *tx)
+    .await?;
+
+    let dto = hydrate_operation_dto(&mut tx, op_row, None).await?;
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, mode, seq, "operation", None);
+
+    Ok((
+        StatusCode::CREATED,
+        Json(wrap_response(
+            dto,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn open_operation(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(op_id): Path<Uuid>,
+    Json(req): Json<TransitionOperationRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<OperationDto>>), AppError> {
+    if req.expected_version < 1 {
+        return Err(AppError::InvalidInput(
+            "expected_version minimal 1.".to_string(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 240 {
+        return Err(AppError::InvalidInput(
+            "reason wajib diisi (1-240 karakter).".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let op = sqlx::query_as::<_, OperationRow>(
+        r#"
+        SELECT id, community_id, mode, volcano_id, authority_ref, authority_source,
+               authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        FROM operations
+        WHERE community_id = $1 AND id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    if !has_manage_operation_authority(&mut tx, &member, Some(&op.mode), Some(op.id)).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang membuka operasi evakuasi ini.".to_string(),
+        ));
+    }
+
+    if op.version != req.expected_version {
+        return Err(AppError::Conflict(
+            "VERSION_CONFLICT",
+            "Versi operasi telah berubah; muat ulang sebelum membuka.".to_string(),
+        ));
+    }
+    if op.status != "DRAFT" {
+        return Err(AppError::Conflict(
+            "INVALID_OPERATION_STATE",
+            format!(
+                "Operasi berstatus '{}'; hanya DRAFT yang dapat dibuka.",
+                op.status
+            ),
+        ));
+    }
+
+    let other_open: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM operations WHERE community_id = $1 AND mode = $2 AND status = 'OPEN')",
+    )
+    .bind(member.community_id)
+    .bind(&op.mode)
+    .fetch_one(&mut *tx)
+    .await?;
+    if other_open {
+        return Err(AppError::Conflict(
+            "OPERATION_ALREADY_OPEN",
+            format!(
+                "Sudah ada operasi OPEN untuk mode '{}'; tutup operasi aktif terlebih dahulu.",
+                op.mode
+            ),
+        ));
+    }
+
+    let now = OffsetDateTime::now_utc();
+    let updated = sqlx::query_as::<_, OperationRow>(
+        r#"
+        UPDATE operations
+        SET status = 'OPEN',
+            opened_at = $2,
+            version = version + 1
+        WHERE id = $1
+        RETURNING id, community_id, mode, volcano_id, authority_ref, authority_source,
+                  authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        "#,
+    )
+    .bind(op.id)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let op_mode = updated.mode.clone();
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &op_mode,
+            entity_kind: "operation",
+            entity_id: op.id,
+            op: "upsert",
+            entity_version: Some(updated.version),
+            scope_area_id: None,
+            scope_operation_id: Some(op.id),
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    append_inbox_item_tx(
+        &mut tx,
+        InboxItemInput {
+            community_id: member.community_id,
+            mode: &op_mode,
+            kind: "operation_change",
+            audience_role: None,
+            audience_membership_id: None,
+            audience_area_id: None,
+            ref_entity_kind: "operation",
+            ref_entity_id: op.id,
+            change_seq: Some(seq),
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'operation.open', 'operation', $4, $5, 'ok')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(op.id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    let dto = hydrate_operation_dto(&mut tx, updated, None).await?;
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &op_mode, seq, "operation", None);
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dto,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn amend_operation_targets(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(op_id): Path<Uuid>,
+    Json(req): Json<AmendTargetsRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<OperationDto>>), AppError> {
+    if req.expected_version < 1 {
+        return Err(AppError::InvalidInput(
+            "expected_version minimal 1.".to_string(),
+        ));
+    }
+    if !matches!(req.action.as_str(), "ADD" | "EXCLUDE") {
+        return Err(AppError::InvalidInput(
+            "action harus 'ADD' atau 'EXCLUDE'.".to_string(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 240 {
+        return Err(AppError::InvalidInput(
+            "reason wajib diisi (1-240 karakter).".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let op = sqlx::query_as::<_, OperationRow>(
+        r#"
+        SELECT id, community_id, mode, volcano_id, authority_ref, authority_source,
+               authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        FROM operations
+        WHERE community_id = $1 AND id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    if !has_manage_operation_authority(&mut tx, &member, Some(&op.mode), Some(op.id)).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang mengubah target operasi.".to_string(),
+        ));
+    }
+
+    if op.version != req.expected_version {
+        return Err(AppError::Conflict(
+            "VERSION_CONFLICT",
+            "Versi operasi telah berubah; muat ulang sebelum mengubah target.".to_string(),
+        ));
+    }
+    if op.status == "CLOSED" {
+        return Err(AppError::Conflict(
+            "OPERATION_CLOSED",
+            "Operasi sudah ditutup dan targetnya tidak dapat diubah.".to_string(),
+        ));
+    }
+
+    let resident_info: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT r.household_id, h.area_id
+        FROM residents r
+        JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+        WHERE r.community_id = $1 AND r.id = $2
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(req.resident_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((hh_id, area_id)) = resident_info else {
+        return Err(AppError::NotFound);
+    };
+
+    if req.action == "ADD" {
+        let already_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operation_targets WHERE operation_id = $1 AND resident_id = $2 AND excluded_at IS NULL)",
+        )
+        .bind(op.id)
+        .bind(req.resident_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if already_active {
+            return Err(AppError::Conflict(
+                "TARGET_ALREADY_ACTIVE",
+                "Warga sudah tercatat sebagai target aktif operasi ini.".to_string(),
+            ));
+        }
+
+        sqlx::query(
+            r#"
+            INSERT INTO operation_targets (
+                community_id, operation_id, resident_id, household_id_snapshot,
+                area_id_snapshot, in_initial_snapshot, excluded_at
+            )
+            VALUES ($1, $2, $3, $4, $5, FALSE, NULL)
+            ON CONFLICT (operation_id, resident_id) DO UPDATE SET excluded_at = NULL
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op.id)
+        .bind(req.resident_id)
+        .bind(hh_id)
+        .bind(area_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO person_operation_state (community_id, operation_id, resident_id, status, version)
+            VALUES ($1, $2, $3, 'UNKNOWN', 1)
+            ON CONFLICT (operation_id, resident_id) DO NOTHING
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op.id)
+        .bind(req.resident_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        let updated_rows = sqlx::query(
+            r#"
+            UPDATE operation_targets
+            SET excluded_at = NOW()
+            WHERE operation_id = $1 AND resident_id = $2 AND excluded_at IS NULL
+            "#,
+        )
+        .bind(op.id)
+        .bind(req.resident_id)
+        .execute(&mut *tx)
+        .await?;
+        if updated_rows.rows_affected() == 0 {
+            return Err(AppError::Conflict(
+                "TARGET_NOT_ACTIVE",
+                "Warga tidak sedang aktif pada daftar target operasi ini.".to_string(),
+            ));
+        }
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO target_amendments (id, community_id, operation_id, resident_id, action, reason, actor_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(op.id)
+    .bind(req.resident_id)
+    .bind(&req.action)
+    .bind(reason)
+    .bind(member.account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let updated = sqlx::query_as::<_, OperationRow>(
+        r#"
+        UPDATE operations
+        SET version = version + 1
+        WHERE id = $1
+        RETURNING id, community_id, mode, volcano_id, authority_ref, authority_source,
+                  authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        "#,
+    )
+    .bind(op.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let op_mode = updated.mode.clone();
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &op_mode,
+            entity_kind: "operation",
+            entity_id: op.id,
+            op: "upsert",
+            entity_version: Some(updated.version),
+            scope_area_id: Some(area_id),
+            scope_operation_id: Some(op.id),
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'operation.amend_target', 'operation', $4, $5, 'ok')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(op.id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    let dto = hydrate_operation_dto(&mut tx, updated, None).await?;
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &op_mode, seq, "operation", None);
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dto,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn close_operation(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(op_id): Path<Uuid>,
+    Json(req): Json<TransitionOperationRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<OperationDto>>), AppError> {
+    if req.expected_version < 1 {
+        return Err(AppError::InvalidInput(
+            "expected_version minimal 1.".to_string(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 240 {
+        return Err(AppError::InvalidInput(
+            "reason penutupan operasi wajib diisi (1-240 karakter).".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let op = sqlx::query_as::<_, OperationRow>(
+        r#"
+        SELECT id, community_id, mode, volcano_id, authority_ref, authority_source,
+               authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        FROM operations
+        WHERE community_id = $1 AND id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    if !has_manage_operation_authority(&mut tx, &member, Some(&op.mode), Some(op.id)).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang menutup operasi evakuasi ini.".to_string(),
+        ));
+    }
+
+    if op.version != req.expected_version {
+        return Err(AppError::Conflict(
+            "VERSION_CONFLICT",
+            "Versi operasi telah berubah; muat ulang sebelum menutup.".to_string(),
+        ));
+    }
+    if op.status != "OPEN" {
+        return Err(AppError::Conflict(
+            "INVALID_OPERATION_STATE",
+            format!(
+                "Hanya operasi OPEN yang dapat ditutup (saat ini '{}').",
+                op.status
+            ),
+        ));
+    }
+
+    let now = OffsetDateTime::now_utc();
+    let updated = sqlx::query_as::<_, OperationRow>(
+        r#"
+        UPDATE operations
+        SET status = 'CLOSED',
+            closed_at = $2,
+            close_reason = $3,
+            version = version + 1
+        WHERE id = $1
+        RETURNING id, community_id, mode, volcano_id, authority_ref, authority_source,
+                  authority_issued_at, status, version, created_at, opened_at, closed_at, close_reason
+        "#,
+    )
+    .bind(op.id)
+    .bind(now)
+    .bind(reason)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Preserve unresolved help_requests untouched (T43: operation close NEVER auto-resolves help).
+    let open_help_requests: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM help_requests WHERE community_id = $1 AND mode = $2 AND status = 'OPEN'",
+    )
+    .bind(member.community_id)
+    .bind(&updated.mode)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let op_mode = updated.mode.clone();
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &op_mode,
+            entity_kind: "operation",
+            entity_id: op.id,
+            op: "upsert",
+            entity_version: Some(updated.version),
+            scope_area_id: None,
+            scope_operation_id: Some(op.id),
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    append_inbox_item_tx(
+        &mut tx,
+        InboxItemInput {
+            community_id: member.community_id,
+            mode: &op_mode,
+            kind: "operation_change",
+            audience_role: None,
+            audience_membership_id: None,
+            audience_area_id: None,
+            ref_entity_kind: "operation",
+            ref_entity_id: op.id,
+            change_seq: Some(seq),
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'operation.close', 'operation', $4, $5, 'ok')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(op.id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    let dto = hydrate_operation_dto(&mut tx, updated, Some(open_help_requests)).await?;
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &op_mode, seq, "operation", None);
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dto,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct TargetProjectionRow {
+    operation_id: Uuid,
+    resident_id: Uuid,
+    display_name: String,
+    household_id_snapshot: Uuid,
+    area_id_snapshot: Uuid,
+    in_initial_snapshot: bool,
+    excluded_at: Option<OffsetDateTime>,
+    status: String,
+    version: i64,
+    conflict: bool,
+    last_verified_observation_id: Option<Uuid>,
+    latest_report_observation_id: Option<Uuid>,
+    as_of: OffsetDateTime,
+}
+
+pub async fn list_operation_targets(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(op_id): Path<Uuid>,
+    Query(query): Query<OperationTargetsQuery>,
+) -> Result<
+    (
+        StatusCode,
+        Json<ApiEnvelope<Vec<OperationTargetProjectionDto>>>,
+    ),
+    AppError,
+> {
+    let op_mode: Option<String> =
+        sqlx::query_scalar("SELECT mode FROM operations WHERE community_id = $1 AND id = $2")
+            .bind(member.community_id)
+            .bind(op_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+    let Some(mode) = op_mode else {
+        return Err(AppError::NotFound);
+    };
+
+    if !has_op_read_authority(&state, &member, &mode, op_id).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang melihat daftar target operasi.".to_string(),
+        ));
+    }
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = query.cursor.unwrap_or(0).max(0);
+    let area_scope = if member.is_desa_coordinator()
+        || member
+            .has_scoped_capability(
+                &state.db,
+                "manage_operation",
+                Some(&mode),
+                None,
+                None,
+                Some(op_id),
+            )
+            .await?
+        || member
+            .has_scoped_capability(
+                &state.db,
+                "verify_whereabouts",
+                Some(&mode),
+                None,
+                None,
+                Some(op_id),
+            )
+            .await?
+    {
+        None
+    } else {
+        member.area_id
+    };
+
+    let rows = sqlx::query_as::<_, TargetProjectionRow>(
+        r#"
+        SELECT ot.operation_id, ot.resident_id, r.display_name,
+               ot.household_id_snapshot, ot.area_id_snapshot, ot.in_initial_snapshot,
+               ot.excluded_at, pos.status, pos.version, pos.conflict,
+               pos.last_verified_observation_id, pos.latest_report_observation_id, pos.as_of
+        FROM operation_targets ot
+        JOIN residents r ON r.community_id = ot.community_id AND r.id = ot.resident_id
+        JOIN person_operation_state pos
+          ON pos.operation_id = ot.operation_id AND pos.resident_id = ot.resident_id
+        WHERE ot.community_id = $1
+          AND ot.operation_id = $2
+          AND ($3::UUID IS NULL OR ot.area_id_snapshot = $3)
+          AND ($4::BOOL = TRUE OR ot.excluded_at IS NULL)
+          AND ($5::TEXT IS NULL OR pos.status = $5)
+          AND ($6::BOOL IS NOT TRUE OR pos.conflict = TRUE)
+        ORDER BY r.display_name ASC, ot.resident_id ASC
+        LIMIT $7 OFFSET $8
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(area_scope)
+    .bind(query.include_excluded.unwrap_or(false))
+    .bind(&query.status)
+    .bind(query.conflict_only.unwrap_or(false))
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos: Vec<OperationTargetProjectionDto> = rows
+        .into_iter()
+        .map(|r| OperationTargetProjectionDto {
+            operation_id: r.operation_id,
+            resident_id: r.resident_id,
+            display_name: r.display_name,
+            household_id: r.household_id_snapshot,
+            area_id: r.area_id_snapshot,
+            in_initial_snapshot: r.in_initial_snapshot,
+            excluded_at: r.excluded_at.map(format_utc),
+            status: r.status,
+            version: r.version,
+            conflict: r.conflict,
+            last_verified_observation_id: r.last_verified_observation_id,
+            latest_report_observation_id: r.latest_report_observation_id,
+            as_of: format_utc(r.as_of),
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct WhereaboutsRow {
+    id: Uuid,
+    operation_id: Uuid,
+    resident_id: Uuid,
+    kind: String,
+    site_id: Option<Uuid>,
+    area_id: Option<Uuid>,
+    method: String,
+    observer_id: Uuid,
+    event_id: Option<Uuid>,
+    evidence_ref: Option<String>,
+    observed_at: OffsetDateTime,
+    received_at: OffsetDateTime,
+}
+
+pub async fn list_operation_whereabouts(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(op_id): Path<Uuid>,
+    Query(query): Query<WhereaboutsQuery>,
+) -> Result<
+    (
+        StatusCode,
+        Json<ApiEnvelope<Vec<WhereaboutsObservationDto>>>,
+    ),
+    AppError,
+> {
+    let op_mode: Option<String> =
+        sqlx::query_scalar("SELECT mode FROM operations WHERE community_id = $1 AND id = $2")
+            .bind(member.community_id)
+            .bind(op_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(mode) = op_mode else {
+        return Err(AppError::NotFound);
+    };
+
+    if !has_op_read_authority(&state, &member, &mode, op_id).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang melihat riwayat keberadaan warga.".to_string(),
+        ));
+    }
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let area_scope = if member.is_desa_coordinator() {
+        None
+    } else {
+        member.area_id
+    };
+
+    let rows = sqlx::query_as::<_, WhereaboutsRow>(
+        r#"
+        SELECT w.id, w.operation_id, w.resident_id, w.kind, w.site_id, w.area_id,
+               w.method, w.observer_id, w.event_id, w.evidence_ref, w.observed_at, w.received_at
+        FROM whereabouts_observations w
+        JOIN operation_targets ot
+          ON ot.operation_id = w.operation_id AND ot.resident_id = w.resident_id
+        WHERE w.community_id = $1
+          AND w.operation_id = $2
+          AND ($3::UUID IS NULL OR ot.area_id_snapshot = $3)
+          AND ($4::UUID IS NULL OR w.resident_id = $4)
+          AND ($5::TEXT IS NULL OR w.kind = $5)
+        ORDER BY w.observed_at DESC, w.received_at DESC, w.id DESC
+        LIMIT $6
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(area_scope)
+    .bind(query.resident_id)
+    .bind(&query.kind)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos: Vec<WhereaboutsObservationDto> = rows
+        .into_iter()
+        .map(|r| WhereaboutsObservationDto {
+            id: r.id,
+            operation_id: r.operation_id,
+            resident_id: r.resident_id,
+            kind: r.kind,
+            site_id: r.site_id,
+            area_id: r.area_id,
+            method: r.method,
+            observer_id: r.observer_id,
+            event_id: r.event_id,
+            evidence_ref: r.evidence_ref,
+            observed_at: format_utc(r.observed_at),
+            received_at: format_utc(r.received_at),
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ShelterStayRow {
+    id: Uuid,
+    operation_id: Uuid,
+    resident_id: Uuid,
+    site_id: Uuid,
+    arrival_observation_id: Uuid,
+    checkout_observation_id: Option<Uuid>,
+    opened_at: OffsetDateTime,
+    checked_out_at: Option<OffsetDateTime>,
+    conflict: bool,
+}
+
+pub async fn list_operation_stays(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(op_id): Path<Uuid>,
+    Query(query): Query<StaysQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<ShelterStayDto>>>), AppError> {
+    let op_mode: Option<String> =
+        sqlx::query_scalar("SELECT mode FROM operations WHERE community_id = $1 AND id = $2")
+            .bind(member.community_id)
+            .bind(op_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(mode) = op_mode else {
+        return Err(AppError::NotFound);
+    };
+
+    if !has_op_read_authority(&state, &member, &mode, op_id).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang melihat data tinggal di posko.".to_string(),
+        ));
+    }
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let rows = sqlx::query_as::<_, ShelterStayRow>(
+        r#"
+        SELECT ss.id, ss.operation_id, ss.resident_id, ss.site_id,
+               ss.arrival_observation_id, ss.checkout_observation_id,
+               ss.opened_at, ss.checked_out_at,
+               COALESCE(pos.conflict, FALSE) AS conflict
+        FROM shelter_stays ss
+        LEFT JOIN person_operation_state pos
+          ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
+        WHERE ss.community_id = $1
+          AND ss.operation_id = $2
+          AND ($3::BOOL IS NOT TRUE OR ss.checked_out_at IS NULL)
+          AND ($4::UUID IS NULL OR ss.site_id = $4)
+        ORDER BY ss.opened_at DESC, ss.id DESC
+        LIMIT $5
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(query.active_only.unwrap_or(false))
+    .bind(query.site_id)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos: Vec<ShelterStayDto> = rows
+        .into_iter()
+        .map(|r| ShelterStayDto {
+            id: r.id,
+            operation_id: r.operation_id,
+            resident_id: r.resident_id,
+            site_id: r.site_id,
+            arrival_observation_id: r.arrival_observation_id,
+            checkout_observation_id: r.checkout_observation_id,
+            opened_at: format_utc(r.opened_at),
+            checked_out_at: r.checked_out_at.map(format_utc),
+            conflict: r.conflict,
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct VisitorRow {
+    id: Uuid,
+    community_id: Uuid,
+    operation_id: Option<Uuid>,
+    journal_id: Option<Uuid>,
+    site_id: Uuid,
+    minimal_label: String,
+    observation_code: String,
+    observer_id: Uuid,
+    event_id: Option<Uuid>,
+    observed_at: OffsetDateTime,
+    status: String,
+}
+
+pub async fn list_visitors(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListVisitorsQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<VisitorDto>>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Daftar tamu/pendatang tidak tercatat hanya untuk petugas berwenang.".to_string(),
+        ));
+    }
+    if member.role == "volunteer" {
+        let mode_str = query.mode.as_deref().unwrap_or("operational");
+        let mut allowed = false;
+        for cap in [
+            "verify_whereabouts",
+            "contingency_record",
+            "manage_operation",
+            "review_conflict",
+        ] {
+            if member
+                .has_scoped_capability(
+                    &state.db,
+                    cap,
+                    Some(mode_str),
+                    member.area_id,
+                    query.site_id,
+                    query.operation_id,
+                )
+                .await?
+            {
+                allowed = true;
+                break;
+            }
+        }
+        if !allowed {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak memiliki grant posko/operasi untuk melihat daftar tamu.".to_string(),
+            ));
+        }
+    }
+
+    let mode = parse_cycle_mode(query.mode.as_deref())?;
+    if let Some(st) = query.status.as_deref() {
+        if !matches!(st, "UNMATCHED" | "MATCHED" | "NO_MATCH") {
+            return Err(AppError::InvalidInput(
+                "status tamu harus UNMATCHED, MATCHED, atau NO_MATCH.".to_string(),
+            ));
+        }
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+
+    let rows = sqlx::query_as::<_, VisitorRow>(
+        r#"
+        SELECT v.id, v.community_id, v.operation_id, v.journal_id, v.site_id,
+               v.minimal_label, v.observation_code, v.observer_id, v.event_id,
+               v.observed_at, v.status
+        FROM visitors v
+        LEFT JOIN operations op ON op.community_id = v.community_id AND op.id = v.operation_id
+        WHERE v.community_id = $1
+          AND COALESCE(op.mode, 'operational') = $2
+          AND ($3::UUID IS NULL OR v.operation_id = $3)
+          AND ($4::UUID IS NULL OR v.site_id = $4)
+          AND ($5::TEXT IS NULL OR v.status = $5)
+        ORDER BY v.observed_at DESC, v.id DESC
+        LIMIT $6
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(mode)
+    .bind(query.operation_id)
+    .bind(query.site_id)
+    .bind(&query.status)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos: Vec<VisitorDto> = rows
+        .into_iter()
+        .map(|r| VisitorDto {
+            id: r.id,
+            community_id: r.community_id,
+            operation_id: r.operation_id,
+            journal_id: r.journal_id,
+            site_id: r.site_id,
+            minimal_label: r.minimal_label,
+            observation_code: r.observation_code,
+            observer_id: r.observer_id,
+            event_id: r.event_id,
+            observed_at: format_utc(r.observed_at),
+            status: r.status,
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn match_visitor(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(visitor_id): Path<Uuid>,
+    Json(req): Json<MatchVisitorRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<VisitorMatchDto>>), AppError> {
+    if !matches!(req.decision.as_str(), "MATCH" | "NO_MATCH") {
+        return Err(AppError::InvalidInput(
+            "decision harus 'MATCH' atau 'NO_MATCH'.".to_string(),
+        ));
+    }
+    if req.decision == "MATCH" && req.resident_id.is_none() {
+        return Err(AppError::InvalidInput(
+            "resident_id wajib diisi ketika decision = 'MATCH'.".to_string(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 240 {
+        return Err(AppError::InvalidInput(
+            "reason wajib diisi (1-240 karakter).".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let visitor = sqlx::query_as::<_, VisitorRow>(
+        r#"
+        SELECT id, community_id, operation_id, journal_id, site_id, minimal_label,
+               observation_code, observer_id, event_id, observed_at, status
+        FROM visitors
+        WHERE community_id = $1 AND id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(visitor_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let mut change_mode = "operational".to_string();
+
+    if let Some(op_id) = visitor.operation_id {
+        if let Some(m) =
+            sqlx::query_scalar::<_, String>("SELECT mode FROM operations WHERE id = $1")
+                .bind(op_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        {
+            change_mode = m;
+        }
+    }
+
+    let authorized = member.is_desa_coordinator()
+        || member
+            .has_scoped_capability_exec(
+                &mut *tx,
+                "review_conflict",
+                Some(&change_mode),
+                member.area_id,
+                Some(visitor.site_id),
+                visitor.operation_id,
+            )
+            .await?
+        || member
+            .has_scoped_capability_exec(
+                &mut *tx,
+                "manage_operation",
+                Some(&change_mode),
+                member.area_id,
+                Some(visitor.site_id),
+                visitor.operation_id,
+            )
+            .await?;
+    if !authorized {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang memverifikasi kecocokan tamu/pendatang.".to_string(),
+        ));
+    }
+
+    if visitor.status != "UNMATCHED" {
+        return Err(AppError::Conflict(
+            "VISITOR_ALREADY_DECIDED",
+            format!("Tamu sudah diproses dengan status '{}'.", visitor.status),
+        ));
+    }
+
+    let mut target_amendment_id = None;
+
+    if let Some(res_id) = req.resident_id {
+        let res_info: Option<(Uuid, Uuid)> = sqlx::query_as(
+            r#"
+            SELECT r.household_id, h.area_id
+            FROM residents r
+            JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+            WHERE r.community_id = $1 AND r.id = $2
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(res_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some((hh_id, area_id)) = res_info else {
+            return Err(AppError::NotFound);
+        };
+
+        // Only amend into operation_targets when explicitly requested (amend_into_operation=true)
+        if req.decision == "MATCH" && req.amend_into_operation.unwrap_or(false) {
+            if let Some(op_id) = visitor.operation_id {
+                let already_target: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM operation_targets WHERE operation_id = $1 AND resident_id = $2 AND excluded_at IS NULL)",
+                )
+                .bind(op_id)
+                .bind(res_id)
+                .fetch_one(&mut *tx)
+                .await?;
+
+                if !already_target {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO operation_targets (
+                            community_id, operation_id, resident_id, household_id_snapshot,
+                            area_id_snapshot, in_initial_snapshot, excluded_at
+                        )
+                        VALUES ($1, $2, $3, $4, $5, FALSE, NULL)
+                        ON CONFLICT (operation_id, resident_id) DO UPDATE SET excluded_at = NULL
+                        "#,
+                    )
+                    .bind(member.community_id)
+                    .bind(op_id)
+                    .bind(res_id)
+                    .bind(hh_id)
+                    .bind(area_id)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    sqlx::query(
+                        r#"
+                        INSERT INTO person_operation_state (community_id, operation_id, resident_id, status, version)
+                        VALUES ($1, $2, $3, 'UNKNOWN', 1)
+                        ON CONFLICT (operation_id, resident_id) DO NOTHING
+                        "#,
+                    )
+                    .bind(member.community_id)
+                    .bind(op_id)
+                    .bind(res_id)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    let amend_id = Uuid::new_v4();
+                    sqlx::query(
+                        r#"
+                        INSERT INTO target_amendments (id, community_id, operation_id, resident_id, action, reason, actor_id)
+                        VALUES ($1, $2, $3, $4, 'ADD', $5, $6)
+                        "#,
+                    )
+                    .bind(amend_id)
+                    .bind(member.community_id)
+                    .bind(op_id)
+                    .bind(res_id)
+                    .bind(reason)
+                    .bind(member.account_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    target_amendment_id = Some(amend_id);
+                }
+            }
+        }
+    }
+
+    let new_status = if req.decision == "MATCH" {
+        "MATCHED"
+    } else {
+        "NO_MATCH"
+    };
+    sqlx::query("UPDATE visitors SET status = $2 WHERE id = $1")
+        .bind(visitor.id)
+        .bind(new_status)
+        .execute(&mut *tx)
+        .await?;
+
+    let match_id = Uuid::new_v4();
+    let now = OffsetDateTime::now_utc();
+    sqlx::query(
+        r#"
+        INSERT INTO visitor_matches (id, visitor_id, resident_id, decision, reason, reviewer_id, target_amendment_id, decided_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "#,
+    )
+    .bind(match_id)
+    .bind(visitor.id)
+    .bind(req.resident_id)
+    .bind(&req.decision)
+    .bind(reason)
+    .bind(member.account_id)
+    .bind(target_amendment_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &change_mode,
+            entity_kind: "visitor",
+            entity_id: visitor.id,
+            op: "upsert",
+            entity_version: Some(1),
+            scope_area_id: None,
+            scope_operation_id: visitor.operation_id,
+            scope_site_id: Some(visitor.site_id),
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'visitor.match', 'visitor', $4, $5, 'ok')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(visitor.id)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    state.notify_invalidate(member.community_id, &change_mode, seq, "visitor", None);
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            VisitorMatchDto {
+                id: match_id,
+                visitor_id: visitor.id,
+                status: new_status.to_string(),
+                decision: req.decision,
+                resident_id: req.resident_id,
+                target_amendment_id,
+                reason: reason.to_string(),
+                decided_at: format_utc(now),
+            },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+pub async fn get_operational_map(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<OperationalMapQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<OperationalMapData>>), AppError> {
+    let mode = parse_cycle_mode(query.mode.as_deref())?;
+    let active_op_id = match query.operation_id {
+        Some(id) => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM operations WHERE community_id = $1 AND mode = $2 AND id = $3)",
+            )
+            .bind(member.community_id)
+            .bind(mode)
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+            if !exists {
+                return Err(AppError::NotFound);
+            }
+            Some(id)
+        }
+        None => {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM operations WHERE community_id = $1 AND mode = $2 AND status = 'OPEN' LIMIT 1",
+            )
+            .bind(member.community_id)
+            .bind(mode)
+            .fetch_optional(&state.db)
+            .await?
+        }
+    };
+
+    let area_aggregates = if let Some(op_id) = active_op_id {
+        let area_scope = if member.is_desa_coordinator() {
+            None
+        } else {
+            member.area_id
+        };
+        sqlx::query_as::<_, MapAreaAggregateDto>(
+            r#"
+            SELECT
+                a.id AS area_id,
+                a.label AS area_label,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL)::BIGINT AS total_targets,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL AND COALESCE(pos.conflict, FALSE) = FALSE AND pos.status = 'VERIFIED_SHELTER')::BIGINT AS verified_shelter,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL AND COALESCE(pos.conflict, FALSE) = FALSE AND pos.status = 'VERIFIED_ASSEMBLY')::BIGINT AS verified_assembly,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL AND COALESCE(pos.conflict, FALSE) = FALSE AND pos.status IN ('VERIFIED_DEPARTED', 'VERIFIED_ELSEWHERE', 'VERIFIED_CHECKED_OUT', 'VERIFIED_RETURNED'))::BIGINT AS verified_other,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL AND COALESCE(pos.conflict, FALSE) = FALSE AND pos.status LIKE 'REPORTED_%')::BIGINT AS reported_unverified,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL AND COALESCE(pos.conflict, FALSE) = FALSE AND COALESCE(pos.status, 'UNKNOWN') = 'UNKNOWN')::BIGINT AS unknown,
+                COUNT(*) FILTER (WHERE ot.excluded_at IS NULL AND COALESCE(pos.conflict, FALSE) = TRUE)::BIGINT AS conflicts
+            FROM operation_targets ot
+            JOIN areas a ON a.community_id = ot.community_id AND a.id = ot.area_id_snapshot
+            LEFT JOIN person_operation_state pos
+              ON pos.operation_id = ot.operation_id AND pos.resident_id = ot.resident_id
+            WHERE ot.community_id = $1
+              AND ot.operation_id = $2
+              AND ($3::UUID IS NULL OR ot.area_id_snapshot = $3)
+            GROUP BY a.id, a.label
+            ORDER BY a.label ASC
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op_id)
+        .bind(area_scope)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let sites = sqlx::query_as::<_, MapSiteMarkerDto>(
+        r#"
+        SELECT
+            s.id AS site_id,
+            s.label,
+            s.kind,
+            s.state,
+            s.latitude AS lat,
+            s.longitude AS lon,
+            s.coords_verified,
+            s.capacity,
+            COALESCE((
+                SELECT COUNT(*)::BIGINT
+                FROM shelter_stays ss
+                JOIN operations op ON op.community_id = ss.community_id AND op.id = ss.operation_id
+                LEFT JOIN person_operation_state pos
+                  ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
+                WHERE ss.community_id = s.community_id
+                  AND ss.site_id = s.id
+                  AND ss.checked_out_at IS NULL
+                  AND COALESCE(pos.conflict, FALSE) = FALSE
+                  AND op.mode = $2
+                  AND ($3::UUID IS NULL OR ss.operation_id = $3)
+            ), 0) AS verified_occupancy,
+            COALESCE((
+                SELECT COUNT(*)::BIGINT
+                FROM visitors v
+                LEFT JOIN operations op ON op.community_id = v.community_id AND op.id = v.operation_id
+                WHERE v.community_id = s.community_id
+                  AND v.site_id = s.id
+                  AND v.status = 'UNMATCHED'
+                  AND COALESCE(op.mode, 'operational') = $2
+                  AND ($3::UUID IS NULL OR v.operation_id = $3)
+            ), 0) AS unlisted_visitors_count
+        FROM sites s
+        WHERE s.community_id = $1
+          AND (s.public_visible = TRUE OR $4 = 'coordinator')
+        ORDER BY s.label ASC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(mode)
+    .bind(active_op_id)
+    .bind(&member.role)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            OperationalMapData {
+                mode: mode.to_string(),
+                operation_id: active_op_id,
+                as_of: format_utc(OffsetDateTime::now_utc()),
+                area_aggregates,
+                sites,
+            },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}

@@ -308,6 +308,97 @@ async fn hydrate_projection(
             .fetch_optional(&state.db)
             .await?
         }
+        "site" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'id', id,
+                    'community_id', community_id,
+                    'kind', kind,
+                    'label', label,
+                    'state', state,
+                    'capacity', capacity,
+                    'public_visible', public_visible,
+                    'version', version,
+                    'reviewed_at', reviewed_at
+                )
+                FROM sites
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        "operation" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'id', id,
+                    'community_id', community_id,
+                    'mode', mode,
+                    'volcano_id', volcano_id,
+                    'authority_ref', authority_ref,
+                    'status', status,
+                    'version', version,
+                    'opened_at', opened_at,
+                    'closed_at', closed_at
+                )
+                FROM operations
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        "person_operation_state" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'operation_id', operation_id,
+                    'resident_id', resident_id,
+                    'status', status,
+                    'version', version,
+                    'conflict', conflict,
+                    'last_verified_observation_id', last_verified_observation_id,
+                    'latest_report_observation_id', latest_report_observation_id,
+                    'as_of', as_of
+                )
+                FROM person_operation_state
+                WHERE community_id = $1 AND resident_id = $2
+                ORDER BY as_of DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        "visitor" => {
+            sqlx::query_scalar(
+                r#"
+                SELECT jsonb_build_object(
+                    'id', id,
+                    'operation_id', operation_id,
+                    'site_id', site_id,
+                    'minimal_label', minimal_label,
+                    'observation_code', observation_code,
+                    'status', status,
+                    'observed_at', observed_at
+                )
+                FROM visitors
+                WHERE community_id = $1 AND id = $2
+                "#,
+            )
+            .bind(community_id)
+            .bind(entity_id)
+            .fetch_optional(&state.db)
+            .await?
+        }
         _ => None,
     };
 

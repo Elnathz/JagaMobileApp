@@ -9,7 +9,7 @@ pub mod middleware;
 pub mod sync;
 
 use axum::{
-    routing::{get, post},
+    routing::{get, patch, post},
     Router,
 };
 use tower_http::{
@@ -31,6 +31,11 @@ use crate::{
         dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
         health::{health, ready},
+        operations::{
+            amend_operation_targets, close_operation, create_operation, get_operational_map,
+            list_operation_stays, list_operation_targets, list_operation_whereabouts,
+            list_operations, list_visitors, match_visitor, open_operation,
+        },
         public::{list_public_volcanoes, list_volcano_reports},
         realtime::{list_inbox, mark_inbox_read, stream_events},
         road_reports::{create_road_report, list_road_reports, verify_road_report},
@@ -40,6 +45,7 @@ use crate::{
             override_resident_priority, upsert_resident_need,
         },
         routing::{calculate_public_route, get_public_roads},
+        sites::{create_site, get_site_occupancy, list_public_sites, list_sites, patch_site},
         sync::{pull_sync_changes, submit_sync_events},
         sync_pull::pull_sync_projections,
     },
@@ -108,6 +114,31 @@ pub fn build_router(state: AppState) -> Router {
             get(list_road_reports).post(create_road_report),
         )
         .route("/api/v1/road-reports/{id}/verify", post(verify_road_report))
+        .route("/api/v1/sites", get(list_sites).post(create_site))
+        .route("/api/v1/sites/{id}", patch(patch_site))
+        .route("/api/v1/sites/{id}/occupancy", get(get_site_occupancy))
+        .route(
+            "/api/v1/operations",
+            get(list_operations).post(create_operation),
+        )
+        .route("/api/v1/operations/{id}/open", post(open_operation))
+        .route(
+            "/api/v1/operations/{id}/amend-targets",
+            post(amend_operation_targets),
+        )
+        .route("/api/v1/operations/{id}/close", post(close_operation))
+        .route(
+            "/api/v1/operations/{id}/targets",
+            get(list_operation_targets),
+        )
+        .route(
+            "/api/v1/operations/{id}/whereabouts",
+            get(list_operation_whereabouts),
+        )
+        .route("/api/v1/operations/{id}/stays", get(list_operation_stays))
+        .route("/api/v1/visitors", get(list_visitors))
+        .route("/api/v1/visitors/{id}/match", post(match_visitor))
+        .route("/api/v1/map/operational", get(get_operational_map))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()
@@ -127,6 +158,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/public/routes/calculate",
             post(calculate_public_route),
         )
+        .route("/api/v1/public/sites", get(list_public_sites))
         .merge(admin_auth_routes)
         .merge(sync_event_routes)
         .with_state(state)
