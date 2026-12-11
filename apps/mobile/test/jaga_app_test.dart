@@ -1,15 +1,208 @@
+import 'dart:async';
+
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
+import 'package:jaga_mobile/app/state/app_controller.dart';
+import 'package:jaga_mobile/app/theme/jaga_theme.dart';
+import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
+import 'package:jaga_mobile/core/errors/app_result.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _wrapApp(FakeJagaRepository repo) {
-  return ProviderScope(child: JagaApp(repository: repo, skipSplash: true));
+Widget _wrapApp(
+  FakeJagaRepository repo, {
+  PasswordChangeHandler? passwordChangeHandler,
+  bool onlineTiles = false,
+}) {
+  return ProviderScope(
+    child: JagaApp(
+      repository: repo,
+      passwordChangeHandler: passwordChangeHandler,
+      skipSplash: true,
+      enableOnlineMapTiles: onlineTiles,
+    ),
+  );
+}
+
+class _MapSitesRepository extends FakeJagaRepository {
+  _MapSitesRepository(this.sites);
+
+  final List<SiteView> sites;
+
+  @override
+  Stream<List<SiteView>> watchPublicSites() => Stream.value(sites);
+
+  @override
+  Stream<List<VolcanoView>> watchPublicVolcanoes() => Stream.value(const []);
+}
+
+SiteView _mapSite(String id, {bool verified = true, int? occupancy}) =>
+    SiteView(
+      id: id,
+      name: 'Posko $id',
+      kind: SiteKind.shelter,
+      status: SiteStatus.unknown,
+      sourceLabel: 'SIMULASI',
+      dataMode: DataMode.fixture,
+      latitude: -7.58,
+      longitude: 110.44,
+      coordsVerified: verified,
+      observedOccupancy: occupancy,
+    );
+
+Future<void> _pumpOperationalMap(
+  WidgetTester tester,
+  List<SiteView> sites, {
+  bool onlineTiles = false,
+  bool compactLargeText = false,
+  bool darkMode = false,
+}) async {
+  if (compactLargeText) {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+  }
+  final repo = _MapSitesRepository(sites);
+  final controller = AppController(
+    repository: repo,
+    enableOnlineMapTiles: onlineTiles,
+  );
+  addTearDown(repo.dispose);
+  addTearDown(controller.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: darkMode ? JagaTheme.dark() : JagaTheme.light(),
+      builder: (context, child) => compactLargeText
+          ? MediaQuery.withClampedTextScaling(
+              minScaleFactor: 2,
+              maxScaleFactor: 2,
+              child: child!,
+            )
+          : child!,
+      home: Scaffold(
+        body: ListenableBuilder(
+          listenable: controller,
+          builder: (_, _) =>
+              VolcanoMapScreen(controller: controller, isOperational: true),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 void main() {
+  group('Peta: regresi review PR #7', () {
+    testWidgets('okupansi belum diisi berbeda dari nol terverifikasi', (
+      tester,
+    ) async {
+      await _pumpOperationalMap(tester, [
+        _mapSite('A'),
+        _mapSite('B', occupancy: 0),
+      ]);
+      await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Jumlah warga terverifikasi belum diisi'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Terverifikasi 0 warga'), findsOneWidget);
+    });
+
+    testWidgets('tile tidak dimuat tanpa opt-in dari aplikasi', (tester) async {
+      final repo = FakeJagaRepository();
+      addTearDown(repo.dispose);
+      expect(JagaApp(repository: repo).enableOnlineMapTiles, isFalse);
+      final controller = AppController(repository: repo);
+      addTearDown(controller.dispose);
+      expect(controller.enableOnlineMapTiles, isFalse);
+    });
+
+    testWidgets('peta tanpa basemap tetap punya grid, pin dan kontrol zoom', (
+      tester,
+    ) async {
+      await _pumpOperationalMap(tester, [_mapSite('A')]);
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.byType(TileLayer), findsNothing);
+      expect(find.byKey(const ValueKey('map-coordinate-grid')), findsOneWidget);
+      expect(find.textContaining('Bukan untuk navigasi'), findsOneWidget);
+      expect(find.byKey(const ValueKey('map-site-marker-A')), findsOneWidget);
+      final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
+      final zoom = map.mapController!.camera.zoom;
+      await tester.tap(find.byKey(const ValueKey('map-zoom-in')));
+      await tester.pumpAndSettle();
+      expect(map.mapController!.camera.zoom, greaterThan(zoom));
+    });
+
+    for (final darkMode in [false, true]) {
+      testWidgets('daftar peta 320dp/200%, dark=$darkMode', (tester) async {
+        await _pumpOperationalMap(
+          tester,
+          [_mapSite('A', verified: false)],
+          compactLargeText: true,
+          darkMode: darkMode,
+        );
+        expect(find.byType(FlutterMap), findsNothing);
+        await tester.scrollUntilVisible(find.text('Posko A'), 80);
+        expect(find.text('Posko A'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('peta dan detail bisa dijangkau di 320dp pada teks 200%', (
+      tester,
+    ) async {
+      await _pumpOperationalMap(tester, [
+        _mapSite('Balai Desa Tanjungreka'),
+      ], compactLargeText: true);
+      final map = find.byType(FlutterMap);
+      await tester.scrollUntilVisible(
+        map,
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(tester.getSize(map).height, greaterThanOrEqualTo(280));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('detail peta tidak memilih posko tanpa pin terverifikasi', (
+      tester,
+    ) async {
+      await _pumpOperationalMap(tester, [
+        _mapSite('A', verified: false),
+        _mapSite('B'),
+      ], onlineTiles: true);
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.text('Posko A'), findsNothing);
+      expect(find.byKey(const ValueKey('map-site-marker-B')), findsOneWidget);
+    });
+
+    testWidgets('kegagalan tile tidak otomatis membuang layer peta', (
+      tester,
+    ) async {
+      await _pumpOperationalMap(tester, [_mapSite('A')], onlineTiles: true);
+      final layer = tester.widget<TileLayer>(find.byType(TileLayer));
+      final tile = TileImage(
+        vsync: tester,
+        coordinates: const TileCoordinates(0, 0, 0),
+        imageProvider: const AssetImage('unused-test-tile'),
+        onLoadComplete: (_) {},
+        onLoadError: (_, _, _) {},
+        tileDisplay: const TileDisplay.instantaneous(),
+        errorImage: null,
+        cancelLoading: Completer<void>(),
+      );
+      layer.errorTileCallback!(tile, StateError('fixture tile error'), null);
+      await tester.pumpAndSettle();
+      expect(find.byType(TileLayer), findsOneWidget);
+      expect(
+        find.textContaining('Sebagian peta dasar gagal dimuat'),
+        findsOneWidget,
+      );
+    });
+  });
   group('JAGA v0.5 Core Flows, JagaRepository Wiring & Safety Rules', () {
     testWidgets(
       'Welcome shows real JAGA logo, SIMULASI banner, PVMBG disclaimer, and no real village/resident names',
@@ -53,23 +246,28 @@ void main() {
           find.byKey(const ValueKey('simulasi-mode-banner')),
           findsOneWidget,
         );
-        expect(find.text('Gunung Simulasi Merapi'), findsOneWidget);
+        expect(find.text('Gunung Merapi'), findsOneWidget);
         expect(
-          find.textContaining('SIMULASI – bukan data resmi PVMBG'),
+          find.textContaining('SIMULASI. Bukan data resmi PVMBG.'),
           findsOneWidget,
         );
         expect(find.text('Beranda'), findsOneWidget);
         expect(find.text('Peta'), findsOneWidget);
         expect(find.text('Panduan'), findsOneWidget);
         expect(find.text('Keluarga'), findsNothing);
-        expect(find.textContaining('Warga Simulasi'), findsNothing);
+        expect(find.text('Budi'), findsNothing);
+        expect(find.text('Sari'), findsNothing);
+        expect(find.text('Tidak tersedia pada data ini'), findsOneWidget);
+        expect(find.textContaining('Level III'), findsNothing);
 
         await tester.tap(find.text('Peta'));
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('map-view-toggle')), findsOneWidget);
+        expect(find.byType(FlutterMap), findsOneWidget);
+        expect(find.byType(TileLayer), findsNothing);
         await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
         await tester.pumpAndSettle();
-        expect(find.text('Posko Balai Desa Simulasi'), findsOneWidget);
+        expect(find.byType(FlutterMap), findsNothing);
+        expect(find.text('Posko Balai Desa Tanjungreka'), findsOneWidget);
       },
     );
 
@@ -96,7 +294,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
-        expect(find.text('Desa Simulasi Merapi'), findsOneWidget);
+        expect(find.text('Desa Tanjungreka'), findsOneWidget);
         expect(find.text('Beranda'), findsWidgets);
         expect(find.text('Peta'), findsOneWidget);
         expect(find.text('Keluarga'), findsOneWidget);
@@ -175,7 +373,7 @@ void main() {
         final checkButton = find.byKey(const ValueKey('rapid-checkin-submit'));
         expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNull);
 
-        await tester.tap(find.text('Warga Simulasi 15'));
+        await tester.tap(find.text('Teguh'));
         await tester.pumpAndSettle();
         await tester.tap(checkButton);
         await tester.pumpAndSettle();
@@ -222,7 +420,7 @@ void main() {
         expect(checkButton, findsOneWidget);
         expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNull);
 
-        await tester.tap(find.text('Warga Simulasi 01'));
+        await tester.tap(find.text('Budi'));
         await tester.pumpAndSettle();
 
         expect(tester.widget<ElevatedButton>(checkButton).onPressed, isNotNull);
@@ -314,7 +512,7 @@ void main() {
           findsOneWidget,
         );
         // Public volcano report remains readable
-        expect(find.text('Gunung Simulasi Merapi'), findsOneWidget);
+        expect(find.text('Gunung Merapi'), findsOneWidget);
         // Private assistance action hidden while locked
         expect(find.text('Ajukan Pendampingan'), findsNothing);
       },
@@ -341,6 +539,178 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'WBS 1.08: mustChangePassword blocks private role shell until valid password change completes',
+      (tester) async {
+        final repo = FakeJagaRepository(
+          initialSession: SessionState(
+            role: UserRole.warga,
+            dataMode: DataMode.fixture,
+            appMode: AppMode.operational,
+            accountId: '10000000-0000-4000-8000-000000000015',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            communityLabel: 'Desa Tanjungreka',
+            mustChangePassword: true,
+            leaseStatus: LeaseStatus.active,
+          ),
+        );
+        addTearDown(repo.dispose);
+
+        var called = false;
+        await tester.pumpWidget(
+          _wrapApp(
+            repo,
+            passwordChangeHandler:
+                ({required currentPassword, required newPassword}) async {
+                  called = true;
+                  return const AppSuccess<void>(null);
+                },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hard gate: must show FirstPasswordChangeScreen, NOT WargaShell
+        expect(find.text('Ganti Kata Sandi Awal'), findsOneWidget);
+        expect(find.text('Keluarga'), findsNothing);
+
+        // Short password rejected client-side without calling handler
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-current-password')),
+          'temp-password-123',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-new-password')),
+          'pendek',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-confirm-password')),
+          'pendek',
+        );
+        final submitBtn = find.byKey(const ValueKey('fpc-submit-button'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(called, isFalse);
+        expect(find.byKey(const ValueKey('fpc-error-banner')), findsOneWidget);
+        expect(find.textContaining('minimal 12 karakter'), findsOneWidget);
+
+        // Valid 12+ char distinct password unlocks WargaShell
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-new-password')),
+          'sandi-baru-aman-2026',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-confirm-password')),
+          'sandi-baru-aman-2026',
+        );
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(called, isTrue);
+        expect(find.text('Ganti Kata Sandi Awal'), findsNothing);
+        expect(find.text('Keluarga'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'WBS 1.08: FirstPasswordChangeScreen fails closed when no live handler and allows sign-out to Guest',
+      (tester) async {
+        final repo = FakeJagaRepository(
+          initialSession: SessionState(
+            role: UserRole.relawan,
+            dataMode: DataMode.fixture,
+            appMode: AppMode.operational,
+            accountId: '10000000-0000-4000-8000-000000000014',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            communityLabel: 'Desa Tanjungreka',
+            mustChangePassword: true,
+            leaseStatus: LeaseStatus.active,
+          ),
+        );
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-current-password')),
+          'temp-password-123',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-new-password')),
+          'sandi-baru-aman-2026',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('fpc-confirm-password')),
+          'sandi-baru-aman-2026',
+        );
+        final submitBtn = find.byKey(const ValueKey('fpc-submit-button'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        // Still blocked (fail-closed) with explicit error message
+        expect(find.text('Ganti Kata Sandi Awal'), findsOneWidget);
+        expect(find.byKey(const ValueKey('fpc-error-banner')), findsOneWidget);
+
+        // User can always escape to Guest public mode
+        final signOutBtn = find.byKey(const ValueKey('fpc-signout-button'));
+        await tester.ensureVisible(signOutBtn);
+        await tester.tap(signOutBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Akses Publik'), findsOneWidget);
+        expect(find.text('Gunung Merapi'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'WBS 3.14: peta opt-in punya filter, legenda, dan daftar lokasi',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo, onlineTiles: true));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(FlutterMap), findsOneWidget);
+        expect(find.byType(TileLayer), findsOneWidget);
+        expect(find.byKey(const ValueKey('map-zoom-in')), findsOneWidget);
+        expect(find.byKey(const ValueKey('map-zoom-out')), findsOneWidget);
+        expect(find.byKey(const ValueKey('map-recenter')), findsOneWidget);
+
+        // Toggle layer filter chips cleanly without crash
+        await tester.tap(find.byKey(const ValueKey('layer-volcano-chip')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('layer-volcano-chip')));
+        await tester.pumpAndSettle();
+
+        // Open legend sheet
+        await tester.tap(find.byKey(const ValueKey('map-legend-button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Legenda Peta'), findsOneWidget);
+        expect(find.text('Fasilitas Terverifikasi'), findsOneWidget);
+        Navigator.of(tester.element(find.text('Legenda Peta'))).pop();
+        await tester.pumpAndSettle();
+
+        // Toggle to accessible List Fallback showing unknown capacity honestly
+        await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
+        await tester.pumpAndSettle();
+        expect(find.text('Posko Balai Desa Tanjungreka'), findsOneWidget);
+        expect(
+          find.textContaining('Kapasitas belum diketahui'),
+          findsOneWidget,
+        );
       },
     );
   });

@@ -427,23 +427,40 @@ pub async fn revoke_device(
 
     let mut tx = state.db.begin().await?;
 
-    let target: Option<(Uuid, Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        r#"
-        SELECT d.membership_id, d.account_id, m.role, m.area_id
-        FROM devices d
-        JOIN memberships m ON m.community_id = d.community_id AND m.id = d.membership_id
-        WHERE d.id = $1 AND d.community_id = $2
-        FOR UPDATE OF d, m
-        "#,
+    // Align lock order with sync ingest and account lifecycle: memberships -> devices -> leases.
+    let target_mem_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT membership_id FROM devices WHERE id = $1 AND community_id = $2")
+            .bind(target_device_id)
+            .bind(member.community_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let Some(target_membership_id) = target_mem_id else {
+        // Cross-community or unknown device returns 404 without leaking existence
+        return Err(AppError::NotFound);
+    };
+
+    let mem_target: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT role, area_id FROM memberships WHERE id = $1 AND community_id = $2 FOR UPDATE",
+    )
+    .bind(target_membership_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((target_role, target_area_id)) = mem_target else {
+        return Err(AppError::NotFound);
+    };
+
+    let target_account_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT account_id FROM devices WHERE id = $1 AND community_id = $2 FOR UPDATE",
     )
     .bind(target_device_id)
     .bind(member.community_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((target_membership_id, target_account_id, target_role, target_area_id)) = target
-    else {
-        // Cross-community or unknown device returns 404 without leaking existence
+    let Some(target_account_id) = target_account_id else {
         return Err(AppError::NotFound);
     };
 

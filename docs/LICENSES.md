@@ -24,6 +24,6 @@ For every Cargo/Flutter package, font, map tile/data, SDK, runtime service, data
 
 ## v0.6 candidates (not yet installed/verified)
 - `petgraph` (https://github.com/petgraph/petgraph): candidate Rust graph library for WBS 2.19; pin exact version and verify MIT/Apache-2.0 license in `Cargo.lock` after integration.
-- OpenStreetMap data (https://www.openstreetmap.org/copyright): ODbL obligations; distinguish tiles vs data, attribution mandatory; no bulk public tile caching (https://operations.osmfoundation.org/policies/tiles/).
+- OpenStreetMap data (https://www.openstreetmap.org/copyright): ODbL obligations; distinguish tiles vs data, attribution mandatory; no bulk public tile caching (https://operations.osmfoundation.org/policies/tiles/). Standard raster tile service is a candidate only, disabled in default builds; eligibility under RULEBOOK §10, provider policy and reviewer approval remain pending under G15. Do not enable for demo/release until approved.
 - Real official route/road geometry requires explicit permission/version/source (`G21`); local demo uses synthetic team-generated graph clearly marked `SIMULASI`.
 - Proprietary background push providers remain conditional on approved OSS alternative or written committee permission (`G18` / `RULEBOOK.md` Bagian II §10).

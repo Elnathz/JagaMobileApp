@@ -6,17 +6,29 @@ import '../../core/errors/app_result.dart';
 import '../../core/models/models.dart';
 import '../../core/repository/jaga_repository.dart';
 
+typedef PasswordChangeHandler =
+    Future<AppResult<void>> Function({
+      required String currentPassword,
+      required String newPassword,
+    });
+
 /// Presentation-layer state coordinator backed exclusively by [JagaRepository].
 ///
 /// Widgets must never talk to Drift SQLite or HTTP directly; all reads come
 /// from [JagaRepository] streams and all mutations delegate to [JagaRepository]
 /// with typed [AppResult] error handling.
 class AppController extends ChangeNotifier {
-  AppController({required this.repository}) {
+  AppController({
+    required this.repository,
+    this.passwordChangeHandler,
+    this.enableOnlineMapTiles = false,
+  }) {
     _bindStreams();
   }
 
   final JagaRepository repository;
+  final PasswordChangeHandler? passwordChangeHandler;
+  final bool enableOnlineMapTiles;
 
   final List<StreamSubscription<dynamic>> _subscriptions =
       <StreamSubscription<dynamic>>[];
@@ -26,6 +38,7 @@ class AppController extends ChangeNotifier {
   bool _isDrillMode = false;
   bool _isBusy = false;
   bool _inGuestView = false;
+  bool _passwordChangedLocally = false;
   String? _lastError;
   SyncRunResult? _lastSyncResult;
 
@@ -74,6 +87,10 @@ class AppController extends ChangeNotifier {
   SessionState get session => _session;
   bool get inGuestView => _inGuestView;
   bool get isAuthenticated => _session.isAuthenticated;
+  bool get mustChangePassword =>
+      _session.isAuthenticated &&
+      _session.mustChangePassword &&
+      !_passwordChangedLocally;
   bool get isFixtureMode => _session.dataMode == DataMode.fixture;
   bool get isPrivateScopeLocked => _session.isPrivateScopeLocked;
 
@@ -134,7 +151,11 @@ class AppController extends ChangeNotifier {
     }
 
     listen(repository.watchSession(), (value) {
+      final accountChanged = value.accountId != _session.accountId;
       _session = value;
+      if (accountChanged || !value.mustChangePassword) {
+        _passwordChangedLocally = false;
+      }
       if (value.isAuthenticated) {
         _inGuestView = false;
       }
@@ -198,6 +219,7 @@ class AppController extends ChangeNotifier {
           _session = nextSession;
           _inGuestView = false;
           _isDrillMode = false;
+          _passwordChangedLocally = false;
           _recentReceipts.clear();
           _lastSyncResult = null;
           return true;
@@ -207,6 +229,51 @@ class AppController extends ChangeNotifier {
       }
     } catch (_) {
       _lastError = 'Tidak dapat memproses masuk saat ini. Coba lagi nanti.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> submitFirstPasswordChange({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    if (currentPassword.isEmpty ||
+        newPassword.length < 12 ||
+        newPassword == currentPassword) {
+      _lastError =
+          'Kata sandi baru minimal 12 karakter dan harus berbeda dari sandi sementara.';
+      notifyListeners();
+      return false;
+    }
+    final handler = passwordChangeHandler;
+    if (handler == null) {
+      _lastError =
+          'Penggantian kata sandi memerlukan koneksi ke endpoint server aktif (belum terhubung pada mode simulasi).';
+      notifyListeners();
+      return false;
+    }
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await handler(
+        currentPassword: currentPassword,
+        newPassword: newPassword,
+      );
+      switch (result) {
+        case AppSuccess<void>():
+          _passwordChangedLocally = true;
+          return true;
+        case AppError<void>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } catch (_) {
+      _lastError = 'Gagal menyimpan kata sandi baru. Coba lagi saat online.';
       return false;
     } finally {
       _isBusy = false;
@@ -226,6 +293,7 @@ class AppController extends ChangeNotifier {
         case AppSuccess<void>():
           _inGuestView = false;
           _isDrillMode = false;
+          _passwordChangedLocally = false;
           _recentReceipts.clear();
           _lastSyncResult = null;
           return true;
