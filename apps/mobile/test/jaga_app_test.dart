@@ -938,5 +938,280 @@ void main() {
         expect(find.textContaining('lokasi tidak disimpan'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'WBS 2.11: Koordinator dashboard shows RT coverage and cycle management fails closed offline',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'koor_desa',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('RT 01, Desa Tanjungreka'), findsOneWidget);
+        expect(find.text('RT 02, Desa Tanjungreka'), findsOneWidget);
+        expect(find.text('Permintaan bantuan terbuka'), findsOneWidget);
+
+        // Online supersede succeeds via executeAdmin
+        final supersedeBtn = find.byKey(
+          const ValueKey('cycle-supersede-button'),
+        );
+        await tester.scrollUntilVisible(supersedeBtn, 200);
+        await tester.ensureVisible(supersedeBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(supersedeBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('coordinator-cycle-receipt')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('v2'), findsOneWidget);
+
+        // Offline close cycle must fail closed (never fake success)
+        repo.simulateOffline = true;
+        final closeBtn = find.byKey(const ValueKey('cycle-close-button'));
+        await tester.ensureVisible(closeBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(closeBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('coordinator-cycle-error')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('online'), findsWidgets);
+      },
+    );
+
+    testWidgets(
+      'WBS 2.14: Koordinator roster preserves UNASSESSED filter and enforces priority override reason',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'koor_desa',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Warga'));
+        await tester.pumpAndSettle();
+
+        // UNASSESSED stays distinct and filterable
+        final unassessedChip = find.byKey(
+          const ValueKey('roster-filter-unassessed'),
+        );
+        await tester.ensureVisible(unassessedChip);
+        await tester.pumpAndSettle();
+        await tester.tap(unassessedChip);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ChoiceChip>(unassessedChip).selected, isTrue);
+        expect(find.text('Profil belum dinilai'), findsWidgets);
+
+        // Reset filter, scroll back to search field, search Budi, open manage profile sheet
+        final allChip = find.byKey(const ValueKey('roster-filter-all'));
+        await tester.ensureVisible(allChip);
+        await tester.pumpAndSettle();
+        await tester.tap(allChip);
+        await tester.pumpAndSettle();
+
+        final rosterScroll = find.byType(Scrollable).first;
+        final rosterSearch = find.byKey(const ValueKey('roster-search-field'));
+        await tester.scrollUntilVisible(
+          rosterSearch,
+          -200,
+          scrollable: rosterScroll,
+        );
+        await tester.ensureVisible(rosterSearch);
+        await tester.pumpAndSettle();
+        await tester.enterText(rosterSearch, 'Budi');
+        await tester.pumpAndSettle();
+
+        const budiId = '10000000-0000-4000-8000-000000000601';
+        final manageBtn = find.byKey(const ValueKey('roster-manage-$budiId'));
+        await tester.scrollUntilVisible(
+          manageBtn,
+          200,
+          scrollable: rosterScroll,
+        );
+        await tester.ensureVisible(manageBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(manageBtn);
+        await tester.pumpAndSettle();
+
+        // Override without reason must be blocked
+        final overrideSwitch = find.byKey(
+          const ValueKey('roster-override-switch'),
+        );
+        await tester.ensureVisible(overrideSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(overrideSwitch);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(const ValueKey('roster-manage-submit'));
+        await tester.ensureVisible(submitBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('roster-modal-error')),
+          findsOneWidget,
+        );
+
+        // Supply explicit reason and save online
+        final reasonField = find.byKey(
+          const ValueKey('roster-override-reason-field'),
+        );
+        await tester.ensureVisible(reasonField);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          reasonField,
+          'Keluarga melaporkan butuh kendaraan jemput segera',
+        );
+        await tester.ensureVisible(submitBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('coordinator-roster-receipt')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Budi'), findsWidgets);
+      },
+    );
+
+    testWidgets(
+      'WBS 2.15: Operation authority gate rejects empty ref and rapid check-in/checkout records per person',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'koor_desa',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Operasi'));
+        await tester.pumpAndSettle();
+
+        // Opening operation without authority_ref must fail closed
+        final openOpBtn = find.byKey(const ValueKey('operation-open-button'));
+        await tester.ensureVisible(openOpBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(openOpBtn);
+        await tester.pumpAndSettle();
+
+        final submitOpBtn = find.byKey(
+          const ValueKey('operation-authority-submit'),
+        );
+        await tester.ensureVisible(submitOpBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitOpBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('operation-modal-error')),
+          findsOneWidget,
+        );
+
+        // Provide authority ref and submit
+        await tester.enterText(
+          find.byKey(const ValueKey('operation-authority-ref-field')),
+          'BPBD-SK-2026-04',
+        );
+        await tester.ensureVisible(submitOpBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitOpBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('coordinator-operation-receipt')),
+          findsOneWidget,
+        );
+
+        // Individual rapid check-in & checkout via JAGA2 outbox
+        final opScroll = find.byType(Scrollable).first;
+        final searchField = find.byKey(
+          const ValueKey('operation-checkin-search'),
+        );
+        await tester.scrollUntilVisible(searchField, 200, scrollable: opScroll);
+        await tester.ensureVisible(searchField);
+        await tester.pumpAndSettle();
+        await tester.enterText(searchField, 'Budi');
+        await tester.pumpAndSettle();
+
+        const budiId = '10000000-0000-4000-8000-000000000601';
+        final shelterBtn = find.byKey(
+          const ValueKey('op-verify-shelter-$budiId'),
+        );
+        await tester.scrollUntilVisible(shelterBtn, 200, scrollable: opScroll);
+        await tester.ensureVisible(shelterBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(shelterBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('operation-checkin-receipt')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('operation-checkin-receipt')),
+            matching: find.textContaining('tersimpan di perangkat'),
+          ),
+          findsOneWidget,
+        );
+
+        final checkoutBtn = find.byKey(
+          const ValueKey('op-verify-departed-$budiId'),
+        );
+        await tester.ensureVisible(checkoutBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(checkoutBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('operation-checkin-receipt')),
+            matching: find.textContaining('Checkout / Berangkat'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

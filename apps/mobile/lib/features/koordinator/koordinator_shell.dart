@@ -71,7 +71,9 @@ class _KoordinatorShellState extends State<KoordinatorShell> {
   }
 }
 
-class _CoordinatorSummaryTab extends StatelessWidget {
+/// WBS 2.11: Coordinator summary dashboard, RT coverage breakdown, and
+/// online-only cycle lifecycle management (open / supersede / close).
+class _CoordinatorSummaryTab extends StatefulWidget {
   const _CoordinatorSummaryTab({
     required this.controller,
     required this.onSwitchTab,
@@ -81,15 +83,104 @@ class _CoordinatorSummaryTab extends StatelessWidget {
   final ValueChanged<int> onSwitchTab;
 
   @override
+  State<_CoordinatorSummaryTab> createState() => _CoordinatorSummaryTabState();
+}
+
+class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
+  String? _cycleFeedback;
+  String? _cycleError;
+
+  Future<void> _handleOpenCycle() async {
+    final report = widget.controller.latestReport;
+    if (report == null) {
+      setState(() {
+        _cycleError = 'Belum ada versi laporan untuk membuka siklus informasi.';
+        _cycleFeedback = null;
+      });
+      return;
+    }
+    final res = await widget.controller.openCycle(reportVersionId: report.id);
+    if (!mounted) return;
+    setState(() {
+      if (res != null) {
+        _cycleFeedback =
+            'Siklus baru dibuka (v${res.version} · ${res.requestId}).';
+        _cycleError = null;
+      } else {
+        _cycleError =
+            widget.controller.lastError ?? 'Gagal membuka siklus informasi.';
+        _cycleFeedback = null;
+      }
+    });
+  }
+
+  Future<void> _handleSupersedeCycle(CycleView cycle) async {
+    final reportId =
+        widget.controller.latestReport?.id ?? cycle.reportVersionId;
+    final res = await widget.controller.supersedeCycle(
+      cycle: cycle,
+      reportVersionId: reportId,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (res != null) {
+        _cycleFeedback =
+            'Siklus diperbarui ke versi laporan terbaru (v${res.version} · ${res.requestId}).';
+        _cycleError = null;
+      } else {
+        _cycleError =
+            widget.controller.lastError ?? 'Gagal memperbarui siklus.';
+        _cycleFeedback = null;
+      }
+    });
+  }
+
+  Future<void> _handleCloseCycle(CycleView cycle) async {
+    final res = await widget.controller.closeCycle(
+      cycle: cycle,
+      reason: 'Ditutup oleh koordinator via aplikasi',
+    );
+    if (!mounted) return;
+    setState(() {
+      if (res != null) {
+        _cycleFeedback =
+            'Siklus informasi ditutup di server (v${res.version} · ${res.requestId}).';
+        _cycleError = null;
+      } else {
+        _cycleError = widget.controller.lastError ?? 'Gagal menutup siklus.';
+        _cycleFeedback = null;
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     final dash = controller.dashboard;
+    final cycle = controller.activeCycle;
     final op = controller.activeOperation;
     final report = controller.latestReport;
     final residents = controller.scopedResidents;
+    final households = controller.households;
     final communityLabel =
         controller.session.communityLabel ?? 'Komunitas terdaftar';
+
+    // Group household coverage per RT/area without conflating pending local ack
+    // with authoritative server-confirmed counts.
+    final areaStats = <String, ({int confirmed, int pending, int total})>{};
+    for (final hh in households) {
+      final prev =
+          areaStats[hh.areaLabel] ?? (confirmed: 0, pending: 0, total: 0);
+      areaStats[hh.areaLabel] = (
+        confirmed: prev.confirmed + (hh.acknowledgedCurrentCycle ? 1 : 0),
+        pending:
+            prev.pending +
+            (!hh.acknowledgedCurrentCycle && hh.hasPendingLocalAck ? 1 : 0),
+        total: prev.total + 1,
+      );
+    }
 
     final shelterCount = residents
         .where((r) => r.whereabouts == WhereaboutsStatus.verifiedShelter)
@@ -184,23 +275,131 @@ class _CoordinatorSummaryTab extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Cakupan konfirmasi informasi',
+                            style: tt.bodySmall,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${dash.confirmedHouseholds}/${dash.snapshotHouseholds}',
+                            style: tt.displaySmall?.copyWith(color: c.primary),
+                          ),
+                        ],
+                      ),
+                    ),
                     Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
+                        Text('rumah tangga', style: tt.bodySmall),
                         Text(
-                          'Cakupan konfirmasi informasi',
-                          style: tt.bodySmall,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${dash.confirmedHouseholds}/${dash.snapshotHouseholds}',
-                          style: tt.displaySmall?.copyWith(color: c.primary),
+                          cycle != null
+                              ? 'Siklus ${cycle.status} · v${cycle.version}'
+                              : 'Belum ada siklus aktif',
+                          style: tt.labelMedium?.copyWith(color: c.primary),
                         ),
                       ],
                     ),
-                    Text('rumah tangga', style: tt.bodySmall),
                   ],
                 ),
+                if (areaStats.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  for (final entry in areaStats.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(entry.key, style: tt.bodyMedium),
+                          ),
+                          Text(
+                            entry.value.pending > 0
+                                ? '${entry.value.confirmed}/${entry.value.total} (+${entry.value.pending} pending)'
+                                : '${entry.value.confirmed}/${entry.value.total}',
+                            style: tt.labelLarge,
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+                Divider(color: c.borderHairline, height: 22),
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 10,
+                  children: [
+                    _BucketCount(
+                      label: 'Permintaan bantuan terbuka',
+                      count: dash.openHelpRequests,
+                      highlightColor: dash.openHelpRequests > 0
+                          ? c.warningText
+                          : null,
+                    ),
+                    _BucketCount(label: 'Tugas aktif', count: dash.activeTasks),
+                    _BucketCount(
+                      label: 'Antrean lokal',
+                      count: dash.localPendingEvents,
+                    ),
+                  ],
+                ),
+                if (controller.canManageOperation) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    'Pengelolaan siklus hanya berjalan saat online dan dicatat di server.',
+                    style: tt.bodySmall,
+                  ),
+                  if (_cycleError != null) ...[
+                    const SizedBox(height: 10),
+                    _InlineNoticeBanner(
+                      key: const ValueKey('coordinator-cycle-error'),
+                      message: _cycleError!,
+                      color: c.dangerText,
+                      background: c.dangerTint,
+                    ),
+                  ],
+                  if (_cycleFeedback != null) ...[
+                    const SizedBox(height: 10),
+                    _InlineNoticeBanner(
+                      key: const ValueKey('coordinator-cycle-receipt'),
+                      message: _cycleFeedback!,
+                      color: c.successText,
+                      background: c.successTint,
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      if (cycle == null)
+                        ElevatedButton(
+                          key: const ValueKey('cycle-open-button'),
+                          onPressed: controller.isBusy
+                              ? null
+                              : _handleOpenCycle,
+                          child: const Text('Buka siklus baru'),
+                        )
+                      else ...[
+                        OutlinedButton(
+                          key: const ValueKey('cycle-supersede-button'),
+                          onPressed: controller.isBusy
+                              ? null
+                              : () => _handleSupersedeCycle(cycle),
+                          child: const Text('Perbarui siklus'),
+                        ),
+                        OutlinedButton(
+                          key: const ValueKey('cycle-close-button'),
+                          onPressed: controller.isBusy
+                              ? null
+                              : () => _handleCloseCycle(cycle),
+                          child: const Text('Tutup siklus'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
                 JagaSourceFooter(
                   sourceText: report?.sourceLabel ?? 'Cache lokal',
                   asOfText: dash.asOfUtc != null
@@ -255,7 +454,7 @@ class _CoordinatorSummaryTab extends StatelessWidget {
                   children: [
                     Expanded(
                       child: ElevatedButton(
-                        onPressed: () => onSwitchTab(2),
+                        onPressed: () => widget.onSwitchTab(2),
                         child: const Text('Kelola operasi'),
                       ),
                     ),
@@ -315,14 +514,141 @@ class _BucketCount extends StatelessWidget {
   }
 }
 
-class _CoordinatorRosterTab extends StatelessWidget {
+class _InlineNoticeBanner extends StatelessWidget {
+  const _InlineNoticeBanner({
+    super.key,
+    required this.message,
+    required this.color,
+    required this.background,
+  });
+
+  final String message;
+  final Color color;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        message,
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: color,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+/// WBS 2.14: Scoped individual resident roster & operational priority queue UI
+/// (non-medical triage, UNASSESSED explicitly preserved, audited overrides).
+class _CoordinatorRosterTab extends StatefulWidget {
   const _CoordinatorRosterTab({required this.controller});
   final AppController controller;
 
   @override
+  State<_CoordinatorRosterTab> createState() => _CoordinatorRosterTabState();
+}
+
+class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  PriorityBand? _selectedBand;
+  String? _selectedArea;
+  String? _rosterFeedback;
+  String? _rosterError;
+
+  static const _ageBands = <String>['0-17', '18-59', '60+'];
+  static const _needOptions = <(String, String)>[
+    ('mobility_support', 'Dukungan mobilitas'),
+    ('sensory_support', 'Dukungan sensorik / dengar'),
+    ('transport_needed', 'Butuh kendaraan jemput'),
+    ('child_care_support', 'Pendampingan anak / balita'),
+  ];
+
+  int _priorityRank(PriorityBand band) => switch (band) {
+    PriorityBand.urgentReview => 0,
+    PriorityBand.assistancePriority => 1,
+    PriorityBand.unassessed => 2,
+    PriorityBand.followUp => 3,
+    PriorityBand.routine => 4,
+  };
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openManageResidentSheet(ResidentView person) async {
+    final result = await showModalBottomSheet<AdminResult?>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.jaga.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (_) => _ManageResidentSheet(
+        controller: widget.controller,
+        person: person,
+        ageBands: _ageBands,
+        needOptions: _needOptions,
+      ),
+    );
+
+    if (!mounted || result == null) return;
+    setState(() {
+      _rosterFeedback =
+          'Profil ${person.displayName} diperbarui di server (v${result.version} · ${result.requestId}).';
+      _rosterError = null;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final residents = controller.scopedResidents;
+    final allResidents = controller.scopedResidents;
+
+    final distinctAreas = allResidents.map((r) => r.areaLabel).toSet().toList()
+      ..sort();
+    if (_selectedArea != null && !distinctAreas.contains(_selectedArea)) {
+      _selectedArea = null;
+    }
+
+    final query = _searchCtrl.text.trim().toLowerCase();
+    final filtered =
+        allResidents.where((r) {
+          if (_selectedBand != null && r.priorityBand != _selectedBand) {
+            return false;
+          }
+          if (_selectedArea != null && r.areaLabel != _selectedArea) {
+            return false;
+          }
+          if (query.isNotEmpty) {
+            final hay =
+                '${r.displayName} ${r.areaLabel} ${r.needCodes.join(" ")}'
+                    .toLowerCase();
+            if (!hay.contains(query)) return false;
+          }
+          return true;
+        }).toList()..sort((a, b) {
+          final rank = _priorityRank(
+            a.priorityBand,
+          ).compareTo(_priorityRank(b.priorityBand));
+          if (rank != 0) return rank;
+          return a.displayName.compareTo(b.displayName);
+        });
+
+    final unassessedCount = allResidents
+        .where((r) => r.priorityBand == PriorityBand.unassessed)
+        .length;
 
     return SafeArea(
       bottom: false,
@@ -343,21 +669,108 @@ class _CoordinatorRosterTab extends StatelessWidget {
           Text('Warga dan Prioritas', style: tt.headlineMedium),
           const SizedBox(height: 4),
           Text(
-            'Antrean prioritas pendampingan operasional, bukan triase medis.',
+            'Antrean prioritas pendampingan operasional, bukan triase medis. Status Belum dinilai tidak pernah dianggap rutin.',
             style: tt.bodyMedium,
           ),
-          const SizedBox(height: 16),
-          if (residents.isEmpty)
+          if (unassessedCount > 0) ...[
+            const SizedBox(height: 10),
+            JagaStatusDot(
+              label: '$unassessedCount warga masih berstatus Belum dinilai',
+              color: c.warningText,
+            ),
+          ],
+          const SizedBox(height: 12),
+          if (_rosterError != null) ...[
+            _InlineNoticeBanner(
+              key: const ValueKey('coordinator-roster-error'),
+              message: _rosterError!,
+              color: c.dangerText,
+              background: c.dangerTint,
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_rosterFeedback != null) ...[
+            _InlineNoticeBanner(
+              key: const ValueKey('coordinator-roster-receipt'),
+              message: _rosterFeedback!,
+              color: c.successText,
+              background: c.successTint,
+            ),
+            const SizedBox(height: 12),
+          ],
+          TextField(
+            key: const ValueKey('roster-search-field'),
+            controller: _searchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'Cari nama warga, RT, atau kebutuhan',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _searchCtrl.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Hapus pencarian',
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {});
+                      },
+                      icon: const Icon(Icons.close),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('roster-filter-all'),
+                label: Text('Semua (${allResidents.length})'),
+                selected: _selectedBand == null,
+                onSelected: (_) => setState(() => _selectedBand = null),
+              ),
+              for (final band in PriorityBand.values)
+                ChoiceChip(
+                  key: ValueKey('roster-filter-${band.name}'),
+                  label: Text(priorityLabel(band)),
+                  selected: _selectedBand == band,
+                  onSelected: (_) => setState(() => _selectedBand = band),
+                ),
+            ],
+          ),
+          if (distinctAreas.length > 1) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Semua RT'),
+                  selected: _selectedArea == null,
+                  onSelected: (_) => setState(() => _selectedArea = null),
+                ),
+                for (final area in distinctAreas)
+                  ChoiceChip(
+                    label: Text(area),
+                    selected: _selectedArea == area,
+                    onSelected: (_) => setState(() => _selectedArea = area),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          if (filtered.isEmpty)
             JagaSectionCard(
               child: Text(
                 controller.isPrivateScopeLocked
                     ? 'Daftar warga dikunci sampai sesi offline diverifikasi ulang.'
-                    : 'Belum ada data warga pada cakupan akun ini.',
+                    : allResidents.isEmpty
+                    ? 'Belum ada data warga pada cakupan akun ini.'
+                    : 'Tidak ada warga yang cocok dengan filter saat ini.',
                 style: tt.bodyMedium,
               ),
             )
           else
-            for (final person in residents)
+            for (final person in filtered)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: JagaSectionCard(
@@ -369,10 +782,16 @@ class _CoordinatorRosterTab extends StatelessWidget {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          JagaStatusDot(
-                            label: priorityLabel(person.priorityBand),
-                            color: priorityColor(context, person.priorityBand),
+                          Flexible(
+                            child: JagaStatusDot(
+                              label: priorityLabel(person.priorityBand),
+                              color: priorityColor(
+                                context,
+                                person.priorityBand,
+                              ),
+                            ),
                           ),
+                          const SizedBox(width: 8),
                           Text(
                             person.ageBand ?? 'Usia belum dicatat',
                             style: tt.bodySmall,
@@ -401,10 +820,37 @@ class _CoordinatorRosterTab extends StatelessWidget {
                         style: tt.bodyMedium,
                       ),
                       if (person.needCodes.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          'Kebutuhan tercatat: ${person.needCodes.join(", ")}',
-                          style: tt.bodySmall,
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final code in person.needCodes)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.neutralTint,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(code, style: tt.labelMedium),
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (controller.canManageRoster) ...[
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton(
+                            key: ValueKey('roster-manage-${person.id}'),
+                            onPressed: controller.isBusy
+                                ? null
+                                : () => _openManageResidentSheet(person),
+                            child: const Text('Perbarui profil'),
+                          ),
                         ),
                       ],
                     ],
@@ -417,15 +863,100 @@ class _CoordinatorRosterTab extends StatelessWidget {
   }
 }
 
-class _CoordinatorOperationTab extends StatelessWidget {
+/// WBS 2.15: Evacuation operation authority gate + individual rapid verification
+/// / checkout UI via JagaRepository.
+class _CoordinatorOperationTab extends StatefulWidget {
   const _CoordinatorOperationTab({required this.controller});
   final AppController controller;
 
   @override
+  State<_CoordinatorOperationTab> createState() =>
+      _CoordinatorOperationTabState();
+}
+
+class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
+  final TextEditingController _residentSearchCtrl = TextEditingController();
+  String? _selectedSiteId;
+  String? _opFeedback;
+  String? _opError;
+  String? _checkInFeedback;
+  String? _checkInError;
+
+  @override
+  void dispose() {
+    _residentSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openAuthorityModal({required bool isClose}) async {
+    final op = widget.controller.activeOperation;
+    if (isClose && op == null) return;
+
+    final result = await showModalBottomSheet<AdminResult?>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.jaga.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (_) => _OperationAuthoritySheet(
+        controller: widget.controller,
+        operation: op,
+        isClose: isClose,
+      ),
+    );
+
+    if (!mounted || result == null) return;
+    setState(() {
+      _opFeedback = isClose
+          ? 'Penutupan operasi dicatat di server (v${result.version} · ${result.requestId}).'
+          : 'Operasi baru dicatat di server (v${result.version} · ${result.requestId}).';
+      _opError = null;
+    });
+  }
+
+  Future<void> _verifyPerson({
+    required ResidentView person,
+    required String verifiedKind,
+    required String actionLabel,
+    String? siteId,
+  }) async {
+    final receipt = await widget.controller.verifyResidentWhereabouts(
+      resident: person,
+      verifiedKind: verifiedKind,
+      siteId: siteId,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (receipt != null) {
+        _checkInFeedback =
+            '$actionLabel untuk ${person.displayName} tersimpan di perangkat (menunggu sinkronisasi · ${receipt.eventId.substring(0, 8)}).';
+        _checkInError = null;
+      } else {
+        _checkInError =
+            widget.controller.lastError ??
+            'Catatan verifikasi untuk ${person.displayName} gagal disimpan.';
+        _checkInFeedback = null;
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     final op = controller.activeOperation;
+    final sites = controller.publicSites;
+    final effectiveSiteId =
+        _selectedSiteId ?? (sites.isNotEmpty ? sites.first.id : null);
+
+    final query = _residentSearchCtrl.text.trim().toLowerCase();
+    final checkInCandidates = controller.scopedResidents.where((r) {
+      if (query.isEmpty) return true;
+      return r.displayName.toLowerCase().contains(query) ||
+          r.areaLabel.toLowerCase().contains(query);
+    }).toList();
 
     return SafeArea(
       bottom: false,
@@ -446,44 +977,231 @@ class _CoordinatorOperationTab extends StatelessWidget {
           Text('Operasi Evakuasi', style: tt.headlineMedium),
           const SizedBox(height: 4),
           Text(
-            'Pembukaan dan penutupan operasi selalu memerlukan referensi arahan resmi.',
+            'Pembukaan dan penutupan operasi selalu memerlukan referensi arahan resmi, tidak otomatis dari status MAGMA.',
             style: tt.bodyMedium,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           JagaSectionCard(
-            child: op == null
-                ? Text(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (op == null)
+                  Text(
                     'Belum ada operasi evakuasi aktif pada cakupan akun ini.',
                     style: tt.bodyMedium,
                   )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                else ...[
+                  Text(
+                    'Operasi Evakuasi ${op.authorityRef}',
+                    style: tt.titleLarge,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Referensi ${op.authorityRef} (${op.authoritySource})',
+                    style: tt.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Sasaran ${op.targetPersonCount} warga aktif · Terverifikasi ${op.verifiedCount} individu.',
+                    style: tt.bodyMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  JagaStatusDot(
+                    label:
+                        '${op.conflictCount} konflik kedatangan perlu tinjau',
+                    color: op.conflictCount > 0 ? c.dangerText : c.successText,
+                  ),
+                ],
+                if (controller.canManageOperation) ...[
+                  if (_opError != null) ...[
+                    const SizedBox(height: 12),
+                    _InlineNoticeBanner(
+                      key: const ValueKey('coordinator-operation-error'),
+                      message: _opError!,
+                      color: c.dangerText,
+                      background: c.dangerTint,
+                    ),
+                  ],
+                  if (_opFeedback != null) ...[
+                    const SizedBox(height: 12),
+                    _InlineNoticeBanner(
+                      key: const ValueKey('coordinator-operation-receipt'),
+                      message: _opFeedback!,
+                      color: c.successText,
+                      background: c.successTint,
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
                     children: [
-                      Text(
-                        'Operasi Evakuasi ${op.authorityRef}',
-                        style: tt.titleLarge,
+                      ElevatedButton(
+                        key: const ValueKey('operation-open-button'),
+                        onPressed: controller.isBusy
+                            ? null
+                            : () => _openAuthorityModal(isClose: false),
+                        child: const Text('Buka operasi baru'),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Referensi ${op.authorityRef} (${op.authoritySource})',
-                        style: tt.bodySmall,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        'Sasaran ${op.targetPersonCount} warga aktif · Terverifikasi ${op.verifiedCount} individu.',
-                        style: tt.bodyMedium,
-                      ),
-                      const SizedBox(height: 12),
-                      JagaStatusDot(
-                        label:
-                            '${op.conflictCount} konflik kedatangan perlu tinjau',
-                        color: op.conflictCount > 0
-                            ? c.dangerText
-                            : c.successText,
-                      ),
+                      if (op != null)
+                        OutlinedButton(
+                          key: const ValueKey('operation-close-button'),
+                          onPressed: controller.isBusy
+                              ? null
+                              : () => _openAuthorityModal(isClose: true),
+                          child: const Text('Tutup operasi'),
+                        ),
                     ],
                   ),
+                ],
+              ],
+            ),
           ),
+          if (op != null && controller.canVerifyWhereabouts) ...[
+            const SizedBox(height: 16),
+            JagaSectionCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Verifikasi Keberadaan Cepat (Per Individu)',
+                    style: tt.titleLarge,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Verifikasi mencatat waktu, lokasi, dan petugas. Bukan sertifikasi aman.',
+                    style: tt.bodySmall,
+                  ),
+                  if (sites.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final site in sites)
+                          ChoiceChip(
+                            key: ValueKey('op-site-${site.id}'),
+                            label: Text(site.name),
+                            selected: effectiveSiteId == site.id,
+                            onSelected: (_) =>
+                                setState(() => _selectedSiteId = site.id),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('operation-checkin-search'),
+                    controller: _residentSearchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      hintText: 'Cari nama warga untuk check-in / checkout',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                  ),
+                  if (_checkInError != null) ...[
+                    const SizedBox(height: 12),
+                    _InlineNoticeBanner(
+                      key: const ValueKey('operation-checkin-error'),
+                      message: _checkInError!,
+                      color: c.dangerText,
+                      background: c.dangerTint,
+                    ),
+                  ],
+                  if (_checkInFeedback != null) ...[
+                    const SizedBox(height: 12),
+                    _InlineNoticeBanner(
+                      key: const ValueKey('operation-checkin-receipt'),
+                      message: _checkInFeedback!,
+                      color: c.warningText,
+                      background: c.warningTint,
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  for (final person in checkInCandidates.take(6))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: c.neutralTint,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${person.displayName} · ${person.areaLabel}',
+                                    style: tt.titleMedium,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              whereaboutsLabel(person.whereabouts),
+                              style: tt.bodySmall,
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                OutlinedButton(
+                                  key: ValueKey(
+                                    'op-verify-shelter-${person.id}',
+                                  ),
+                                  onPressed: controller.isBusy
+                                      ? null
+                                      : () => _verifyPerson(
+                                          person: person,
+                                          verifiedKind: 'VERIFIED_SHELTER',
+                                          actionLabel: 'Check-in Posko',
+                                          siteId: effectiveSiteId,
+                                        ),
+                                  child: const Text('Check-in Posko'),
+                                ),
+                                OutlinedButton(
+                                  key: ValueKey(
+                                    'op-verify-assembly-${person.id}',
+                                  ),
+                                  onPressed: controller.isBusy
+                                      ? null
+                                      : () => _verifyPerson(
+                                          person: person,
+                                          verifiedKind: 'VERIFIED_ASSEMBLY',
+                                          actionLabel: 'Titik kumpul',
+                                          siteId: effectiveSiteId,
+                                        ),
+                                  child: const Text('Titik kumpul'),
+                                ),
+                                OutlinedButton(
+                                  key: ValueKey(
+                                    'op-verify-departed-${person.id}',
+                                  ),
+                                  onPressed: controller.isBusy
+                                      ? null
+                                      : () => _verifyPerson(
+                                          person: person,
+                                          verifiedKind: 'VERIFIED_DEPARTED',
+                                          actionLabel: 'Checkout / Berangkat',
+                                          siteId: effectiveSiteId,
+                                        ),
+                                  child: const Text('Checkout'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           JagaSectionCard(
             child: SwitchListTile.adaptive(
@@ -499,6 +1217,332 @@ class _CoordinatorOperationTab extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ManageResidentSheet extends StatefulWidget {
+  const _ManageResidentSheet({
+    required this.controller,
+    required this.person,
+    required this.ageBands,
+    required this.needOptions,
+  });
+
+  final AppController controller;
+  final ResidentView person;
+  final List<String> ageBands;
+  final List<(String, String)> needOptions;
+
+  @override
+  State<_ManageResidentSheet> createState() => _ManageResidentSheetState();
+}
+
+class _ManageResidentSheetState extends State<_ManageResidentSheet> {
+  late String _ageBand;
+  late Set<String> _selectedNeeds;
+  bool _enableOverride = false;
+  late PriorityBand _overrideBand;
+  int _expiryHours = 12;
+  final TextEditingController _reasonCtrl = TextEditingController();
+  String? _modalError;
+
+  @override
+  void initState() {
+    super.initState();
+    _ageBand = widget.ageBands.contains(widget.person.ageBand)
+        ? widget.person.ageBand!
+        : '18-59';
+    _selectedNeeds = widget.person.needCodes.toSet();
+    _overrideBand = widget.person.priorityBand;
+  }
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    final c = context.jaga;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        20,
+        20,
+        MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Profil Operasional: ${widget.person.displayName}',
+              style: tt.titleLarge,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${widget.person.areaLabel} · Bukan triase medis, hanya antrean pendampingan operasional.',
+              style: tt.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            Text('Kelompok usia', style: tt.labelLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final band in widget.ageBands)
+                  ChoiceChip(
+                    label: Text(band),
+                    selected: _ageBand == band,
+                    onSelected: (_) => setState(() => _ageBand = band),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text('Kebutuhan pendampingan tercatat', style: tt.labelLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final (code, label) in widget.needOptions)
+                  FilterChip(
+                    label: Text(label),
+                    selected: _selectedNeeds.contains(code),
+                    onSelected: (checked) {
+                      setState(() {
+                        if (checked) {
+                          _selectedNeeds.add(code);
+                        } else {
+                          _selectedNeeds.remove(code);
+                        }
+                      });
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile.adaptive(
+              key: const ValueKey('roster-override-switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Override prioritas operasional'),
+              subtitle: const Text(
+                'Wajib menyertakan alasan dan masa berlaku untuk audit.',
+              ),
+              value: _enableOverride,
+              onChanged: (v) => setState(() {
+                _enableOverride = v;
+                _modalError = null;
+              }),
+            ),
+            if (_enableOverride) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final band in PriorityBand.values)
+                    ChoiceChip(
+                      label: Text(priorityLabel(band)),
+                      selected: _overrideBand == band,
+                      onSelected: (_) => setState(() => _overrideBand = band),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('roster-override-reason-field'),
+                controller: _reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Alasan override prioritas',
+                  hintText:
+                      'Mis. laporan keluarga membutuhkan kendaraan segera',
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text('Masa berlaku override', style: tt.labelLarge),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final hrs in const [6, 12, 24])
+                    ChoiceChip(
+                      label: Text('$hrs jam'),
+                      selected: _expiryHours == hrs,
+                      onSelected: (_) => setState(() => _expiryHours = hrs),
+                    ),
+                ],
+              ),
+            ],
+            if (_modalError != null) ...[
+              const SizedBox(height: 12),
+              _InlineNoticeBanner(
+                key: const ValueKey('roster-modal-error'),
+                message: _modalError!,
+                color: c.dangerText,
+                background: c.dangerTint,
+              ),
+            ],
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                key: const ValueKey('roster-manage-submit'),
+                onPressed: () async {
+                  final res = await widget.controller.manageRosterEntry(
+                    resident: widget.person,
+                    ageBand: _ageBand,
+                    needCodes: _selectedNeeds.toList(),
+                    overrideBand: _enableOverride ? _overrideBand : null,
+                    overrideReason: _enableOverride ? _reasonCtrl.text : null,
+                    overrideExpiryHours: _enableOverride ? _expiryHours : null,
+                  );
+                  if (!context.mounted) return;
+                  if (res != null) {
+                    Navigator.of(context).pop(res);
+                  } else {
+                    setState(() {
+                      _modalError =
+                          widget.controller.lastError ??
+                          'Gagal memperbarui profil warga.';
+                    });
+                  }
+                },
+                child: const Text('Simpan perubahan online'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OperationAuthoritySheet extends StatefulWidget {
+  const _OperationAuthoritySheet({
+    required this.controller,
+    required this.operation,
+    required this.isClose,
+  });
+
+  final AppController controller;
+  final OperationView? operation;
+  final bool isClose;
+
+  @override
+  State<_OperationAuthoritySheet> createState() =>
+      _OperationAuthoritySheetState();
+}
+
+class _OperationAuthoritySheetState extends State<_OperationAuthoritySheet> {
+  final TextEditingController _refCtrl = TextEditingController();
+  final TextEditingController _sourceCtrl = TextEditingController(
+    text: 'BPBD / Pemerintah Desa',
+  );
+  String? _modalError;
+
+  @override
+  void dispose() {
+    _refCtrl.dispose();
+    _sourceCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    final c = context.jaga;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        20,
+        20,
+        MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.isClose
+                  ? 'Tutup Operasi Evakuasi'
+                  : 'Buka Operasi Evakuasi',
+              style: tt.titleLarge,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Keputusan operasi wajib merujuk arahan resmi pihak berwenang dan tidak pernah otomatis dari status MAGMA.',
+              style: tt.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              key: const ValueKey('operation-authority-ref-field'),
+              controller: _refCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nomor / referensi arahan resmi',
+                hintText: 'Mis. BPBD-SK-2026-04',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('operation-authority-source-field'),
+              controller: _sourceCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Sumber otoritas',
+                hintText: 'BPBD / Pemerintah Desa',
+              ),
+            ),
+            if (_modalError != null) ...[
+              const SizedBox(height: 12),
+              _InlineNoticeBanner(
+                key: const ValueKey('operation-modal-error'),
+                message: _modalError!,
+                color: c.dangerText,
+                background: c.dangerTint,
+              ),
+            ],
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                key: const ValueKey('operation-authority-submit'),
+                onPressed: () async {
+                  final res = widget.isClose
+                      ? await widget.controller.closeOperation(
+                          operation: widget.operation!,
+                          authorityRef: _refCtrl.text,
+                          authoritySource: _sourceCtrl.text,
+                        )
+                      : await widget.controller.openOperation(
+                          authorityRef: _refCtrl.text,
+                          authoritySource: _sourceCtrl.text,
+                        );
+                  if (!context.mounted) return;
+                  if (res != null) {
+                    Navigator.of(context).pop(res);
+                  } else {
+                    setState(() {
+                      _modalError =
+                          widget.controller.lastError ??
+                          'Gagal memproses perubahan operasi.';
+                    });
+                  }
+                },
+                child: Text(
+                  widget.isClose
+                      ? 'Konfirmasi penutupan operasi'
+                      : 'Konfirmasi pembukaan operasi',
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
