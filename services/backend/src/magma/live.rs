@@ -20,7 +20,8 @@ use crate::{
     config::{LiveMagmaConfig, MagmaMode},
     magma::{
         login_cooldown_elapsed, record_report_version_if_changed, reserve_official_quota,
-        Freshness, NormalizedReport, MIN_LOGIN_INTERVAL_SECONDS, MIN_POLL_INTERVAL_SECONDS,
+        Freshness, NormalizedReport, LOGIN_FAILURE_BACKOFF_SECONDS,
+        MAX_FAILED_LOGIN_ATTEMPTS_PER_HOUR, MIN_LOGIN_INTERVAL_SECONDS, MIN_POLL_INTERVAL_SECONDS,
     },
 };
 
@@ -37,6 +38,10 @@ pub enum LiveSyncError {
     CredentialDisabled,
     #[error("login cooldown active (max 1 login per hour)")]
     LoginCooldownActive,
+    #[error("login retry backoff active (retry_after_secs={retry_after_secs})")]
+    LoginRetryBackoff { retry_after_secs: i64 },
+    #[error("failed login attempt budget exhausted (max 10 failed attempts per hour)")]
+    LoginFailureBudgetExhausted,
     #[error("upstream authentication rejected with status {0}")]
     AuthRejected(u16),
     #[error("upstream rate limited (retry_after_secs={retry_after_secs})")]
@@ -72,7 +77,10 @@ struct StoredTokenPayload {
 #[derive(Debug, sqlx::FromRow)]
 struct TokenStateRow {
     encrypted_token_ref: Option<String>,
-    last_login_attempt_at: Option<OffsetDateTime>,
+    last_successful_login_at: Option<OffsetDateTime>,
+    failed_login_window_start: Option<OffsetDateTime>,
+    failed_login_count: i64,
+    next_login_attempt_at: Option<OffsetDateTime>,
     disabled: bool,
 }
 
@@ -234,6 +242,10 @@ impl LiveMagmaClient {
                         ("RATE_LIMITED", Some(*retry_after_secs))
                     }
                     LiveSyncError::LoginCooldownActive => ("LOGIN_COOLDOWN", None),
+                    LiveSyncError::LoginRetryBackoff { retry_after_secs } => {
+                        ("LOGIN_BACKOFF", Some(*retry_after_secs))
+                    }
+                    LiveSyncError::LoginFailureBudgetExhausted => ("LOGIN_FAILURE_BUDGET", None),
                     LiveSyncError::CredentialDisabled => ("CREDENTIAL_DISABLED", None),
                     LiveSyncError::AuthRejected(_) => ("AUTH_REJECTED", None),
                     _ => ("AUTH_ERROR", None),
@@ -380,7 +392,8 @@ impl LiveMagmaClient {
 
         let state = sqlx::query_as::<_, TokenStateRow>(
             r#"
-            SELECT encrypted_token_ref, last_login_attempt_at, disabled
+            SELECT encrypted_token_ref, last_successful_login_at,
+                   failed_login_window_start, failed_login_count, next_login_attempt_at, disabled
             FROM upstream_token_state
             WHERE credential_fingerprint = $1
             FOR UPDATE
@@ -406,22 +419,55 @@ impl LiveMagmaClient {
             }
         }
 
-        if !login_cooldown_elapsed(state.last_login_attempt_at, now) {
+        // Successful-login cooldown: `MAGMA_MAPPING.md` allows at most 1 successful
+        // login/hour. Transient failures must not consume this slot.
+        if !login_cooldown_elapsed(state.last_successful_login_at, now) {
             tx.commit().await?;
             return Err(LiveSyncError::LoginCooldownActive);
         }
 
-        // Claim the 1-hour login slot atomically before releasing the lock.
+        // Short backoff between failed attempts; keeps the 10/hour failure budget usable.
+        if let Some(next_at) = state.next_login_attempt_at {
+            if next_at > now {
+                let retry_after_secs = (next_at - now).whole_seconds().max(1);
+                tx.commit().await?;
+                return Err(LiveSyncError::LoginRetryBackoff { retry_after_secs });
+            }
+        }
+
+        // Failed-attempt budget: 10 failures/hour, reset when the window rolls over.
+        let failed_window_start = state
+            .failed_login_window_start
+            .filter(|start| (now - *start).whole_seconds() < MIN_LOGIN_INTERVAL_SECONDS);
+        let failed_login_count = if failed_window_start.is_some() {
+            state.failed_login_count
+        } else {
+            0
+        };
+        if failed_login_count >= MAX_FAILED_LOGIN_ATTEMPTS_PER_HOUR {
+            tx.commit().await?;
+            return Err(LiveSyncError::LoginFailureBudgetExhausted);
+        }
+        let failed_window_start = failed_window_start.unwrap_or(now);
+
+        // Claim the attempt atomically before releasing the lock. The successful-login
+        // timestamp is only written after a confirmed `200` with a valid `expired_at`.
         sqlx::query(
             r#"
             UPDATE upstream_token_state
             SET last_login_attempt_at = $2,
-                last_login_result = 'in_progress'
+                last_login_result = 'in_progress',
+                failed_login_window_start = $3,
+                failed_login_count = $4,
+                next_login_attempt_at = $5
             WHERE credential_fingerprint = $1
             "#,
         )
         .bind(&self.credential_fp)
         .bind(now)
+        .bind(failed_window_start)
+        .bind(failed_login_count)
+        .bind(now + time::Duration::seconds(LOGIN_FAILURE_BACKOFF_SECONDS))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -444,7 +490,7 @@ impl LiveMagmaClient {
 
         let status = resp.status();
         if status.is_redirection() {
-            self.record_login_outcome(pool, None, None, "redirect_rejected", false)
+            self.record_login_failure(pool, now, "redirect_rejected", false, None)
                 .await?;
             return Err(LiveSyncError::UpstreamHttp(format!(
                 "login upstream redirect rejected (HTTP {})",
@@ -452,27 +498,33 @@ impl LiveMagmaClient {
             )));
         }
         if status == StatusCode::UNAUTHORIZED {
-            self.record_login_outcome(pool, None, None, "401_invalid_credentials", false)
+            self.record_login_failure(pool, now, "401_invalid_credentials", false, None)
                 .await?;
             return Err(LiveSyncError::AuthRejected(401));
         }
         if status == StatusCode::FORBIDDEN {
-            self.record_login_outcome(pool, None, None, "403_disabled_or_expired", true)
+            self.record_login_failure(pool, now, "403_disabled_or_expired", true, None)
                 .await?;
             return Err(LiveSyncError::CredentialDisabled);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let retry_after =
                 parse_retry_after(resp.headers()).unwrap_or(MIN_LOGIN_INTERVAL_SECONDS);
-            self.record_login_outcome(pool, None, None, "429_rate_limited", false)
-                .await?;
+            self.record_login_failure(
+                pool,
+                now,
+                "429_rate_limited",
+                false,
+                Some(now + time::Duration::seconds(retry_after.max(1))),
+            )
+            .await?;
             return Err(LiveSyncError::RateLimited {
                 retry_after_secs: retry_after,
             });
         }
         if !status.is_success() {
             let code_label = format!("http_{}", status.as_u16());
-            self.record_login_outcome(pool, None, None, &code_label, false)
+            self.record_login_failure(pool, now, &code_label, false, None)
                 .await?;
             return Err(LiveSyncError::UpstreamHttp(format!(
                 "login returned HTTP {}",
@@ -487,7 +539,7 @@ impl LiveMagmaClient {
 
         let token = body.token.trim().to_string();
         if token.is_empty() {
-            self.record_login_outcome(pool, None, None, "empty_token", false)
+            self.record_login_failure(pool, now, "empty_token", false, None)
                 .await?;
             return Err(LiveSyncError::UpstreamParse(
                 "login response contained empty token".into(),
@@ -501,14 +553,14 @@ impl LiveMagmaClient {
             .filter(|s| !s.is_empty())
             .and_then(parse_magma_expired_at)
         else {
-            self.record_login_outcome(pool, None, None, "invalid_expired_at", false)
+            self.record_login_failure(pool, now, "invalid_expired_at", false, None)
                 .await?;
             return Err(LiveSyncError::UpstreamParse(
                 "login response missing or invalid expired_at".into(),
             ));
         };
         if expired_at <= now {
-            self.record_login_outcome(pool, None, None, "expired_token_received", false)
+            self.record_login_failure(pool, now, "expired_token_received", false, None)
                 .await?;
             return Err(LiveSyncError::AuthRejected(401));
         }
@@ -526,35 +578,67 @@ impl LiveMagmaClient {
             },
         )?;
 
-        self.record_login_outcome(pool, Some(&encrypted), Some(now), "ok", false)
-            .await?;
+        self.record_login_success(pool, now, &encrypted).await?;
 
         Ok(token)
     }
 
-    async fn record_login_outcome(
+    // A successful login resets the failed-attempt budget and starts the 1/hour
+    // cooldown.
+    async fn record_login_success(
         &self,
         pool: &PgPool,
-        encrypted_token_ref: Option<&str>,
-        token_obtained_at: Option<OffsetDateTime>,
-        result: &str,
-        disabled: bool,
+        at: OffsetDateTime,
+        encrypted_token_ref: &str,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
             UPDATE upstream_token_state
-            SET encrypted_token_ref = COALESCE($2, encrypted_token_ref),
-                token_obtained_at = COALESCE($3, token_obtained_at),
-                last_login_result = $4,
-                disabled = $5
+            SET encrypted_token_ref = $2,
+                token_obtained_at = $3,
+                last_login_result = 'ok',
+                disabled = false,
+                last_successful_login_at = $3,
+                failed_login_count = 0,
+                failed_login_window_start = NULL,
+                next_login_attempt_at = NULL
             WHERE credential_fingerprint = $1
             "#,
         )
         .bind(&self.credential_fp)
         .bind(encrypted_token_ref)
-        .bind(token_obtained_at)
+        .bind(at)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    // Any non-success consumes one slot of the 10/hour failure budget and records
+    // the earliest permitted next attempt (backoff or upstream Retry-After).
+    async fn record_login_failure(
+        &self,
+        pool: &PgPool,
+        at: OffsetDateTime,
+        result: &str,
+        disabled: bool,
+        next_attempt_at: Option<OffsetDateTime>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            UPDATE upstream_token_state
+            SET last_login_result = $2,
+                disabled = $3,
+                failed_login_count = failed_login_count + 1,
+                failed_login_window_start = COALESCE(failed_login_window_start, $4),
+                next_login_attempt_at = COALESCE($5, next_login_attempt_at)
+            WHERE credential_fingerprint = $1
+            "#,
+        )
+        .bind(&self.credential_fp)
         .bind(result)
         .bind(disabled)
+        .bind(at)
+        .bind(next_attempt_at)
         .execute(pool)
         .await?;
         Ok(())

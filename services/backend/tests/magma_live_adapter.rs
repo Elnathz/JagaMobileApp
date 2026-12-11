@@ -165,6 +165,11 @@ async fn mock_login(
                 Json(json!({ "message": "Too many login attempts" })),
             )
         }
+        500 => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            headers,
+            Json(json!({ "message": "Upstream failure" })),
+        ),
         _ => {
             assert_eq!(q.app_id, "test-app-id");
             assert_eq!(q.secret_key, "test-secret-key");
@@ -495,46 +500,212 @@ async fn sync_login_once_reuses_encrypted_token_and_normalizes_var() {
     db.cleanup().await;
 }
 
+/// A transient upstream failure must not burn the single successful-login slot:
+/// `MAGMA_MAPPING.md` allows 1 successful login/hour and 10 failed attempts/hour.
 #[tokio::test]
-async fn login_cooldown_and_disabled_enforcement() {
+async fn transient_login_failure_retries_after_backoff_within_failed_attempt_budget() {
     let db = TempDb::create().await;
     let mock_state = MockMagmaState::new();
-    mock_state.login_status.store(401, Ordering::SeqCst);
+    mock_state.login_status.store(500, Ordering::SeqCst);
     let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
 
     let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x44; 32])
         .expect("build live client");
     let t0 = datetime!(2026-12-11 08:00:00 UTC);
 
-    // 1. First login returns 401.
+    // 1. First login attempt fails with a transient 5xx.
     let err1 = client.sync_once_at(&db.pool, t0).await.unwrap_err();
-    assert!(matches!(err1, LiveSyncError::AuthRejected(401)));
+    assert!(
+        matches!(err1, LiveSyncError::UpstreamHttp(_)),
+        "expected transient upstream error, got {err1:?}"
+    );
     assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
 
-    // 2. Retry 10 minutes later MUST be blocked by 1-hour login cooldown (zero HTTP call).
+    // 2. A retry inside the short failure backoff window is rejected locally.
+    let err2 = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::seconds(30))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err2, LiveSyncError::LoginRetryBackoff { .. }),
+        "expected short retry backoff, got {err2:?}"
+    );
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
+
+    // 3. After the backoff the failure budget still allows another attempt (not a 1-hour lock).
+    let err3 = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::seconds(61))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err3, LiveSyncError::UpstreamHttp(_)),
+        "expected a second real upstream attempt, got {err3:?}"
+    );
+    assert_eq!(
+        mock_state.login_calls.load(Ordering::SeqCst),
+        2,
+        "transient failure must not lock the login slot for an hour"
+    );
+
+    // 4. Recovery inside the same hour succeeds.
+    mock_state.login_status.store(200, Ordering::SeqCst);
+    client
+        .sync_once_at(&db.pool, t0 + TimeDuration::seconds(122))
+        .await
+        .expect("recovered login must succeed within the hour");
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+/// The failed-attempt budget is capped at 10/hour; the 11th attempt fails locally with no HTTP call.
+#[tokio::test]
+async fn failed_login_budget_exhausts_after_ten_attempts_per_hour() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    mock_state.login_status.store(500, Ordering::SeqCst);
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x44; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    // Ten failed attempts, each separated by the 60s failure backoff.
+    for attempt in 0..10 {
+        let at = t0 + TimeDuration::seconds(61 * attempt);
+        client
+            .sync_once_at(&db.pool, at)
+            .await
+            .expect_err("mock login always fails with 500");
+    }
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 10);
+
+    // The 11th attempt inside the same hour is refused without touching upstream.
+    let err = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::seconds(61 * 10))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, LiveSyncError::LoginFailureBudgetExhausted),
+        "expected exhausted failed-login budget, got {err:?}"
+    );
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 10);
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+/// A successful login keeps its own 1/hour cooldown even when the cached token is gone.
+#[tokio::test]
+async fn successful_login_keeps_one_per_hour_cooldown() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x45; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    client
+        .sync_once_at(&db.pool, t0)
+        .await
+        .expect("first login succeeds");
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
+
+    // Simulate a lost cached token so the next cycle must log in again.
+    sqlx::query("UPDATE upstream_token_state SET encrypted_token_ref = NULL")
+        .execute(&db.pool)
+        .await
+        .expect("clear cached token");
+
+    let err = client
+        .sync_once_at(&db.pool, t0 + TimeDuration::minutes(10))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, LiveSyncError::LoginCooldownActive),
+        "expected successful-login cooldown, got {err:?}"
+    );
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
+
+    // After an hour the next successful login is allowed.
+    client
+        .sync_once_at(&db.pool, t0 + TimeDuration::minutes(61))
+        .await
+        .expect("login allowed after the hourly cooldown");
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 2);
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+/// A login `429` must honour upstream `Retry-After` instead of the short local backoff.
+#[tokio::test]
+async fn login_rate_limit_honours_retry_after_before_next_attempt() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    mock_state.login_status.store(429, Ordering::SeqCst);
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x47; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    let err1 = client.sync_once_at(&db.pool, t0).await.unwrap_err();
+    assert!(
+        matches!(err1, LiveSyncError::RateLimited { .. }),
+        "expected upstream rate limit, got {err1:?}"
+    );
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
+
+    // Drop the cache-level backoff so the login gate itself is exercised.
+    sqlx::query("UPDATE upstream_cache SET expires_at = NULL WHERE cache_key = $1")
+        .bind("magma_sync:live:global")
+        .execute(&db.pool)
+        .await
+        .expect("clear cache backoff");
+
+    // Mock sends Retry-After: 3600, so a retry after only 10 minutes stays local.
     let err2 = client
         .sync_once_at(&db.pool, t0 + TimeDuration::minutes(10))
         .await
         .unwrap_err();
-    assert!(matches!(err2, LiveSyncError::LoginCooldownActive));
+    assert!(
+        matches!(err2, LiveSyncError::LoginRetryBackoff { .. }),
+        "expected Retry-After backoff, got {err2:?}"
+    );
+    assert_eq!(
+        mock_state.login_calls.load(Ordering::SeqCst),
+        1,
+        "must not call upstream before Retry-After elapses"
+    );
+
+    server_handle.abort();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn forbidden_login_disables_credential_permanently() {
+    let db = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    mock_state.login_status.store(403, Ordering::SeqCst);
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x46; 32])
+        .expect("build live client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    let err1 = client.sync_once_at(&db.pool, t0).await.unwrap_err();
+    assert!(matches!(err1, LiveSyncError::CredentialDisabled));
     assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
 
-    // 3. After 61 minutes, retry is allowed; server returns 403 -> marks credential disabled.
-    mock_state.login_status.store(403, Ordering::SeqCst);
-    let err3 = client
-        .sync_once_at(&db.pool, t0 + TimeDuration::minutes(61))
-        .await
-        .unwrap_err();
-    assert!(matches!(err3, LiveSyncError::CredentialDisabled));
-    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 2);
-
-    // 4. Even 3 hours later, disabled credential NEVER calls login again.
-    let err4 = client
+    // Even 3 hours later, disabled credential NEVER calls login again.
+    let err2 = client
         .sync_once_at(&db.pool, t0 + TimeDuration::hours(3))
         .await
         .unwrap_err();
-    assert!(matches!(err4, LiveSyncError::CredentialDisabled));
-    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 2);
+    assert!(matches!(err2, LiveSyncError::CredentialDisabled));
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
 
     server_handle.abort();
     db.cleanup().await;
@@ -755,10 +926,16 @@ async fn login_rejects_missing_invalid_or_expired_expiry_fail_closed() {
     assert_eq!(mock_state.volcano_calls.load(Ordering::SeqCst), 0);
 
     let reset_attempt = || async {
-        sqlx::query("UPDATE upstream_token_state SET last_login_attempt_at = NULL")
-            .execute(&db.pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE upstream_token_state
+             SET last_login_attempt_at = NULL,
+                 next_login_attempt_at = NULL,
+                 failed_login_window_start = NULL,
+                 failed_login_count = 0",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
     };
 
     // 2. Empty / invalid format expired_at
