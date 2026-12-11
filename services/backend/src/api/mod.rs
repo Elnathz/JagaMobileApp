@@ -7,4 +7,7 @@ pub mod devices;
 pub mod envelope;
 pub mod health;
 pub mod public;
+pub mod realtime;
+pub mod roster;
 pub mod sync;
+pub mod sync_pull;

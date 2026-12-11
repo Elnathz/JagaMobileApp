@@ -2,7 +2,9 @@ use std::{fmt, net::SocketAddr};
 
 use uuid::Uuid;
 
-use crate::magma::{LIVE_ADAPTER_WIRED, MIN_POLL_INTERVAL_SECONDS};
+pub const MIN_POLL_INTERVAL_SECONDS: u64 = 3;
+/// Remains false in M1 until the official live MAGMA adapter is wired and G01/G06 verified.
+pub const LIVE_ADAPTER_WIRED: bool = false;
 
 pub const DEFAULT_FIXTURE_LEASE_KEY_ID: &str = "10000000-0000-4000-8000-000000000099";
 pub const DEFAULT_FIXTURE_LEASE_SEED: [u8; 32] = [0x22; 32];
