@@ -966,6 +966,30 @@ void main() {
     );
 
     testWidgets(
+      'Panduan tanpa sumber terverifikasi tidak mengklaim atribusi atau tanggal',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Panduan'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Panduan Kesiapsiagaan Erupsi'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Panduan belum diverifikasi'), findsOneWidget);
+        expect(
+          find.textContaining('Panduan kesiapsiagaan komunitas'),
+          findsNothing,
+        );
+        expect(find.textContaining('Diperbarui'), findsNothing);
+        expect(find.text(jagaOfficialDisclaimer), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'Fixture provenance never claims government authority or verified field site',
       (tester) async {
         expect(

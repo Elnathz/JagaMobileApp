@@ -13,6 +13,7 @@ class GuidesScreen extends StatelessWidget {
   void _openGuideDetail(BuildContext context, GuideItemView guide) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
+    final isFixture = guide.dataMode == DataMode.fixture;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -34,15 +35,20 @@ class GuidesScreen extends StatelessWidget {
                 Text(guide.title, style: tt.headlineMedium),
                 const SizedBox(height: 6),
                 Text(
-                  '${displaySourceText(guide.sourceLabel)} · Diperbarui ${formatUtcTimestamp(guide.verifiedAtUtc)}',
+                  isFixture
+                      ? 'Panduan belum diverifikasi'
+                      : '${displaySourceText(guide.sourceLabel)} · Diperbarui ${formatUtcTimestamp(guide.verifiedAtUtc)}',
                   style: tt.bodySmall,
                 ),
                 Divider(color: c.borderHairline, height: 24),
                 Text(guide.body, style: tt.bodyLarge),
                 const SizedBox(height: 16),
-                JagaSourceFooter(
-                  sourceText: displaySourceText(guide.sourceLabel),
-                ),
+                if (isFixture)
+                  Text(jagaOfficialDisclaimer, style: tt.bodySmall)
+                else
+                  JagaSourceFooter(
+                    sourceText: displaySourceText(guide.sourceLabel),
+                  ),
               ],
             );
           },

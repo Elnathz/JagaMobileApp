@@ -71,7 +71,7 @@ String displaySourceText(String raw) {
     return 'Lokasi belum diverifikasi untuk penggunaan lapangan';
   }
   if (lower.contains('panduan contoh')) {
-    return 'Panduan kesiapsiagaan komunitas';
+    return 'Panduan belum diverifikasi';
   }
   if (lower == 'fixture' ||
       lower.contains('simulasi') ||
