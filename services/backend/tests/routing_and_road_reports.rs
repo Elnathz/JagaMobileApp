@@ -946,3 +946,445 @@ async fn t41_t43_cas_conflicts_rejection_mode_isolation_and_domain_edge_cases() 
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn concurrent_verify_and_calculate_never_mixes_revisions_or_returns_stale_available() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    let (st, rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T08:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let report_id = rep["data"]["report_id"].as_str().unwrap().to_string();
+
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(5));
+
+    let b0 = barrier.clone();
+    let app0 = app.clone();
+    let coord_tok = fix.coord_token.clone();
+    let rep_id_clone = report_id.clone();
+    let verify_fut = async move {
+        b0.wait().await;
+        send_req(
+            &app0,
+            Method::POST,
+            &format!("/api/v1/road-reports/{rep_id_clone}/verify"),
+            Some(&coord_tok),
+            Some(Uuid::new_v4()),
+            Some(json!({
+                "decision": "CLOSED",
+                "expected_version": 1,
+                "expected_routing_revision": 1,
+                "reason": "Barrier concurrency closure"
+            })),
+        )
+        .await
+    };
+
+    let calc_futs = (0..2).map(|_| {
+        let b = barrier.clone();
+        let a = app.clone();
+        let start = fix.op_node_a;
+        let dest = fix.site_a_id;
+        async move {
+            b.wait().await;
+            send_req(
+                &a,
+                Method::POST,
+                "/api/v1/public/routes/calculate",
+                None,
+                None,
+                Some(json!({
+                    "community": "komunitas-contoh",
+                    "mode": "operational",
+                    "graph_version": 1,
+                    "routing_revision": 1,
+                    "start_node_id": start,
+                    "destination_site_id": dest,
+                    "profile": "WALK"
+                })),
+            )
+            .await
+        }
+    });
+
+    let snap_futs = (0..2).map(|_| {
+        let b = barrier.clone();
+        let a = app.clone();
+        async move {
+            b.wait().await;
+            send_req(
+                &a,
+                Method::GET,
+                "/api/v1/public/roads?community=komunitas-contoh&mode=operational",
+                None,
+                None,
+                None,
+            )
+            .await
+        }
+    });
+
+    let mut calc_iter = calc_futs;
+    let c0 = calc_iter.next().unwrap();
+    let c1 = calc_iter.next().unwrap();
+    let mut snap_iter = snap_futs;
+    let s0 = snap_iter.next().unwrap();
+    let s1 = snap_iter.next().unwrap();
+
+    let (v_res, c0_res, c1_res, s0_res, s1_res) = tokio::join!(verify_fut, c0, c1, s0, s1);
+    assert_eq!(v_res.0, StatusCode::OK);
+    assert_eq!(v_res.1["data"]["routing_revision"], 2);
+
+    // Neither calculate response may mix old revision 1 with post-commit path or return AVAILABLE stale.
+    for (st, body) in [c0_res, c1_res] {
+        assert_eq!(st, StatusCode::OK);
+        let status = body["data"]["status"].as_str().unwrap();
+        let rev = body["data"]["routing_revision"].as_i64().unwrap();
+        if status == "AVAILABLE" {
+            assert_eq!(rev, 1);
+            assert_eq!(body["data"]["distance_m"], 500);
+        } else {
+            assert_eq!(status, "STALE_GRAPH");
+            assert_eq!(rev, 2);
+        }
+    }
+
+    // Neither snapshot may combine revision N=1 with CLOSED restriction from N=2 (nor N=2 without CLOSED).
+    for (st, body) in [s0_res, s1_res] {
+        assert_eq!(st, StatusCode::OK);
+        let rev = body["data"]["routing_revision"].as_i64().unwrap();
+        let seg_ab = body["data"]["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["segment_id"] == fix.op_seg_ab.to_string())
+            .unwrap();
+        if rev == 1 {
+            assert!(seg_ab["status"].is_null());
+        } else {
+            assert_eq!(rev, 2);
+            assert_eq!(seg_ab["status"], "CLOSED");
+        }
+    }
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn expired_open_reviewed_valid_until_one_way_stale_graph_version_and_idempotency_race() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    // 1. Concurrent create with identical Idempotency-Key MUST NOT return 500
+    let shared_idem = Uuid::new_v4();
+    let payload = json!({
+        "mode": "operational",
+        "graph_version": 1,
+        "segment_id": fix.op_seg_ab,
+        "category": "PARTIAL",
+        "observed_at": "2026-12-11T08:00:00Z"
+    });
+    let (r1, r2) = tokio::join!(
+        send_req(
+            &app,
+            Method::POST,
+            "/api/v1/road-reports",
+            Some(&fix.resident_token),
+            Some(shared_idem),
+            Some(payload.clone()),
+        ),
+        send_req(
+            &app,
+            Method::POST,
+            "/api/v1/road-reports",
+            Some(&fix.resident_token),
+            Some(shared_idem),
+            Some(payload),
+        ),
+    );
+    assert!(matches!(r1.0, StatusCode::CREATED | StatusCode::OK));
+    assert!(matches!(r2.0, StatusCode::CREATED | StatusCode::OK));
+    assert_eq!(r1.1["data"]["report_id"], r2.1["data"]["report_id"]);
+
+    // 2. Expired OPEN_REVIEWED on BOTH seg_ab and seg_ac forces REVIEW_REQUIRED (not clean AVAILABLE)
+    let graph_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM routing_graphs WHERE mode = 'operational' AND community_slug = 'komunitas-contoh'",
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    let coord_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE username_norm = 'coord_v06'")
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+
+    for seg in [fix.op_seg_ab, fix.op_seg_ac] {
+        sqlx::query(
+            r#"
+            INSERT INTO road_restrictions (
+                id, community_id, graph_id, mode, segment_id, state,
+                review_due, reason, actor_id, active
+            )
+            SELECT $1, community_id, id, 'operational', $2, 'OPEN_REVIEWED',
+                   NOW() - INTERVAL '5 minutes', 'Review expired', $3, TRUE
+            FROM routing_graphs WHERE id = $4
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(seg)
+        .bind(coord_id)
+        .bind(graph_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let (st, expired_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(expired_route["data"]["status"], "REVIEW_REQUIRED");
+    assert!(
+        expired_route["data"]["valid_until"].is_null(),
+        "REVIEW_REQUIRED route must not advertise valid_until"
+    );
+
+    // Update seg_ab restriction to future review_due -> returns AVAILABLE with valid_until != null
+    sqlx::query(
+        "UPDATE road_restrictions SET review_due = NOW() + INTERVAL '2 hours' WHERE graph_id = $1 AND segment_id = $2",
+    )
+    .bind(graph_id)
+    .bind(fix.op_seg_ab)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, fresh_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fresh_route["data"]["status"], "AVAILABLE");
+    assert!(fresh_route["data"]["valid_until"].is_string());
+
+    // 3. Explicit ONE_WAY direction restriction on TWO_WAY segment blocks forward A->B while B->A remains open
+    // Close seg_ac cleanly so only A->B->D connects A to D, then add ONE_WAY CLOSED on seg_ab:
+    sqlx::query("DELETE FROM road_restrictions WHERE graph_id = $1")
+        .bind(graph_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (seg, dir) in [(fix.op_seg_ac, None), (fix.op_seg_ab, Some("ONE_WAY"))] {
+        sqlx::query(
+            r#"
+            INSERT INTO road_restrictions (
+                id, community_id, graph_id, mode, segment_id, direction, state,
+                reason, actor_id, active
+            )
+            SELECT $1, community_id, id, 'operational', $2, $3, 'CLOSED',
+                   'Test directional closure', $4, TRUE
+            FROM routing_graphs WHERE id = $5
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(seg)
+        .bind(dir)
+        .bind(coord_id)
+        .bind(graph_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let (st, fwd_blocked) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fwd_blocked["data"]["status"], "NO_ROUTE");
+
+    // Check reverse direction B -> A passes on TWO_WAY seg_ab despite ONE_WAY forward closure!
+    let node_b_id: Uuid = sqlx::query_scalar("SELECT to_node_id FROM road_segments WHERE id = $1")
+        .bind(fix.op_seg_ab)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    let rev_dest_site_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, state, public_visible, source) SELECT $1, community_id, 'ASSEMBLY', 'Titik A', 'open', TRUE, 'SIMULASI' FROM routing_graphs WHERE id = $2",
+    )
+    .bind(rev_dest_site_id)
+    .bind(graph_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE road_nodes SET site_id = $1 WHERE id = $2")
+        .bind(rev_dest_site_id)
+        .bind(fix.op_node_a)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, rev_open) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": node_b_id,
+            "destination_site_id": rev_dest_site_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rev_open["data"]["status"], "AVAILABLE");
+
+    // 4. Future graph_version rejected on create (422); stale graph_version rejected on verify CLOSED (409 GRAPH_VERSION_STALE)
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 99,
+            "segment_id": fix.op_seg_bd,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T08:05:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, old_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_bd,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T08:05:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let old_rep_id = old_rep["data"]["report_id"].as_str().unwrap();
+
+    // Bump graph_version from 1 -> 2
+    sqlx::query("UPDATE routing_graphs SET graph_version = 2 WHERE id = $1")
+        .bind(graph_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, stale_gv_res) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{old_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Harus ditolak karena graph_version berubah"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "stale graph verify: {stale_gv_res}"
+    );
+    assert_eq!(stale_gv_res["error"]["code"], "GRAPH_VERSION_STALE");
+
+    // Closing out obsolete report via REJECTED remains allowed cleanly
+    let (st, reject_obsolete) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{old_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "REJECTED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Tutup laporan versi graph lama"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reject_obsolete["data"]["report_state"], "REJECTED");
+
+    temp.cleanup().await;
+}

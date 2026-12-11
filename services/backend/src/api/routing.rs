@@ -9,7 +9,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
@@ -156,6 +156,7 @@ struct RoadSegmentRow {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ActiveRestrictionRow {
     segment_id: Uuid,
+    direction: Option<String>,
     profile: Option<String>,
     state: String,
     review_due: Option<OffsetDateTime>,
@@ -186,8 +187,8 @@ fn parse_mode(raw: Option<&str>) -> Result<&'static str, AppError> {
     }
 }
 
-async fn resolve_published_graph(
-    pool: &PgPool,
+async fn resolve_published_graph_tx(
+    tx: &mut Transaction<'_, Postgres>,
     community: &str,
     mode: &str,
 ) -> Result<RoutingGraphRow, AppError> {
@@ -218,7 +219,7 @@ async fn resolve_published_graph(
     .bind(mode)
     .bind(&slug)
     .bind(parsed_uuid)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or(AppError::NotFound)?;
 
@@ -235,10 +236,16 @@ fn effective_restriction_state(
     restriction: &ActiveRestrictionRow,
     now: OffsetDateTime,
 ) -> &'static str {
-    let expired = restriction.review_due.is_some_and(|due| due < now);
+    let expired = restriction.review_due.is_some_and(|due| due <= now);
     match restriction.state.as_str() {
         "CLOSED" => "CLOSED",
-        "OPEN_REVIEWED" => "OPEN_REVIEWED",
+        "OPEN_REVIEWED" => {
+            if expired {
+                "UNKNOWN"
+            } else {
+                "OPEN_REVIEWED"
+            }
+        }
         "UNKNOWN" => "UNKNOWN",
         "LIMITED" => {
             if expired {
@@ -249,6 +256,62 @@ fn effective_restriction_state(
         }
         _ => "UNKNOWN",
     }
+}
+
+fn restriction_applies_to_direction(restriction_dir: Option<&str>, is_reverse: bool) -> bool {
+    match restriction_dir {
+        // Explicit contract: NULL or TWO_WAY restricts both traversal directions;
+        // ONE_WAY restricts only the canonical segment direction (from_node -> to_node).
+        None | Some("TWO_WAY") => true,
+        Some("ONE_WAY") => !is_reverse,
+        _ => true,
+    }
+}
+
+fn evaluate_edge_restrictions(
+    restrictions: Option<&Vec<ActiveRestrictionRow>>,
+    profile: &str,
+    is_reverse: bool,
+    now: OffsetDateTime,
+) -> (bool, u8, Option<OffsetDateTime>) {
+    let mut is_closed = false;
+    let mut tier = 0u8;
+    let mut earliest_due: Option<OffsetDateTime> = None;
+
+    if let Some(list) = restrictions {
+        for r in list {
+            let profile_matches = r.profile.as_deref().is_none_or(|p| p == profile);
+            if !profile_matches
+                || !restriction_applies_to_direction(r.direction.as_deref(), is_reverse)
+            {
+                continue;
+            }
+            let eff = effective_restriction_state(r, now);
+            match eff {
+                "CLOSED" => {
+                    is_closed = true;
+                    break;
+                }
+                "UNKNOWN" => {
+                    tier = tier.max(2);
+                }
+                "LIMITED" => {
+                    tier = tier.max(1);
+                }
+                _ => {}
+            }
+            if let Some(due) = r.review_due {
+                if due > now {
+                    earliest_due = Some(match earliest_due {
+                        Some(cur) if cur <= due => cur,
+                        _ => due,
+                    });
+                }
+            }
+        }
+    }
+
+    (is_closed, tier, earliest_due)
 }
 
 fn restriction_severity_rank(state: &str) -> u8 {
@@ -295,7 +358,12 @@ pub async fn get_public_roads(
     Query(query): Query<PublicRoadsQuery>,
 ) -> Result<(StatusCode, Json<DataEnvelope<PublicRoadsData>>), AppError> {
     let mode = parse_mode(query.mode.as_deref())?;
-    let graph = resolve_published_graph(&state.db, &query.community, mode).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let graph = resolve_published_graph_tx(&mut tx, &query.community, mode).await?;
     let now = OffsetDateTime::now_utc();
 
     let node_rows = sqlx::query_as::<_, RoadNodeRow>(
@@ -307,7 +375,7 @@ pub async fn get_public_roads(
         "#,
     )
     .bind(graph.id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let dest_rows = sqlx::query_as::<_, DestinationSiteRow>(
@@ -320,7 +388,7 @@ pub async fn get_public_roads(
         "#,
     )
     .bind(graph.id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let seg_rows = sqlx::query_as::<_, RoadSegmentRow>(
@@ -332,19 +400,21 @@ pub async fn get_public_roads(
         "#,
     )
     .bind(graph.id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let restriction_rows = sqlx::query_as::<_, ActiveRestrictionRow>(
         r#"
-        SELECT segment_id, profile, state, review_due
+        SELECT segment_id, direction, profile, state, review_due
         FROM road_restrictions
         WHERE graph_id = $1 AND active = TRUE
         "#,
     )
     .bind(graph.id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     let mut restrictions_by_seg: HashMap<Uuid, Vec<ActiveRestrictionRow>> = HashMap::new();
     for r in restriction_rows {
@@ -457,6 +527,22 @@ fn empty_route_result(
     }
 }
 
+async fn check_latest_graph_linearization(
+    pool: &PgPool,
+    snapshot: &RoutingGraphRow,
+) -> Result<Option<(i64, i64)>, AppError> {
+    let latest: (i64, i64) =
+        sqlx::query_as("SELECT graph_version, routing_revision FROM routing_graphs WHERE id = $1")
+            .bind(snapshot.id)
+            .fetch_one(pool)
+            .await?;
+    if latest.0 != snapshot.graph_version || latest.1 != snapshot.routing_revision {
+        Ok(Some(latest))
+    } else {
+        Ok(None)
+    }
+}
+
 pub async fn calculate_public_route(
     State(state): State<AppState>,
     Json(req): Json<RouteCalculateRequest>,
@@ -473,12 +559,18 @@ pub async fn calculate_public_route(
         ));
     }
 
-    let graph = resolve_published_graph(&state.db, &req.community, mode).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let graph = resolve_published_graph_tx(&mut tx, &req.community, mode).await?;
     let now = OffsetDateTime::now_utc();
     let data_mode = state.magma_mode.as_str();
 
     // 1. Stale graph / revision check -> HTTP 200 STALE_GRAPH (never 409)
     if req.graph_version != graph.graph_version || req.routing_revision != graph.routing_revision {
+        tx.commit().await?;
         let data = empty_route_result(
             "STALE_GRAPH",
             "Versi peta koridor atau revisi kondisi jalan telah berubah; muat ulang snapshot terbaru sebelum menghitung rute.",
@@ -500,9 +592,10 @@ pub async fn calculate_public_route(
         sqlx::query_scalar("SELECT id FROM road_nodes WHERE graph_id = $1 AND id = $2")
             .bind(graph.id)
             .bind(req.start_node_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?;
     if start_exists.is_none() {
+        tx.commit().await?;
         let data = empty_route_result(
             "OUTSIDE_COVERAGE",
             "Titik awal berada di luar cakupan graph koridor evakuasi yang dipublikasikan.",
@@ -531,10 +624,11 @@ pub async fn calculate_public_route(
     )
     .bind(graph.id)
     .bind(req.destination_site_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some(dest_row) = dest else {
+        tx.commit().await?;
         let data = empty_route_result(
             "DESTINATION_UNAVAILABLE",
             "Posko tujuan tidak ditemukan pada koridor evakuasi yang dipublikasikan.",
@@ -552,6 +646,7 @@ pub async fn calculate_public_route(
     };
 
     if !matches!(dest_row.state.as_str(), "open" | "limited") {
+        tx.commit().await?;
         let data = empty_route_result(
             "DESTINATION_UNAVAILABLE",
             "Posko tujuan saat ini berstatus tertutup atau belum terkonfirmasi terbuka.",
@@ -572,8 +667,32 @@ pub async fn calculate_public_route(
     if req.start_node_id == dest_row.node_id {
         let node_pt: (f64, f64) = sqlx::query_as("SELECT lat, lon FROM road_nodes WHERE id = $1")
             .bind(req.start_node_id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
+
+        if let Some((latest_gv, latest_rev)) =
+            check_latest_graph_linearization(&state.db, &graph).await?
+        {
+            let mut stale_graph = graph;
+            stale_graph.graph_version = latest_gv;
+            stale_graph.routing_revision = latest_rev;
+            let data = empty_route_result(
+                "STALE_GRAPH",
+                "Revisi kondisi jalan berubah saat perhitungan rute; muat ulang snapshot terbaru.",
+                &stale_graph,
+                data_mode,
+                now,
+            );
+            return Ok((
+                StatusCode::OK,
+                Json(DataEnvelope {
+                    data,
+                    meta: current_meta(state.magma_mode),
+                }),
+            ));
+        }
+
         let data = RouteCalculateData {
             status: "AVAILABLE",
             reason: None,
@@ -601,7 +720,7 @@ pub async fn calculate_public_route(
         ));
     }
 
-    // 4. Load segments & active restrictions and build deterministic Dijkstra graph
+    // 4. Load segments & active restrictions inside same REPEATABLE READ snapshot
     let seg_rows = sqlx::query_as::<_, RoadSegmentRow>(
         r#"
         SELECT id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref
@@ -611,19 +730,21 @@ pub async fn calculate_public_route(
         "#,
     )
     .bind(graph.id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
 
     let restriction_rows = sqlx::query_as::<_, ActiveRestrictionRow>(
         r#"
-        SELECT segment_id, profile, state, review_due
+        SELECT segment_id, direction, profile, state, review_due
         FROM road_restrictions
         WHERE graph_id = $1 AND active = TRUE
         "#,
     )
     .bind(graph.id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     let mut restrictions_by_seg: HashMap<Uuid, Vec<ActiveRestrictionRow>> = HashMap::new();
     for r in restriction_rows {
@@ -636,69 +757,37 @@ pub async fn calculate_public_route(
             continue;
         }
 
-        // Evaluate profile-matching active restrictions on this segment
-        let mut is_closed = false;
-        let mut tier = 0u8;
-        let mut earliest_due: Option<OffsetDateTime> = None;
-
-        if let Some(list) = restrictions_by_seg.get(&seg.id) {
-            for r in list {
-                let profile_matches = r
-                    .profile
-                    .as_deref()
-                    .is_none_or(|p| p == req.profile.as_str());
-                if !profile_matches {
-                    continue;
-                }
-                let eff = effective_restriction_state(r, now);
-                match eff {
-                    "CLOSED" => {
-                        is_closed = true;
-                        break;
-                    }
-                    "UNKNOWN" => {
-                        tier = tier.max(2);
-                    }
-                    "LIMITED" => {
-                        tier = tier.max(1);
-                    }
-                    _ => {}
-                }
-                if let Some(due) = r.review_due {
-                    earliest_due = Some(match earliest_due {
-                        Some(cur) if cur <= due => cur,
-                        _ => due,
-                    });
-                }
-            }
-        }
-
-        // Never route through a confirmed CLOSED segment
-        if is_closed {
-            continue;
-        }
-
         let geom: Vec<GeoPointDto> = serde_json::from_value(seg.geometry).unwrap_or_default();
-        adj.entry(seg.from_node_id).or_default().push(DirectedEdge {
-            segment_id: seg.id,
-            to_node: seg.to_node_id,
-            length_m: seg.length_m,
-            geometry: geom.clone(),
-            tier,
-            review_due: earliest_due,
-        });
+        let seg_restrictions = restrictions_by_seg.get(&seg.id);
+
+        let (fwd_closed, fwd_tier, fwd_due) =
+            evaluate_edge_restrictions(seg_restrictions, &req.profile, false, now);
+        if !fwd_closed {
+            adj.entry(seg.from_node_id).or_default().push(DirectedEdge {
+                segment_id: seg.id,
+                to_node: seg.to_node_id,
+                length_m: seg.length_m,
+                geometry: geom.clone(),
+                tier: fwd_tier,
+                review_due: fwd_due,
+            });
+        }
 
         if seg.direction == "TWO_WAY" {
-            let mut rev_geom = geom;
-            rev_geom.reverse();
-            adj.entry(seg.to_node_id).or_default().push(DirectedEdge {
-                segment_id: seg.id,
-                to_node: seg.from_node_id,
-                length_m: seg.length_m,
-                geometry: rev_geom,
-                tier,
-                review_due: earliest_due,
-            });
+            let (rev_closed, rev_tier, rev_due) =
+                evaluate_edge_restrictions(seg_restrictions, &req.profile, true, now);
+            if !rev_closed {
+                let mut rev_geom = geom;
+                rev_geom.reverse();
+                adj.entry(seg.to_node_id).or_default().push(DirectedEdge {
+                    segment_id: seg.id,
+                    to_node: seg.from_node_id,
+                    length_m: seg.length_m,
+                    geometry: rev_geom,
+                    tier: rev_tier,
+                    review_due: rev_due,
+                });
+            }
         }
     }
 
@@ -736,6 +825,30 @@ pub async fn calculate_public_route(
                 }
             }
         }
+    }
+
+    // 5. Linearization check before emitting result: if a concurrent closure/reopen committed
+    // while our repeatable-read snapshot executed, return STALE_GRAPH with the new revision.
+    if let Some((latest_gv, latest_rev)) =
+        check_latest_graph_linearization(&state.db, &graph).await?
+    {
+        let mut stale_graph = graph;
+        stale_graph.graph_version = latest_gv;
+        stale_graph.routing_revision = latest_rev;
+        let data = empty_route_result(
+            "STALE_GRAPH",
+            "Revisi kondisi jalan berubah saat perhitungan rute; muat ulang snapshot terbaru.",
+            &stale_graph,
+            data_mode,
+            now,
+        );
+        return Ok((
+            StatusCode::OK,
+            Json(DataEnvelope {
+                data,
+                meta: current_meta(state.magma_mode),
+            }),
+        ));
     }
 
     let Some(&(final_tier, total_distance_m)) = dist.get(&dest_row.node_id) else {
@@ -786,13 +899,15 @@ pub async fn calculate_public_route(
         }
     }
 
-    let (status, reason) = if final_tier >= 2 {
+    let (status, reason, valid_until) = if final_tier >= 2 || valid_until.is_some_and(|d| d <= now)
+    {
         (
             "REVIEW_REQUIRED",
             Some(
                 "Rute melewati ruas dengan kondisi belum terverifikasi ulang atau melewati batas tinjau; verifikasi petugas diperlukan."
                     .to_string(),
             ),
+            None,
         )
     } else if final_tier == 1 {
         (
@@ -801,9 +916,10 @@ pub async fn calculate_public_route(
                 "Rute melewati ruas dengan akses terbatas; ikuti arahan petugas lapangan."
                     .to_string(),
             ),
+            valid_until,
         )
     } else {
-        ("AVAILABLE", None)
+        ("AVAILABLE", None, valid_until)
     };
 
     let data = RouteCalculateData {
@@ -829,4 +945,81 @@ pub async fn calculate_public_route(
             meta: current_meta(state.magma_mode),
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn expired_open_reviewed_degrades_to_unknown_while_closed_stays_closed() {
+        let t0 = datetime!(2026-12-11 10:00:00 UTC);
+
+        let fresh_open = ActiveRestrictionRow {
+            segment_id: Uuid::new_v4(),
+            direction: None,
+            profile: None,
+            state: "OPEN_REVIEWED".to_string(),
+            review_due: Some(datetime!(2026-12-11 10:05:00 UTC)),
+        };
+        assert_eq!(
+            effective_restriction_state(&fresh_open, t0),
+            "OPEN_REVIEWED"
+        );
+
+        let exact_boundary_open = ActiveRestrictionRow {
+            review_due: Some(t0),
+            ..fresh_open.clone()
+        };
+        assert_eq!(
+            effective_restriction_state(&exact_boundary_open, t0),
+            "UNKNOWN"
+        );
+
+        let past_open = ActiveRestrictionRow {
+            review_due: Some(datetime!(2026-12-11 09:59:59 UTC)),
+            ..fresh_open
+        };
+        assert_eq!(effective_restriction_state(&past_open, t0), "UNKNOWN");
+
+        let past_limited = ActiveRestrictionRow {
+            segment_id: Uuid::new_v4(),
+            direction: None,
+            profile: None,
+            state: "LIMITED".to_string(),
+            review_due: Some(t0),
+        };
+        assert_eq!(effective_restriction_state(&past_limited, t0), "UNKNOWN");
+
+        let past_closed = ActiveRestrictionRow {
+            segment_id: Uuid::new_v4(),
+            direction: None,
+            profile: None,
+            state: "CLOSED".to_string(),
+            review_due: Some(datetime!(2026-12-11 08:00:00 UTC)),
+        };
+        assert_eq!(effective_restriction_state(&past_closed, t0), "CLOSED");
+    }
+
+    #[test]
+    fn one_way_restriction_blocks_only_canonical_forward_direction() {
+        let now = datetime!(2026-12-11 10:00:00 UTC);
+        let seg_id = Uuid::new_v4();
+        let list = vec![ActiveRestrictionRow {
+            segment_id: seg_id,
+            direction: Some("ONE_WAY".to_string()),
+            profile: None,
+            state: "CLOSED".to_string(),
+            review_due: None,
+        }];
+
+        let (fwd_closed, _, _) = evaluate_edge_restrictions(Some(&list), "WALK", false, now);
+        let (rev_closed, _, _) = evaluate_edge_restrictions(Some(&list), "WALK", true, now);
+        assert!(fwd_closed, "ONE_WAY CLOSED must block forward direction");
+        assert!(
+            !rev_closed,
+            "ONE_WAY CLOSED must leave reverse direction passable"
+        );
+    }
 }

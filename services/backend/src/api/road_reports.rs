@@ -377,9 +377,9 @@ pub async fn create_road_report(
     }
 
     // 2. Verify segment belongs to this community's routing graph for `mode`
-    let graph_id: Option<Uuid> = sqlx::query_scalar(
+    let graph_row: Option<(Uuid, i64)> = sqlx::query_as(
         r#"
-        SELECT g.id
+        SELECT g.id, g.graph_version
         FROM routing_graphs g
         JOIN road_segments s ON s.graph_id = g.id
         WHERE g.community_id = $1
@@ -394,14 +394,19 @@ pub async fn create_road_report(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(graph_id) = graph_id else {
+    let Some((graph_id, current_graph_version)) = graph_row else {
         return Err(AppError::InvalidInput(
             "segment_id tidak ditemukan pada graph koridor komunitas untuk mode ini.".to_string(),
         ));
     };
+    if req.graph_version > current_graph_version {
+        return Err(AppError::InvalidInput(
+            "graph_version laporan melebihi versi graph koridor saat ini.".to_string(),
+        ));
+    }
 
     let report_id = Uuid::new_v4();
-    let inserted = sqlx::query_as::<_, RoadReportRow>(
+    let insert_res = sqlx::query_as::<_, RoadReportRow>(
         r#"
         INSERT INTO road_reports (
             id, community_id, graph_id, mode, graph_version, segment_id,
@@ -430,7 +435,55 @@ pub async fn create_road_report(
     .bind(observed_at)
     .bind(&note_clean)
     .fetch_one(&mut *tx)
-    .await?;
+    .await;
+
+    let inserted = match insert_res {
+        Ok(row) => row,
+        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("23505") => {
+            // Concurrent retry with same Idempotency-Key lost insert race: clean replay/409 lookup.
+            drop(tx);
+            let raced = sqlx::query_as::<_, RoadReportRow>(
+                r#"
+                SELECT id, graph_id, mode, graph_version, segment_id, request_hash, category,
+                       direction, profile, observed_at, received_at, state, version, note,
+                       verify_idempotency_key, verify_request_hash, verify_response_snapshot
+                FROM road_reports
+                WHERE community_id = $1
+                  AND reporter_account_id = $2
+                  AND idempotency_key = $3
+                LIMIT 1
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(member.account_id)
+            .bind(idem_key)
+            .fetch_optional(&state.db)
+            .await?;
+
+            if let Some(found) = raced {
+                if found.request_hash.as_slice() == req_hash.as_slice() {
+                    return Ok((
+                        StatusCode::OK,
+                        Json(wrap_response(
+                            RoadReportDto::from(found),
+                            state.magma_mode,
+                            Some(member.scope_epoch),
+                        )),
+                    ));
+                }
+                return Err(AppError::Conflict(
+                    "IDEMPOTENCY_KEY_REUSE",
+                    "Idempotency-Key sudah digunakan untuk payload laporan jalan yang berbeda."
+                        .to_string(),
+                ));
+            }
+            return Err(AppError::Conflict(
+                "IDEMPOTENCY_KEY_REUSE",
+                "Idempotency-Key konflik saat pemrosesan konkuren.".to_string(),
+            ));
+        }
+        Err(err) => return Err(AppError::from(err)),
+    };
 
     sqlx::query(
         r#"
@@ -644,11 +697,12 @@ pub async fn verify_road_report(
     }
 
     // Lock parent routing graph row FOR UPDATE
-    let current_routing_revision: i64 =
-        sqlx::query_scalar("SELECT routing_revision FROM routing_graphs WHERE id = $1 FOR UPDATE")
-            .bind(report.graph_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (current_graph_version, current_routing_revision): (i64, i64) = sqlx::query_as(
+        "SELECT graph_version, routing_revision FROM routing_graphs WHERE id = $1 FOR UPDATE",
+    )
+    .bind(report.graph_id)
+    .fetch_one(&mut *tx)
+    .await?;
 
     // Distinct CAS conflict codes per OpenAPI v0.6 contract
     if report.version != req.expected_version || report.state != "PENDING" {
@@ -661,6 +715,13 @@ pub async fn verify_road_report(
         return Err(AppError::Conflict(
             "ROUTING_REVISION_STALE",
             "Revisi kondisi jalan (routing_revision) telah berubah; muat ulang sebelum verifikasi."
+                .to_string(),
+        ));
+    }
+    if req.decision != "REJECTED" && report.graph_version != current_graph_version {
+        return Err(AppError::Conflict(
+            "GRAPH_VERSION_STALE",
+            "Laporan dibuat pada versi graph koridor lama; lakukan revalidasi segmen pada graph_version terbaru sebelum menerapkan pembatasan jalan."
                 .to_string(),
         ));
     }
