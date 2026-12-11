@@ -450,7 +450,156 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .execute(&mut *tx)
     .await?;
 
+    // 9. Synthetic corridor routing graph (SIMULASI) — operational & drill isolated
+    // Topology: A -> B (250m) -> D (250m) [500m primary] and A -> C (400m) -> D (400m) [800m alternate]
+    for (mode_idx, mode) in ["operational", "drill"].iter().enumerate() {
+        let base_idx = mode_idx * 10;
+        let graph_id = fixture_uuid("0a00", base_idx + 1)?;
+        let node_a = fixture_uuid("0a00", base_idx + 2)?;
+        let node_b = fixture_uuid("0a00", base_idx + 3)?;
+        let node_c = fixture_uuid("0a00", base_idx + 4)?;
+        let node_d = fixture_uuid("0a00", base_idx + 5)?;
+        let seg_ab = fixture_uuid("0a00", base_idx + 6)?;
+        let seg_bd = fixture_uuid("0a00", base_idx + 7)?;
+        let seg_ac = fixture_uuid("0a00", base_idx + 8)?;
+        let seg_cd = fixture_uuid("0a00", base_idx + 9)?;
+        let source_ref = "SIMULASI - Koridor Evakuasi Sintetis v0.6";
+
+        sqlx::query(
+            r#"
+            INSERT INTO routing_graphs (id, community_id, community_slug, mode, graph_version, routing_revision, source_ref, published)
+            VALUES ($1, $2, 'komunitas-contoh', $3, 1, 1, $4, TRUE)
+            ON CONFLICT (community_id, mode) DO NOTHING
+            "#,
+        )
+        .bind(graph_id)
+        .bind(community_id)
+        .bind(*mode)
+        .bind(source_ref)
+        .execute(&mut *tx)
+        .await?;
+
+        for (nid, label, kind, lat, lon, site_opt, manual_ok) in [
+            (
+                node_a,
+                "Titik Kumpul Simulasi RT 01",
+                "ASSEMBLY",
+                -7.6100_f64,
+                110.4200_f64,
+                None,
+                true,
+            ),
+            (
+                node_b,
+                "Simpang Utara Simulasi",
+                "JUNCTION",
+                -7.6120_f64,
+                110.4220_f64,
+                None,
+                true,
+            ),
+            (
+                node_c,
+                "Simpang Selatan Simulasi",
+                "JUNCTION",
+                -7.6140_f64,
+                110.4180_f64,
+                None,
+                true,
+            ),
+            (
+                node_d,
+                "Posko Simulasi A",
+                "SHELTER",
+                -7.6160_f64,
+                110.4210_f64,
+                Some(site_a_id),
+                false,
+            ),
+        ] {
+            sqlx::query(
+                r#"
+                INSERT INTO road_nodes (id, graph_id, label, kind, lat, lon, site_id, manual_start_allowed)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT (id) DO NOTHING
+                "#,
+            )
+            .bind(nid)
+            .bind(graph_id)
+            .bind(label)
+            .bind(kind)
+            .bind(lat)
+            .bind(lon)
+            .bind(site_opt)
+            .bind(manual_ok)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let profiles = vec!["WALK", "WHEELCHAIR", "MOTORCYCLE", "CAR", "EVAC_VEHICLE"];
+        for (sid, from_n, to_n, len_m, geom) in [
+            (
+                seg_ab,
+                node_a,
+                node_b,
+                250_i64,
+                serde_json::json!([
+                    { "lat": -7.6100, "lon": 110.4200 },
+                    { "lat": -7.6120, "lon": 110.4220 }
+                ]),
+            ),
+            (
+                seg_bd,
+                node_b,
+                node_d,
+                250_i64,
+                serde_json::json!([
+                    { "lat": -7.6120, "lon": 110.4220 },
+                    { "lat": -7.6160, "lon": 110.4210 }
+                ]),
+            ),
+            (
+                seg_ac,
+                node_a,
+                node_c,
+                400_i64,
+                serde_json::json!([
+                    { "lat": -7.6100, "lon": 110.4200 },
+                    { "lat": -7.6140, "lon": 110.4180 }
+                ]),
+            ),
+            (
+                seg_cd,
+                node_c,
+                node_d,
+                400_i64,
+                serde_json::json!([
+                    { "lat": -7.6140, "lon": 110.4180 },
+                    { "lat": -7.6160, "lon": 110.4210 }
+                ]),
+            ),
+        ] {
+            sqlx::query(
+                r#"
+                INSERT INTO road_segments (id, graph_id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref)
+                VALUES ($1, $2, $3, $4, $5, $6, 'TWO_WAY', $7, $8)
+                ON CONFLICT (id) DO NOTHING
+                "#,
+            )
+            .bind(sid)
+            .bind(graph_id)
+            .bind(from_n)
+            .bind(to_n)
+            .bind(geom)
+            .bind(len_m)
+            .bind(&profiles)
+            .bind(source_ref)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
     tx.commit().await?;
-    println!("Seeded v0.5 synthetic fixture: 12 households, 24 residents, 16 op targets, 7 acks, 1 unlisted visitor, 2 needs, 3 tasks, drill isolated");
+    println!("Seeded v0.6 synthetic fixture: 12 households, 24 residents, 16 op targets, 7 acks, 1 unlisted visitor, 2 needs, 3 tasks, corridor graph A-B-D/A-C-D, drill isolated");
     Ok(())
 }

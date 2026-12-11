@@ -33,11 +33,13 @@ use crate::{
         health::{health, ready},
         public::{list_public_volcanoes, list_volcano_reports},
         realtime::{list_inbox, mark_inbox_read, stream_events},
+        road_reports::{create_road_report, list_road_reports, verify_road_report},
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
             get_resident_priority, list_areas, list_households, list_residents,
             override_resident_priority, upsert_resident_need,
         },
+        routing::{calculate_public_route, get_public_roads},
         sync::{pull_sync_changes, submit_sync_events},
         sync_pull::pull_sync_projections,
     },
@@ -101,6 +103,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/residents/{id}/priority/override",
             post(override_resident_priority),
         )
+        .route(
+            "/api/v1/road-reports",
+            get(list_road_reports).post(create_road_report),
+        )
+        .route("/api/v1/road-reports/{id}/verify", post(verify_road_report))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()
@@ -114,6 +121,11 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/public/volcanoes/{id}/reports",
             get(list_volcano_reports),
+        )
+        .route("/api/v1/public/roads", get(get_public_roads))
+        .route(
+            "/api/v1/public/routes/calculate",
+            post(calculate_public_route),
         )
         .merge(admin_auth_routes)
         .merge(sync_event_routes)

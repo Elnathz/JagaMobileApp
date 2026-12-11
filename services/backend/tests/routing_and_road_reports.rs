@@ -1,0 +1,948 @@
+use std::time::Duration;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header::AUTHORIZATION, Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt;
+use jaga_backend::{
+    app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
+};
+use serde_json::{json, Value};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct TempDb {
+    admin_url: String,
+    db_name: String,
+    pool: PgPool,
+}
+
+impl TempDb {
+    async fn create() -> Self {
+        let _ = dotenvy::dotenv();
+        let base_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://jaga:jaga_dev_local_only@127.0.0.1:5432/jaga_fixture".to_string()
+        });
+        let (prefix, _) = base_url
+            .rsplit_once('/')
+            .expect("DATABASE_URL must contain '/'");
+        let admin_url = format!("{prefix}/postgres");
+        let db_name = format!("jaga_test_{}", Uuid::new_v4().simple());
+        let test_url = format!("{prefix}/{db_name}");
+
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&admin_url)
+            .await
+            .expect("connect to postgres admin db");
+
+        sqlx::query(&format!(r#"CREATE DATABASE "{db_name}""#))
+            .execute(&admin_pool)
+            .await
+            .expect("create temp test database");
+        admin_pool.close().await;
+
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&test_url)
+            .await
+            .expect("connect to temp test database");
+
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations on temp test database");
+
+        Self {
+            admin_url,
+            db_name,
+            pool,
+        }
+    }
+
+    async fn cleanup(self) {
+        self.pool.close().await;
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&self.admin_url)
+            .await
+            .expect("reconnect admin db for cleanup");
+        let _ = sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(&self.db_name)
+        .execute(&admin_pool)
+        .await;
+        let _ = sqlx::query(&format!(r#"DROP DATABASE IF EXISTS "{}""#, self.db_name))
+            .execute(&admin_pool)
+            .await;
+        admin_pool.close().await;
+    }
+}
+
+async fn send_req(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    idem_key: Option<Uuid>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    if let Some(key) = idem_key {
+        builder = builder.header("idempotency-key", key.to_string());
+    }
+    let req = match body {
+        Some(val) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(val.to_string()))
+            .expect("build json req"),
+        None => builder.body(Body::empty()).expect("build empty req"),
+    };
+
+    let resp = app.clone().oneshot(req).await.expect("oneshot resp");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .expect("read body");
+    let val = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, val)
+}
+
+struct CorridorFixture {
+    site_a_id: Uuid,
+    site_closed_id: Uuid,
+    op_node_a: Uuid,
+    op_seg_ab: Uuid,
+    op_seg_bd: Uuid,
+    op_seg_ac: Uuid,
+    op_seg_cd: Uuid,
+    drill_node_a: Uuid,
+    drill_seg_ab: Uuid,
+    coord_token: String,
+    vol_token: String,
+    resident_token: String,
+}
+
+async fn seed_corridor_fixture(pool: &PgPool, app: &Router) -> CorridorFixture {
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let site_a_id = Uuid::new_v4();
+    let site_closed_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas Contoh', TRUE)",
+    )
+    .bind(community_id)
+    .execute(pool)
+    .await
+    .expect("insert community");
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 01', TRUE)")
+        .bind(rt01_id)
+        .bind(community_id)
+        .execute(pool)
+        .await
+        .expect("insert rt01");
+    for mode in ["operational", "drill"] {
+        sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, $2)")
+            .bind(community_id)
+            .bind(mode)
+            .execute(pool)
+            .await
+            .expect("insert community_seq");
+    }
+
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, latitude, longitude, coords_verified, state, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko Simulasi A', -7.616, 110.421, TRUE, 'open', TRUE, 'SIMULASI')",
+    )
+    .bind(site_a_id)
+    .bind(community_id)
+    .execute(pool)
+    .await
+    .expect("insert site_a");
+
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, latitude, longitude, coords_verified, state, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko Tutup', -7.619, 110.425, TRUE, 'closed', TRUE, 'SIMULASI')",
+    )
+    .bind(site_closed_id)
+    .bind(community_id)
+    .execute(pool)
+    .await
+    .expect("insert site_closed");
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).expect("hash");
+    let mut tokens = Vec::new();
+    for (uname, role) in [
+        ("coord_v06", "coordinator"),
+        ("vol_v06", "volunteer"),
+        ("warga_v06", "resident"),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc_id)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(pool)
+        .await
+        .expect("insert acc");
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)",
+        )
+        .bind(mem_id)
+        .bind(acc_id)
+        .bind(community_id)
+        .bind(role)
+        .bind(if role == "coordinator" { None } else { Some(rt01_id) })
+        .execute(pool)
+        .await
+        .expect("insert mem");
+
+        let (st, body) = send_req(
+            app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "login {uname}: {body}");
+        tokens.push(
+            body["data"]["access_token"]
+                .as_str()
+                .expect("token")
+                .to_string(),
+        );
+    }
+
+    let mut op_ids = None;
+    let mut drill_ids = None;
+
+    for mode in ["operational", "drill"] {
+        let graph_id = Uuid::new_v4();
+        let node_a = Uuid::new_v4();
+        let node_b = Uuid::new_v4();
+        let node_c = Uuid::new_v4();
+        let node_d = Uuid::new_v4();
+        let node_e = Uuid::new_v4();
+        let seg_ab = Uuid::new_v4();
+        let seg_bd = Uuid::new_v4();
+        let seg_ac = Uuid::new_v4();
+        let seg_cd = Uuid::new_v4();
+        let source_ref = "SIMULASI - Koridor Evakuasi Sintetis v0.6";
+
+        sqlx::query(
+            "INSERT INTO routing_graphs (id, community_id, community_slug, mode, graph_version, routing_revision, source_ref, published) VALUES ($1, $2, 'komunitas-contoh', $3, 1, 1, $4, TRUE)",
+        )
+        .bind(graph_id)
+        .bind(community_id)
+        .bind(mode)
+        .bind(source_ref)
+        .execute(pool)
+        .await
+        .expect("insert graph");
+
+        for (nid, label, kind, lat, lon, site_opt, manual_ok) in [
+            (node_a, "Titik A", "ASSEMBLY", -7.610, 110.420, None, true),
+            (node_b, "Simpang B", "JUNCTION", -7.612, 110.422, None, true),
+            (node_c, "Simpang C", "JUNCTION", -7.614, 110.418, None, true),
+            (
+                node_d,
+                "Posko Simulasi A",
+                "SHELTER",
+                -7.616,
+                110.421,
+                Some(site_a_id),
+                false,
+            ),
+            (
+                node_e,
+                "Posko Tutup",
+                "SHELTER",
+                -7.619,
+                110.425,
+                Some(site_closed_id),
+                false,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO road_nodes (id, graph_id, label, kind, lat, lon, site_id, manual_start_allowed) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(nid)
+            .bind(graph_id)
+            .bind(label)
+            .bind(kind)
+            .bind(lat)
+            .bind(lon)
+            .bind(site_opt)
+            .bind(manual_ok)
+            .execute(pool)
+            .await
+            .expect("insert node");
+        }
+
+        let profiles = vec!["WALK", "WHEELCHAIR", "MOTORCYCLE", "CAR", "EVAC_VEHICLE"];
+        for (sid, from_n, to_n, len_m, geom) in [
+            (
+                seg_ab,
+                node_a,
+                node_b,
+                250_i64,
+                json!([{"lat": -7.610, "lon": 110.420}, {"lat": -7.612, "lon": 110.422}]),
+            ),
+            (
+                seg_bd,
+                node_b,
+                node_d,
+                250_i64,
+                json!([{"lat": -7.612, "lon": 110.422}, {"lat": -7.616, "lon": 110.421}]),
+            ),
+            (
+                seg_ac,
+                node_a,
+                node_c,
+                400_i64,
+                json!([{"lat": -7.610, "lon": 110.420}, {"lat": -7.614, "lon": 110.418}]),
+            ),
+            (
+                seg_cd,
+                node_c,
+                node_d,
+                400_i64,
+                json!([{"lat": -7.614, "lon": 110.418}, {"lat": -7.616, "lon": 110.421}]),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO road_segments (id, graph_id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref) VALUES ($1, $2, $3, $4, $5, $6, 'TWO_WAY', $7, $8)",
+            )
+            .bind(sid)
+            .bind(graph_id)
+            .bind(from_n)
+            .bind(to_n)
+            .bind(geom)
+            .bind(len_m)
+            .bind(&profiles)
+            .bind(source_ref)
+            .execute(pool)
+            .await
+            .expect("insert seg");
+        }
+
+        if mode == "operational" {
+            op_ids = Some((node_a, seg_ab, seg_bd, seg_ac, seg_cd));
+        } else {
+            drill_ids = Some((node_a, seg_ab));
+        }
+    }
+
+    let (op_node_a, op_seg_ab, op_seg_bd, op_seg_ac, op_seg_cd) = op_ids.unwrap();
+    let (drill_node_a, drill_seg_ab) = drill_ids.unwrap();
+
+    CorridorFixture {
+        site_a_id,
+        site_closed_id,
+        op_node_a,
+        op_seg_ab,
+        op_seg_bd,
+        op_seg_ac,
+        op_seg_cd,
+        drill_node_a,
+        drill_seg_ab,
+        coord_token: tokens[0].clone(),
+        vol_token: tokens[1].clone(),
+        resident_token: tokens[2].clone(),
+    }
+}
+
+#[tokio::test]
+async fn t35_t40_vertical_slice_route_report_verify_reroute_no_route_and_sse_inbox() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    // 1. GET /api/v1/public/roads
+    let (st, roads) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/public/roads?community=komunitas-contoh&mode=operational",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "public roads: {roads}");
+    assert_eq!(roads["data"]["graph_version"], 1);
+    assert_eq!(roads["data"]["routing_revision"], 1);
+    assert_eq!(roads["data"]["mode"], "operational");
+    assert_eq!(roads["data"]["data_mode"], "fixture");
+    assert_eq!(roads["data"]["segments"].as_array().unwrap().len(), 4);
+
+    // 2. Initial route A -> Posko Simulasi A picks A-B-D (500m), is_safety_guarantee=false
+    let (st, route1) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "route1: {route1}");
+    assert_eq!(route1["data"]["status"], "AVAILABLE");
+    assert_eq!(route1["data"]["distance_m"], 500);
+    assert_eq!(route1["data"]["is_safety_guarantee"], false);
+    assert_eq!(
+        route1["data"]["edge_ids"],
+        json!([fix.op_seg_ab, fix.op_seg_bd])
+    );
+
+    // 3. Guest cannot submit road report (401)
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        None,
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T07:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 4. Resident submits road report on seg_ab -> 201 PENDING (idempotent replay 200, mismatch 409)
+    let rep_key = Uuid::new_v4();
+    let rep_payload = json!({
+        "mode": "operational",
+        "graph_version": 1,
+        "segment_id": fix.op_seg_ab,
+        "category": "CLOSED",
+        "observed_at": "2026-12-11T07:05:00Z",
+        "note": "Jembatan tertutup material simulasi"
+    });
+    let (st, rep_created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(rep_key),
+        Some(rep_payload.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create report: {rep_created}");
+    assert_eq!(rep_created["data"]["state"], "PENDING");
+    let report_id = rep_created["data"]["report_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Exact replay -> 200 OK same report_id
+    let (st, rep_replay) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(rep_key),
+        Some(rep_payload),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rep_replay["data"]["report_id"], report_id);
+
+    // Mismatched body with same Idempotency-Key -> 409 IDEMPOTENCY_KEY_REUSE
+    let (st, rep_conflict) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(rep_key),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "HAZARD",
+            "observed_at": "2026-12-11T07:05:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(rep_conflict["error"]["code"], "IDEMPOTENCY_KEY_REUSE");
+
+    // 5. CRITICAL: Unverified PENDING report NEVER closes a road -> route still A-B-D (500m)
+    let (st, route_pending) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(route_pending["data"]["distance_m"], 500);
+
+    // 6. Resident & ungranted volunteer are forbidden from verifying (403)
+    for tok in [&fix.resident_token, &fix.vol_token] {
+        let (st, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/v1/road-reports/{report_id}/verify"),
+            Some(tok),
+            None,
+            Some(json!({
+                "decision": "CLOSED",
+                "expected_version": 1,
+                "expected_routing_revision": 1,
+                "reason": "Coba verifikasi tanpa otoritas"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    // 7. Coordinator verifies seg_ab as CLOSED (with optional Idempotency-Key) -> atomic restriction + rev 2 + SSE + inbox
+    let verify_key = Uuid::new_v4();
+    let verify_body = json!({
+        "decision": "CLOSED",
+        "expected_version": 1,
+        "expected_routing_revision": 1,
+        "reason": "Terkonfirmasi tertutup oleh petugas lapangan"
+    });
+    let (st, ver_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{report_id}/verify"),
+        Some(&fix.coord_token),
+        Some(verify_key),
+        Some(verify_body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "verify: {ver_ok}");
+    assert_eq!(ver_ok["data"]["report_state"], "VERIFIED");
+    assert_eq!(ver_ok["data"]["report_version"], 2);
+    assert_eq!(ver_ok["data"]["routing_revision"], 2);
+    assert_eq!(ver_ok["data"]["restriction"]["state"], "CLOSED");
+
+    // Lost-response retry with same Idempotency-Key returns 200 OK identically
+    let (st, ver_retry) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{report_id}/verify"),
+        Some(&fix.coord_token),
+        Some(verify_key),
+        Some(verify_body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_retry["data"], ver_ok["data"]);
+
+    // Verify durable inbox item & SSE catch-up frame exist
+    let (st, inbox) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/inbox?mode=operational",
+        Some(&fix.coord_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "inbox: {inbox}");
+    assert!(inbox["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["kind"] == "road_restriction"));
+
+    let sse_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/stream?mode=operational&since=0")
+        .header(AUTHORIZATION, format!("Bearer {}", fix.coord_token))
+        .body(Body::empty())
+        .unwrap();
+    let sse_resp = app.clone().oneshot(sse_req).await.unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let mut sse_body = sse_resp.into_body();
+    let _connected = tokio::time::timeout(Duration::from_secs(2), sse_body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let inv_frame = tokio::time::timeout(Duration::from_secs(2), sse_body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let inv_text = String::from_utf8_lossy(inv_frame.data_ref().unwrap()).to_string();
+    assert!(
+        inv_text.contains("event: invalidate"),
+        "inv_text: {inv_text}"
+    );
+    assert!(
+        inv_text.contains("\"entity_kind\":\"catchup\""),
+        "inv_text: {inv_text}"
+    );
+
+    // 8. Calculate route with stale routing_revision=1 -> HTTP 200 STALE_GRAPH (never 409)
+    let (st, route_stale) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(route_stale["data"]["status"], "STALE_GRAPH");
+    assert_eq!(route_stale["data"]["routing_revision"], 2);
+
+    // 9. Calculate route with fresh routing_revision=2 -> reroutes via A-C-D (800m)!
+    let (st, route2) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 2,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "route2: {route2}");
+    assert_eq!(route2["data"]["status"], "AVAILABLE");
+    assert_eq!(route2["data"]["distance_m"], 800);
+    assert_eq!(route2["data"]["is_safety_guarantee"], false);
+    assert_eq!(
+        route2["data"]["edge_ids"],
+        json!([fix.op_seg_ac, fix.op_seg_cd])
+    );
+
+    // 10. Close alternate seg_ac too -> routing_revision=3 -> HTTP 200 NO_ROUTE
+    let (st, rep2) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.vol_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ac,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T07:10:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rep2_id = rep2["data"]["report_id"].as_str().unwrap();
+
+    let (st, ver2) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{rep2_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 2,
+            "reason": "Jalur selatan juga tertutup"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver2["data"]["routing_revision"], 3);
+
+    // Live SSE subscriber receives real-time zero-PII road_restriction invalidation hint
+    let live_frame = tokio::time::timeout(Duration::from_secs(2), sse_body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let live_text = String::from_utf8_lossy(live_frame.data_ref().unwrap()).to_string();
+    assert!(
+        live_text.contains("event: invalidate"),
+        "live_text: {live_text}"
+    );
+    assert!(
+        live_text.contains("\"entity_kind\":\"road_restriction\""),
+        "live_text: {live_text}"
+    );
+
+    let (st, route_none) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 3,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(route_none["data"]["status"], "NO_ROUTE");
+    assert!(route_none["data"]["distance_m"].is_null());
+    assert_eq!(route_none["data"]["edge_ids"], json!([]));
+    assert_eq!(route_none["data"]["is_safety_guarantee"], false);
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn t41_t43_cas_conflicts_rejection_mode_isolation_and_domain_edge_cases() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    // 1. Report in DRILL mode, verify CLOSED -> drill rev=2, operational rev stays 1!
+    let (st, drill_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "drill",
+            "graph_version": 1,
+            "segment_id": fix.drill_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T07:20:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let drill_rep_id = drill_rep["data"]["report_id"].as_str().unwrap();
+
+    // Wrong expected_version -> 409 VERSION_CONFLICT
+    let (st, vc) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{drill_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 99,
+            "expected_routing_revision": 1,
+            "reason": "Mismatch version"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(vc["error"]["code"], "VERSION_CONFLICT");
+
+    // Wrong expected_routing_revision -> 409 ROUTING_REVISION_STALE
+    let (st, rrs) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{drill_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 99,
+            "reason": "Mismatch rev"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(rrs["error"]["code"], "ROUTING_REVISION_STALE");
+
+    // Verify CLOSED in drill mode
+    let (st, ver_drill) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{drill_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Penutupan drill"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_drill["data"]["routing_revision"], 2);
+
+    // Drill route reroutes to 800m, operational route STILL 500m at rev 1 (strict mode isolation!)
+    let (st, drill_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "drill",
+            "graph_version": 1,
+            "routing_revision": 2,
+            "start_node_id": fix.drill_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(drill_route["data"]["distance_m"], 800);
+
+    let (st, op_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(op_route["data"]["distance_m"], 500);
+
+    // 2. REJECTED decision does NOT create restriction or bump routing_revision
+    let (st, false_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T07:25:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let false_rep_id = false_rep["data"]["report_id"].as_str().unwrap();
+
+    let (st, rej) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{false_rep_id}/verify"),
+        Some(&fix.coord_token),
+        None,
+        Some(json!({
+            "decision": "REJECTED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Laporan tidak sesuai kondisi lapangan"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rej["data"]["report_state"], "REJECTED");
+    assert_eq!(rej["data"]["routing_revision"], 1);
+    assert!(rej["data"]["restriction"].is_null());
+
+    // 3. OUTSIDE_COVERAGE and DESTINATION_UNAVAILABLE return HTTP 200
+    let (st, outside) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": Uuid::new_v4(),
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(outside["data"]["status"], "OUTSIDE_COVERAGE");
+    assert_eq!(outside["data"]["is_safety_guarantee"], false);
+
+    let (st, dest_unavail) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_closed_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dest_unavail["data"]["status"], "DESTINATION_UNAVAILABLE");
+    assert_eq!(dest_unavail["data"]["is_safety_guarantee"], false);
+
+    temp.cleanup().await;
+}
