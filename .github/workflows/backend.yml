@@ -53,11 +53,13 @@ jobs:
       CARGO_TERM_COLOR: always
 
     steps:
-      # Fetch refs/heads/* instead of a raw SHA (checkout's default for a
-      # single commit is rejected by this private repo's git server).
+      # This repository is a SHA-256 object-format repo, but a plain `git init`
+      # defaults to SHA-1, which makes checkout fail with
+      # "mismatched algorithms: client sha1; server sha256".
+      - name: Configure git object format
+        run: git config --global init.defaultObjectFormat sha256
+
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
