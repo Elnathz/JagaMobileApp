@@ -574,3 +574,188 @@ async fn durable_inbox_scope_and_sse_stream_hints() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn resident_need_verification_requires_authorized_coordinator() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_base_fixture(&temp.pool, &app).await;
+
+    // Seed a volunteer account scoped to RT 01
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).expect("hash password");
+    let vol_acc_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'relawan_rt01', $2, FALSE)",
+    )
+    .bind(vol_acc_id)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .expect("insert volunteer account");
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, 'volunteer', $4, NULL, TRUE)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(vol_acc_id)
+    .bind(fix.community_id)
+    .bind(fix.rt01_id)
+    .execute(&temp.pool)
+    .await
+    .expect("insert volunteer membership");
+
+    let (st, vol_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "relawan_rt01", "password": pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "volunteer login: {vol_login}");
+    let vol_token = vol_login["data"]["access_token"]
+        .as_str()
+        .expect("vol access_token")
+        .to_string();
+
+    // Create a resident in RT 01 household
+    let hh_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM households WHERE community_id = $1 AND local_code = 'RT01-001'",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .expect("fetch rt01 household");
+
+    let (st, res_body) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/residents",
+        Some(&fix.rt01_token),
+        Some(json!({
+            "household_id": hh_id,
+            "display_name": "Warga RT01 Uji Verifikasi",
+            "age_band": "ADULT"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create resident: {res_body}");
+    let res_id = res_body["data"]["id"].as_str().expect("res_id");
+
+    // 1. Volunteer MUST be forbidden from setting state='verified'
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&vol_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "staff_observed",
+            "state": "verified"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Volunteer MUST be forbidden from setting state='resolved'
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&vol_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "staff_observed",
+            "state": "resolved"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 3. Volunteer MUST be forbidden from using source_method='staff_verified'
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&vol_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "staff_verified",
+            "state": "reported"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 4. Volunteer MAY record field observation as 'reported' (reviewed_by/at stay null)
+    let (st, obs_body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&vol_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "staff_observed",
+            "state": "reported"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "volunteer report: {obs_body}");
+    assert_eq!(obs_body["data"]["state"], "reported");
+    assert!(obs_body["data"]["reviewed_by"].is_null());
+    assert!(obs_body["data"]["reviewed_at"].is_null());
+
+    // 5. Resident MUST still be forbidden from verifying or using staff_observed
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&fix.resident_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "self_report",
+            "state": "verified"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 6. Authorized RT 01 coordinator MAY verify and records reviewed_by + reviewed_at
+    let (st, ver_body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&fix.rt01_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "staff_verified",
+            "state": "verified"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "coordinator verify: {ver_body}");
+    assert_eq!(ver_body["data"]["state"], "verified");
+    assert!(!ver_body["data"]["reviewed_by"].is_null());
+    assert!(!ver_body["data"]["reviewed_at"].is_null());
+
+    // 7. Authorized coordinator MAY resolve and preserves reviewer metadata
+    let (st, resolved_body) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/residents/{res_id}/needs"),
+        Some(&fix.rt01_token),
+        Some(json!({
+            "need_code": "mobility_support",
+            "source_method": "staff_verified",
+            "state": "resolved"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "coordinator resolve: {resolved_body}");
+    assert_eq!(resolved_body["data"]["state"], "resolved");
+    assert!(!resolved_body["data"]["reviewed_by"].is_null());
+    assert!(!resolved_body["data"]["reviewed_at"].is_null());
+
+    temp.cleanup().await;
+}

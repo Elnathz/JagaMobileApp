@@ -1271,15 +1271,34 @@ pub async fn upsert_resident_need(
         ));
     }
 
-    // Resident may only self/family-report as 'reported'
-    if member.role == "resident"
-        && (!matches!(req.source_method.as_str(), "self_report" | "family_report")
-            || req.state != "reported")
-    {
-        return Err(AppError::Forbidden(
-            "FORBIDDEN",
-            "Warga hanya dapat melaporkan kebutuhan sebagai 'reported'.".to_string(),
-        ));
+    // Role-based authorization on need state & verification:
+    // - resident: only self/family-report as 'reported'
+    // - coordinator: may record any valid state; 'verified' and 'resolved' record reviewer metadata
+    // - other non-coordinator roles (e.g. volunteer): field observation only ('reported' | 'unknown'),
+    //   cannot set 'verified'/'resolved' or 'staff_verified'.
+    match member.role.as_str() {
+        "resident" => {
+            if !matches!(req.source_method.as_str(), "self_report" | "family_report")
+                || req.state != "reported"
+            {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Warga hanya dapat melaporkan kebutuhan sebagai 'reported'.".to_string(),
+                ));
+            }
+        }
+        "coordinator" => {}
+        _ => {
+            if matches!(req.state.as_str(), "verified" | "resolved")
+                || req.source_method == "staff_verified"
+            {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Hanya koordinator berwenang yang dapat memverifikasi atau menyelesaikan kebutuhan warga."
+                        .to_string(),
+                ));
+            }
+        }
     }
 
     let now = OffsetDateTime::now_utc();
@@ -1290,11 +1309,12 @@ pub async fn upsert_resident_need(
         None => now,
     };
 
-    let reviewed_by = if member.role == "coordinator" && req.state == "verified" {
-        Some(member.account_id)
-    } else {
-        None
-    };
+    let reviewed_by =
+        if member.role == "coordinator" && matches!(req.state.as_str(), "verified" | "resolved") {
+            Some(member.account_id)
+        } else {
+            None
+        };
     let reviewed_at = reviewed_by.map(|_| now);
 
     let mut tx = state.db.begin().await?;
