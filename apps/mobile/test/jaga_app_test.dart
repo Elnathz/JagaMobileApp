@@ -57,6 +57,27 @@ class _StubPositionSource implements PositionSource {
   );
 }
 
+class _WireCapturingRepository extends FakeJagaRepository {
+  final List<AckCommand> capturedAcks = <AckCommand>[];
+  final List<TaskOutcomeCommand> capturedOutcomes = <TaskOutcomeCommand>[];
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
+    AckCommand command,
+  ) {
+    capturedAcks.add(command);
+    return super.enqueueAcknowledgement(command);
+  }
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueTaskOutcome(
+    TaskOutcomeCommand command,
+  ) {
+    capturedOutcomes.add(command);
+    return super.enqueueTaskOutcome(command);
+  }
+}
+
 class _MapSitesRepository extends FakeJagaRepository {
   _MapSitesRepository(this.sites);
 
@@ -748,7 +769,7 @@ void main() {
     testWidgets(
       'WBS 2.04 & 2.05: Warga multichannel ack, sanitized public share (zero PII), help request list, and 112 card',
       (tester) async {
-        final repo = FakeJagaRepository();
+        final repo = _WireCapturingRepository();
         addTearDown(repo.dispose);
         String? sharedText;
 
@@ -798,7 +819,7 @@ void main() {
         expect(sharedText, isNot(contains('RT02-HH08')));
 
         // Select WhatsApp explicit reply channel and confirm
-        final waChip = find.byKey(const ValueKey('ack-channel-whatsapp'));
+        final waChip = find.byKey(const ValueKey('ack-channel-wa_reply'));
         await tester.scrollUntilVisible(
           waChip,
           200,
@@ -815,13 +836,16 @@ void main() {
         await tester.tap(ackBtn);
         await tester.pumpAndSettle();
         expect(find.textContaining('Tersimpan di perangkat'), findsOneWidget);
+        expect(repo.capturedAcks, hasLength(1));
+        expect(repo.capturedAcks.single.channel, 'wa_reply');
+        expect(repo.capturedAcks.single.confirmationMethod, 'self');
       },
     );
 
     testWidgets(
       'WBS 2.08: Relawan can start assigned task, record outcome, and submit assisted ack via JagaRepository',
       (tester) async {
-        final repo = FakeJagaRepository();
+        final repo = _WireCapturingRepository();
         addTearDown(repo.dispose);
 
         await tester.pumpWidget(_wrapApp(repo));
@@ -862,7 +886,9 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('task-outcome-submit')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('REACHED_AND_CONFIRMED'), findsOneWidget);
+        expect(find.textContaining('DELIVERED'), findsOneWidget);
+        expect(repo.capturedOutcomes, hasLength(1));
+        expect(repo.capturedOutcomes.single.outcomeCode, 'DELIVERED');
 
         // Assisted household acknowledgement for OUTREACH task
         final assistedBtn = find.byKey(
@@ -878,6 +904,9 @@ void main() {
           ),
           findsOneWidget,
         );
+        expect(repo.capturedAcks, hasLength(1));
+        expect(repo.capturedAcks.single.channel, 'visit');
+        expect(repo.capturedAcks.single.confirmationMethod, 'assisted');
       },
     );
 

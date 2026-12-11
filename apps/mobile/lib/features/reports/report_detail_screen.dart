@@ -16,13 +16,14 @@ class ReportDetailScreen extends StatefulWidget {
 }
 
 class _ReportDetailScreenState extends State<ReportDetailScreen> {
-  String _selectedChannel = 'in_app';
-  String _selectedMethod = 'self_in_app';
+  String _selectedChannel = 'app';
+  String _selectedMethod = 'self';
 
   static const _ackChannels = <(String, String, String)>[
-    ('in_app', 'self_in_app', 'Aplikasi ini'),
-    ('whatsapp', 'explicit_reply', 'Balasan WhatsApp'),
-    ('radio', 'verbal_confirmed', 'Radio / Lisan'),
+    ('app', 'self', 'Aplikasi ini'),
+    ('wa_reply', 'self', 'Balasan WhatsApp'),
+    ('phone', 'self', 'Telepon langsung'),
+    ('radio_reply', 'self', 'Radio / Lisan'),
   ];
 
   @override

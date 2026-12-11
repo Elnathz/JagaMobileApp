@@ -106,8 +106,10 @@ class _WargaHomeTab extends StatelessWidget {
 
     const categories = <(String, String)>[
       ('mobility', 'Bantuan mobilitas dan kendaraan'),
-      ('care_support', 'Pendampingan lansia atau anak'),
+      ('transport', 'Kendaraan evakuasi atau jemputan'),
+      ('escort', 'Pendampingan lansia, disabilitas, atau anak'),
       ('information_access', 'Akses informasi titik kumpul'),
+      ('other', 'Kebutuhan pendampingan lainnya'),
     ];
 
     showModalBottomSheet<void>(
@@ -454,8 +456,10 @@ class _WargaHomeTab extends StatelessWidget {
 
 String _helpCategoryLabel(String code) => switch (code) {
   'mobility' => 'Bantuan mobilitas dan kendaraan',
-  'care_support' => 'Pendampingan lansia atau anak',
+  'transport' => 'Kendaraan evakuasi atau jemputan',
+  'escort' => 'Pendampingan lansia, disabilitas, atau anak',
   'information_access' => 'Akses informasi titik kumpul',
+  'other' => 'Kebutuhan pendampingan lainnya',
   _ => code,
 };
 

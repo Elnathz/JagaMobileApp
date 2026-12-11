@@ -91,9 +91,9 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
   String? _errorMessage;
 
   static const _outcomeOptions = <(String, String)>[
-    ('REACHED_AND_CONFIRMED', 'Warga ditemui dan informasi tersampaikan'),
-    ('ASSISTANCE_DELIVERED', 'Pendampingan lapangan terlaksana'),
-    ('NEEDS_FOLLOW_UP', 'Memerlukan tindak lanjut koordinator'),
+    ('DELIVERED', 'Informasi tersampaikan ke warga'),
+    ('ASSISTED', 'Pendampingan lapangan terlaksana'),
+    ('FOLLOW_UP_REQUIRED', 'Memerlukan tindak lanjut koordinator'),
     ('UNREACHABLE', 'Belum dapat ditemui di lokasi'),
   ];
 
@@ -115,8 +115,8 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
 
   Future<void> _handleAssistedAck(TaskView task) async {
     final ok = await widget.controller.confirmInformationReceipt(
-      channel: 'in_person',
-      confirmationMethod: 'assisted_volunteer',
+      channel: 'visit',
+      confirmationMethod: 'assisted',
       householdId: task.subjectId,
       taskId: task.id,
     );

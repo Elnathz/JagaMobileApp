@@ -480,8 +480,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<bool> confirmInformationReceipt({
-    String channel = 'in_app',
-    String confirmationMethod = 'self_in_app',
+    String channel = 'app',
+    String confirmationMethod = 'self',
     String? householdId,
     String? taskId,
   }) async {
