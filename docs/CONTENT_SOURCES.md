@@ -10,18 +10,17 @@ Every external disaster report, preparedness guide, official SOP, authority refe
   - `https://magma.esdm.go.id/v1/edukasi/glossary/skala-richter` and `https://magma.esdm.go.id/v1/edukasi/glossary/skala-mmi-modified-mercally-intensity`
   - `https://vsi.esdm.go.id/portalmbg/` (Portal Mitigasi Bencana Geologi PVMBG)
   - Verification note (`2026-12-13`): URLs appear verbatim in the official PVMBG Postman collection; automated CLI `HEAD/GET` probes timed out from this environment, so team browser/backend verification is still required before exposing clickable external links or excerpting text in `live` mode.
-- **Additional verified endpoints in MAGMA Open API v2 Postman collection (backend-contract scope, owner: Iqbal):**
-  - Geohazard & status feeds: `/api/v2/press-release`, `/api/v2/home/esdm`, `/api/v2/volcano/ven`, `/api/v2/volcano/vona`, `/api/v2/volcano/visual`, `/api/v2/volcano/helicorder`, `/api/v2/ground-movement`, `/api/v2/earthquake-tsunami`, CAP XML (`/api/public/cap/...`).
-  - Public geospatial endpoints: `/api/public/geohazard/my-location` (returns KRB `indga` 1–3 and provisional lahar/rombakan `volcano_advisory` `indga=0` disclaimer), `/api/public/geohazard/map-layer/wms` (`version=1.1.1&tiled=true`, `GetMap`/`GetFeatureInfo`/`GetLegendGraphic`, workspaces `pmbgi` and `stakeholder_pvmbg`, live KRB overlay gated under `G15`), `/api/public/geohazard/map-layer/layers`.
-  - Upstream VAR / press-release `rekomendasi` payloads may contain PVMBG Bandung contact `(022) 7272606` or specific volcano observation post phone numbers; these belong to technical PVMBG advisories and do not replace `112`/BPBD dispatch.
+- **Postman collection items NOT yet mapped/verified in `docs/MAGMA_MAPPING.md` or `services/backend` (future backend-contract scope, owner: Iqbal):**
+  - Listed in the team's `MAGMA - OPEN API v2 (Public)` Postman collection only (no sanitized sample/mapping row, schema check, or backend reference in repo yet): `/api/v2/press-release`, `/api/v2/home/esdm`, `/api/v2/volcano/{ven,vona,visual,helicorder}`, `/api/v2/ground-movement`, `/api/v2/earthquake-tsunami`, `/api/public/cap/...`, `/api/public/geohazard/map-layer/layers`, WMS `GetFeatureInfo`/`GetLegendGraphic`, and optional advisory/workspace variants beyond `GetMap` on `pmbgi`. Do not treat these as verified or live-enabled unless Iqbal adds sanitized mapping + reviewer sign-off to `docs/MAGMA_MAPPING.md`.
+  - Upstream VAR `rekomendasi` payloads may mention PVMBG Bandung contact `(022) 7272606` or specific volcano observation post numbers inside technical advisories; these do not replace `112`/BPBD dispatch.
 
 ## 2. Preparedness guides (`FR06` — household & community)
-- **Official national handbook reference:** *Buku Saku Tanggap Tangkas Tangguh Menghadapi Bencana*, Badan Nasional Penanggulangan Bencana (BNPB), Cetakan ke-4 (2019) / Cetakan ke-5 (2020) (covers family emergency planning, Tas Siaga Bencana, volcanic eruption, earthquake, landslide, and evacuation preparedness).
-- **Verified public portal URLs checked (`200 OK`, `2026-12-13`):**
-  - Perpustakaan Nasional RI (BintangPusnas): `https://bintangpusnas.perpusnas.go.id/konten/BK84028/tanggap-tangkas-tangguh-menghadapi-bencana-alam/preview`
-  - Portal Perpustakaan BNPB: `https://perpustakaan.bnpb.go.id/`
-  - PPID Pemerintah Provinsi Jawa Tengah (catalog/publication page): `https://ppid.jatengprov.go.id/tanggap-tangkas-tangguh-menghadapi-bencana/`
-  - Verification note: direct `https://bnpb.go.id` requests returned `403 Forbidden` to automated scripts. Bundled fixture guide cards (`apps/mobile/lib/core/repository/fake_jaga_repository.dart`) remain labeled as practice/fixture content until curated, edition-pinned BNPB/BPBD excerpts are reviewed by Farros + Iqbal/Satria for `live` mode.
+- **Official national handbook reference:** *Buku Saku Tanggap Tangkas Tangguh Menghadapi Bencana*, Badan Nasional Penanggulangan Bencana (BNPB), Cetakan ke-5 (2020) / Cetakan ke-4 (2019) (covers family emergency planning, Tas Siaga Bencana, volcanic eruption, earthquake, landslide, and evacuation preparedness).
+- **Official BNPB & digital library references checked (`2026-12-13`):**
+  - Official BNPB publication page (Cetakan Kelima, 2020): `https://www.bnpb.go.id/buku/buku-saku-tanggap-tangkas-tangguh-cetakan-kelima-2020` (confirmed via web index; direct automated `HEAD/GET` on `bnpb.go.id` returned `403 Forbidden`).
+  - Portal Perpustakaan BNPB (`200 OK`): `https://perpustakaan.bnpb.go.id/`
+  - PPID Pemerintah Provinsi Jawa Tengah (`200 OK`): `https://ppid.jatengprov.go.id/tanggap-tangkas-tangguh-menghadapi-bencana/`
+  - Verification note: curated PDF archive/excerpt approval by Farros + Iqbal/Satria remains required before releasing fixture guide cards (`apps/mobile/lib/core/repository/fake_jaga_repository.dart`) from practice labeling.
 
 ## 3. Emergency contacts & directory provenance (`FR06`)
 - **National emergency single-number service (`112`):** Operated by Kementerian Komunikasi dan Digital RI (Kemkomdigi) in coordination with regional governments under Permenkominfo Nomor 10 Tahun 2016 (toll-free, works across emergency dispatch categories where regional Pemda call centers are active).
@@ -35,8 +34,8 @@ Every external disaster report, preparedness guide, official SOP, authority refe
 All static media assets below were committed on `2026-12-10` in commit `5c4de8b` (PR #3, `[1.03]`, author `Elnathz` / Farros):
 - **Font:** `PlusJakartaSans-{Regular,Medium,SemiBold,Bold}.ttf` + `OFL.txt` (`https://github.com/tokotype/PlusJakartaSans`, SIL Open Font License 1.1).
 - **Brand marks:** `apps/mobile/assets/branding/jaga_logo_mark.png`, `jaga_logo_full.png` — original JAGA team brand assets (`Project owned`).
-- **Vector pattern:** `apps/mobile/assets/illustrations/pattern_topo_contour.svg` (991 B) — original non-attributed SVG contour graphic (`Team original`, no third-party map polygon claims).
-- **Editorial illustrations:** `apps/mobile/assets/illustrations/hero_merapi_editorial.jpg` (38,049 B), `icon_panduan.png` (55,627 B), and `icon_pendampingan.png` (70,057 B) — team/AI-generated editorial artwork introduced in `5c4de8b` (PR #3) to match D-001 visual language; contains no real household PII or unattributed third-party news photography. Any commercial/HKI license submission detail remains owned by Farros for competition sign-off.
+- **Vector pattern:** `apps/mobile/assets/illustrations/pattern_topo_contour.svg` (git blob 976 B) — original non-attributed SVG contour graphic (`Team original`, no third-party map polygon claims).
+- **Editorial illustrations:** `apps/mobile/assets/illustrations/hero_merapi_editorial.jpg` (38,049 B), `icon_panduan.png` (55,627 B), and `icon_pendampingan.png` (70,057 B) — introduced in `5c4de8b` (`2026-12-10`, PR #3) to match D-001 visual language with no real household PII or third-party stock photo claims. **HKI / generator tool attestation note:** exact image-generation tool/prompt attestation in `LICENSES.md` and `AI_USAGE.md` remains explicitly marked pending Farros final competition HKI submission.
 
 ## 5. Basemap candidate — G15 pending
 - OpenStreetMap standard raster tiles: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`, operated by OpenStreetMap Foundation. Candidate for interactive display only; no pinned coverage/date and no offline bundle. [Tile policy](https://operations.osmfoundation.org/policies/tiles/) and [data attribution](https://www.openstreetmap.org/copyright) are separate. This entry is not approval: reviewer/date and permission or compliant alternative remain pending. Default builds use a neutral coordinate grid for verified points and a location list fallback. Do not enable the tile candidate for demo or release before G15 clears.
