@@ -415,21 +415,41 @@ class AppController extends ChangeNotifier {
 
   /// Builds strictly sanitized public report text with zero PII (WBS 2.04 / FR07).
   String buildSanitizedPublicShareText(ReportVersionView report) {
+    if (report.dataMode == DataMode.fixture) {
+      return '${report.volcanoName}\n'
+          'Laporan resmi belum tersedia di JAGA.\n'
+          '$jagaOfficialDisclaimer';
+    }
     final level = (report.levelRaw == null || report.levelRaw!.isEmpty)
         ? 'Tidak tersedia pada data ini'
         : report.levelRaw!;
-    final updated = report.fetchedAtUtc == null
-        ? freshnessLabel(report.freshness)
-        : formatUtcTimestamp(report.fetchedAtUtc!);
-    final cleanRec = displayRecommendationText(report.recommendationRaw);
-    final rec = (cleanRec == null || cleanRec.isEmpty)
-        ? ''
-        : '\nArahan: $cleanRec';
-    return '${report.volcanoName} (Pembaruan ke-${report.versionSeq})\n'
-        'Status aktivitas: $level\n'
-        'Pembaruan: $updated\n'
-        'Sumber: ${displaySourceText(report.sourceLabel)}$rec\n'
-        '$jagaOfficialDisclaimer';
+    final recommendation = displayRecommendationText(report.recommendationRaw);
+    final url = Uri.tryParse(report.officialUrl?.trim() ?? '');
+    final hasOfficialLink =
+        report.sourceLabel.trim() == 'MAGMA Indonesia, PVMBG' &&
+        url != null &&
+        url.scheme == 'https' &&
+        url.host == 'magma.esdm.go.id' &&
+        url.port == 443 &&
+        !url.authority.contains('@') &&
+        !url.hasQuery &&
+        !url.hasFragment;
+    return [
+      '${report.volcanoName} (Pembaruan ke-${report.versionSeq})',
+      'Status aktivitas: $level',
+      freshnessLabel(report.freshness),
+      if (report.issuedAtUtc case final issued?)
+        'Terbit: ${formatUtcTimestamp(issued)}',
+      if (report.updatedAtUtc case final updated?)
+        'Diperbarui oleh sumber: ${formatUtcTimestamp(updated)}',
+      if (report.fetchedAtUtc case final fetched?)
+        'Data diambil: ${formatUtcTimestamp(fetched)}',
+      'Sumber: ${displaySourceText(report.sourceLabel)}',
+      if (hasOfficialLink) 'Tautan sumber: $url',
+      if (recommendation != null && recommendation.isNotEmpty)
+        'Arahan: $recommendation',
+      jagaOfficialDisclaimer,
+    ].join('\n');
   }
 
   Future<bool> sharePublicReport(ReportVersionView report) async {

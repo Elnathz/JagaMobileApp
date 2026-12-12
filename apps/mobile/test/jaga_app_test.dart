@@ -146,6 +146,89 @@ Future<void> _pumpOperationalMap(
 }
 
 void main() {
+  group('Teks berbagi laporan publik', () {
+    late AppController controller;
+    const sourceUrl = 'https://magma.esdm.go.id/';
+
+    ReportVersionView report({
+      DataMode mode = DataMode.live,
+      String? url = sourceUrl,
+      bool withSourceDates = true,
+    }) => ReportVersionView(
+      id: 'report',
+      volcanoId: 'volcano',
+      volcanoName: 'Gunung Merapi',
+      versionSeq: 3,
+      sourceLabel: 'MAGMA Indonesia, PVMBG',
+      freshness: FreshnessState.stale,
+      dataMode: mode,
+      levelRaw: 'Level II',
+      recommendationRaw: 'Arahan resmi',
+      issuedAtUtc: withSourceDates ? DateTime.utc(2026, 12, 10, 1) : null,
+      updatedAtUtc: withSourceDates ? DateTime.utc(2026, 12, 10, 2) : null,
+      fetchedAtUtc: DateTime.utc(2026, 12, 10, 3),
+      officialUrl: url,
+    );
+
+    setUp(() {
+      final repo = FakeJagaRepository();
+      controller = AppController(repository: repo);
+      addTearDown(repo.dispose);
+      addTearDown(controller.dispose);
+    });
+
+    test('memisahkan waktu sumber dan waktu data diambil', () {
+      final text = controller.buildSanitizedPublicShareText(report());
+      expect(text, contains('Terbit: 10/12 08:00 WIB'));
+      expect(text, contains('Diperbarui oleh sumber: 10/12 09:00 WIB'));
+      expect(text, contains('Data diambil: 10/12 10:00 WIB'));
+      expect(text, contains('Tautan sumber: $sourceUrl'));
+      expect(text, contains(freshnessLabel(FreshnessState.stale)));
+    });
+
+    test('tidak mengarang pembaruan atau tautan ketika sumber kosong', () {
+      final text = controller.buildSanitizedPublicShareText(
+        report(url: null, withSourceDates: false),
+      );
+      expect(text, isNot(contains('Terbit:')));
+      expect(text, isNot(contains('Pembaruan:')));
+      expect(text, isNot(contains('Diperbarui oleh sumber:')));
+      expect(text, isNot(contains('Tautan sumber:')));
+      expect(text, contains('Data diambil: 10/12 10:00 WIB'));
+    });
+
+    test('tidak meneruskan tautan di luar sumber resmi', () {
+      for (final url in [
+        'http://magma.esdm.go.id/',
+        'https://magma.esdm.go.id.example.org/',
+        'https://magma.esdm.go.id@other.example/',
+        'https://magma.esdm.go.id/?token=private',
+      ]) {
+        expect(
+          controller.buildSanitizedPublicShareText(report(url: url)),
+          isNot(contains('Tautan sumber:')),
+        );
+      }
+    });
+
+    test('data fixture tidak diteruskan sebagai laporan resmi', () {
+      final text = controller.buildSanitizedPublicShareText(
+        report(mode: DataMode.fixture),
+      );
+      expect(text, contains('Laporan resmi belum tersedia'));
+      for (final value in [
+        sourceUrl,
+        'Level II',
+        'Arahan resmi',
+        '10/12',
+        'MAGMA Indonesia, PVMBG',
+      ]) {
+        expect(text, isNot(contains(value)));
+      }
+      expect(text, contains(jagaOfficialDisclaimer));
+    });
+  });
+
   test('Label jenis dan status dari kontrak tidak menampilkan kode mentah', () {
     expect(taskKindLabel('EVAC_SUPPORT'), 'Bantuan evakuasi');
     expect(taskStatusLabel('OUTCOME_RECORDED'), 'Hasil tercatat');
