@@ -42,12 +42,12 @@ use crate::{
         },
         public::{list_public_guides, list_public_volcanoes, list_volcano_reports},
         realtime::{list_inbox, mark_inbox_read, stream_events},
-        road_reports::{create_road_report, list_road_reports, verify_road_report},
         recovery::{
             act_on_recovery_case, create_operation_evaluation, create_recovery_case,
             get_lifecycle_phase, get_operation_evaluation, list_recovery_case_history,
             list_recovery_cases, transition_lifecycle_phase,
         },
+        road_reports::{create_road_report, list_road_reports, verify_road_report},
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
             get_resident_priority, list_areas, list_households, list_residents,
