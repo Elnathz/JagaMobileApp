@@ -19,6 +19,18 @@ typedef PasswordChangeHandler =
 
 typedef ShareTextHandler = Future<void> Function(String text);
 
+typedef ReportAckContext = ({
+  String accountId,
+  String? membershipId,
+  String communityId,
+  int scopeEpoch,
+  DataMode dataMode,
+  AppMode mode,
+  String cycleId,
+  String reportVersionId,
+  String householdId,
+});
+
 /// Presentation-layer state coordinator backed exclusively by [JagaRepository]
 /// and [LocationService].
 ///
@@ -128,9 +140,43 @@ class AppController extends ChangeNotifier {
 
   AppMode get activeAppMode => _isDrillMode ? AppMode.drill : _session.appMode;
 
-  bool get isInfoConfirmedLocally => _households.any(
-    (h) => h.hasPendingLocalAck || h.acknowledgedCurrentCycle,
-  );
+  ReportAckContext? acknowledgementContextFor(ReportVersionView report) =>
+      _acknowledgementContext(report.id, report.dataMode);
+
+  ReportAckContext? _acknowledgementContext(
+    String reportId,
+    DataMode dataMode,
+  ) {
+    final cycle = _activeCycle;
+    final accountId = _session.accountId;
+    final communityId = _session.communityId;
+    final mode = activeAppMode;
+    if (_session.role != UserRole.warga ||
+        accountId == null ||
+        communityId == null ||
+        isPrivateScopeLocked ||
+        mustChangePassword ||
+        _session.dataMode != dataMode ||
+        cycle == null ||
+        cycle.communityId != communityId ||
+        cycle.mode != mode ||
+        cycle.status != 'OPEN' ||
+        cycle.reportVersionId != reportId ||
+        _households.length != 1) {
+      return null;
+    }
+    return (
+      accountId: accountId,
+      membershipId: _session.membershipId,
+      communityId: communityId,
+      scopeEpoch: _session.scopeEpoch,
+      dataMode: dataMode,
+      mode: mode,
+      cycleId: cycle.id,
+      reportVersionId: reportId,
+      householdId: _households.single.id,
+    );
+  }
 
   bool get canVerifyWhereabouts =>
       !isPrivateScopeLocked &&
@@ -477,10 +523,27 @@ class AppController extends ChangeNotifier {
     String confirmationMethod = 'self',
     String? householdId,
     String? taskId,
+    ReportAckContext? viewedContext,
   }) async {
+    if (_session.role == UserRole.warga &&
+        (viewedContext == null ||
+            _acknowledgementContext(
+                  viewedContext.reportVersionId,
+                  viewedContext.dataMode,
+                ) !=
+                viewedContext)) {
+      _lastError = 'Buka laporan terbaru sebelum mengonfirmasi.';
+      notifyListeners();
+      return false;
+    }
+    if (viewedContext != null && _session.role != UserRole.warga) {
+      _lastError = 'Buka laporan terbaru sebelum mengonfirmasi.';
+      notifyListeners();
+      return false;
+    }
     final cycle = _activeCycle;
-    final targetHouseholdId =
-        householdId ?? (_households.isNotEmpty ? _households.first.id : null);
+    final mode = activeAppMode;
+    final targetHouseholdId = viewedContext?.householdId ?? householdId;
     if (cycle == null || targetHouseholdId == null) {
       _lastError = 'Siklus informasi atau data rumah tangga tidak tersedia.';
       notifyListeners();
@@ -498,7 +561,7 @@ class AppController extends ChangeNotifier {
           channel: channel,
           confirmationMethod: confirmationMethod,
           taskId: taskId,
-          mode: activeAppMode,
+          mode: mode,
         ),
       );
       switch (result) {

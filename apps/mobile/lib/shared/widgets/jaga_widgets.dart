@@ -48,16 +48,24 @@ class JagaLogoMark extends StatelessWidget {
   }
 }
 
-/// Fixture indicator intentionally hidden from end-user UI per AGENTS.md §9
-/// (Project Lead decision: no `SIMULASI` / `contoh` / `fiktif` clutter on
-/// public/resident screens; official PVMBG disclaimer remains mandatory).
+/// Visible fixture provenance in plain Indonesian (AGENTS.md §9).
+/// This does not indicate the operational drill namespace.
 class JagaSimulationBanner extends StatelessWidget {
   const JagaSimulationBanner({super.key, this.compact = false});
 
   final bool compact;
 
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.symmetric(vertical: compact ? 4 : 6),
+    child: Text(
+      'Mode latihan. Bukan data resmi.',
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: context.jaga.textSecondary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 }
 
 /// Cleans internal fixture/placeholder labels into honest plain Indonesian

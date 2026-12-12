@@ -80,6 +80,13 @@ class _WireCapturingRepository extends FakeJagaRepository {
   }
 }
 
+class _ChangingCycleRepository extends _WireCapturingRepository {
+  final cycles = StreamController<CycleView?>.broadcast();
+
+  @override
+  Stream<CycleView?> watchActiveCycle() => cycles.stream;
+}
+
 class _MapSitesRepository extends FakeJagaRepository {
   _MapSitesRepository(this.sites);
 
@@ -207,6 +214,83 @@ class _TwoHouseholdTasksRepository extends FakeJagaRepository {
 }
 
 void main() {
+  testWidgets('konfirmasi menolak tombol lama saat siklus laporan berganti', (
+    tester,
+  ) async {
+    final repo = _ChangingCycleRepository();
+    addTearDown(repo.dispose);
+    addTearDown(repo.cycles.close);
+    await tester.pumpWidget(_wrapApp(repo));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Masuk'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('login-account-field')),
+      'warga',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('login-password-field')),
+      'simulasi-jaga-2026',
+    );
+    await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+    await tester.pumpAndSettle();
+    const reportA = '10000000-0000-4000-8000-000000000031';
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-a',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportA,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 7,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lihat detail laporan'));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('confirm-ack-button'));
+    await tester.scrollUntilVisible(button, 200);
+    final submitOldReport = tester.widget<ElevatedButton>(button).onPressed!;
+
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-b',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: 'report-b',
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 0,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    submitOldReport();
+    await tester.pumpAndSettle();
+
+    expect(repo.capturedAcks, isEmpty);
+    expect(button, findsNothing);
+    expect(find.textContaining('Buka laporan terbaru'), findsWidgets);
+
+    // Reopening a cycle for the same report does not revive this old screen.
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-c',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportA,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 0,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(repo.capturedAcks, isEmpty);
+  });
   group('Provenance detail laporan', () {
     Future<void> openReport(
       WidgetTester tester,
@@ -222,6 +306,7 @@ void main() {
         MaterialApp(
           theme: JagaTheme.light(),
           home: ReportDetailScreen(
+            key: ObjectKey(controller),
             controller: controller,
             report: ReportVersionView(
               id: 'test-report',
@@ -242,6 +327,16 @@ void main() {
       );
       await tester.pumpAndSettle();
     }
+
+    testWidgets('penanda latihan hanya tampil pada data latihan', (
+      tester,
+    ) async {
+      await openReport(tester, DataMode.fixture, 'Arahan internal');
+      expect(find.textContaining('Mode latihan'), findsOneWidget);
+      expect(find.textContaining('Bukan data resmi'), findsOneWidget);
+      await openReport(tester, DataMode.live, 'Arahan resmi');
+      expect(find.textContaining('Mode latihan'), findsNothing);
+    });
 
     testWidgets('waktu pengambilan bukan waktu pembaruan sumber', (
       tester,
@@ -1134,6 +1229,18 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('Tersimpan di HP'), findsOneWidget);
         expect(repo.capturedAcks, hasLength(1));
+        expect(
+          repo.capturedAcks.single.reportVersionId,
+          '10000000-0000-4000-8000-000000000031',
+        );
+        expect(
+          repo.capturedAcks.single.cycleId,
+          '10000000-0000-4000-8000-000000000041',
+        );
+        expect(
+          repo.capturedAcks.single.householdId,
+          '10000000-0000-4000-8000-000000000508',
+        );
         expect(repo.capturedAcks.single.channel, 'wa_reply');
         expect(repo.capturedAcks.single.confirmationMethod, 'self');
       },

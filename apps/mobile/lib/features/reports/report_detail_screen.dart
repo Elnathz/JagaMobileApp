@@ -18,6 +18,18 @@ class ReportDetailScreen extends StatefulWidget {
 class _ReportDetailScreenState extends State<ReportDetailScreen> {
   String _selectedChannel = 'app';
   String _selectedMethod = 'self';
+  late final ReportVersionView? _viewedReport;
+  late final ReportAckContext? _viewedAck;
+
+  @override
+  void initState() {
+    super.initState();
+    _viewedReport = widget.report ?? widget.controller.latestReport;
+    final report = _viewedReport;
+    _viewedAck = report == null
+        ? null
+        : widget.controller.acknowledgementContextFor(report);
+  }
 
   static const _ackChannels = <(String, String, String)>[
     ('app', 'self', 'Aplikasi ini'),
@@ -30,10 +42,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final currentReport = widget.report ?? widget.controller.latestReport;
-    final canAck =
-        widget.controller.session.role == UserRole.warga &&
-        !widget.controller.isPrivateScopeLocked;
+    final currentReport = _viewedReport;
 
     if (currentReport == null) {
       return Scaffold(
@@ -55,21 +64,30 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
       currentReport.recommendationRaw,
       dataMode: currentReport.dataMode,
     );
-    final ownHousehold = widget.controller.households.isNotEmpty
-        ? widget.controller.households.first
-        : null;
-
-    final householdLabel = ownHousehold == null
-        ? 'keluarga Anda'
-        : displayHouseholdCode(ownHousehold.localCode);
-    final acknowledgementContext = hasOfficialReport
-        ? 'Berlaku untuk $householdLabel pada pembaruan ke-${currentReport.versionSeq}.'
-        : 'Berlaku untuk $householdLabel.';
-
+    final controller = widget.controller;
     return AnimatedBuilder(
-      animation: widget.controller,
+      animation: controller,
       builder: (context, _) {
-        final confirmed = widget.controller.isInfoConfirmedLocally;
+        final viewedAck = _viewedAck;
+        final isResident =
+            controller.session.role == UserRole.warga &&
+            controller.isAuthenticated &&
+            !controller.isPrivateScopeLocked &&
+            !controller.mustChangePassword;
+        final canAck =
+            viewedAck != null &&
+            controller.acknowledgementContextFor(currentReport) == viewedAck;
+        final ownHousehold = canAck ? controller.households.single : null;
+        final confirmed =
+            ownHousehold != null &&
+            (ownHousehold.acknowledgedCurrentCycle ||
+                ownHousehold.hasPendingLocalAck);
+        final householdLabel = ownHousehold == null
+            ? 'keluarga Anda'
+            : displayHouseholdCode(ownHousehold.localCode);
+        final acknowledgementContext = hasOfficialReport
+            ? 'Berlaku untuk $householdLabel pada pembaruan ke-${currentReport.versionSeq}.'
+            : 'Berlaku untuk $householdLabel.';
         return Scaffold(
           appBar: AppBar(
             title: const Text('Detail Laporan'),
@@ -225,6 +243,15 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                   ],
                 ),
               ),
+              if (isResident && !canAck) ...[
+                const SizedBox(height: 16),
+                JagaSectionCard(
+                  child: Text(
+                    'Buka laporan terbaru sebelum mengonfirmasi.',
+                    style: tt.bodyMedium,
+                  ),
+                ),
+              ],
               if (canAck) ...[
                 const SizedBox(height: 16),
                 JagaSectionCard(
@@ -253,8 +280,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             ),
                           ),
                           child: JagaStatusDot(
-                            label:
-                                ownHousehold?.acknowledgedCurrentCycle == true
+                            label: ownHousehold.acknowledgedCurrentCycle
                                 ? 'Sudah dikonfirmasi untuk pembaruan ini'
                                 : 'Tersimpan di HP, menunggu terkirim',
                             color: c.warningText,
@@ -292,6 +318,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                                 : () async {
                                     final ok = await widget.controller
                                         .confirmInformationReceipt(
+                                          viewedContext: viewedAck,
                                           channel: _selectedChannel,
                                           confirmationMethod: _selectedMethod,
                                         );
