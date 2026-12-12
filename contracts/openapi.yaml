@@ -185,9 +185,31 @@ paths:
   /api/v1/bootstrap:
     get:
       summary: Consistent scoped snapshot, scope_epoch and initial change cursor
+      description: >-
+        Returns a consistent REPEATABLE READ snapshot (`BootstrapData`) containing session scope,
+        `scope_epoch`, `epoch`, `last_seq`, initial opaque `cursor`, active cycle/operation IDs,
+        and unread/open counts for the requested `mode`.
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
       responses:
         "200":
-          $ref: "#/components/responses/SuccessEnvelope"
+          description: Scoped bootstrap snapshot envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/BootstrapData"
   /api/v1/sync/pull:
     get:
       summary: Pull commit-ordered changes after opaque cursor
@@ -2074,6 +2096,76 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SyncPullItemDto"
+    BootstrapSessionDto:
+      type: object
+      required: [account_id, membership_id, community_id, role, scope_epoch]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        membership_id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [resident, volunteer, coordinator]
+        area_id:
+          type: [string, "null"]
+          format: uuid
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        scope_epoch:
+          type: integer
+          format: int64
+    BootstrapCountsDto:
+      type: object
+      required: [open_help_requests, unread_inbox_items, open_reviews]
+      properties:
+        open_help_requests:
+          type: integer
+          format: int64
+        unread_inbox_items:
+          type: integer
+          format: int64
+        open_reviews:
+          type: integer
+          format: int64
+    BootstrapData:
+      type: object
+      required:
+        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, session, counts]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        epoch:
+          type: integer
+          format: int64
+        last_seq:
+          type: integer
+          format: int64
+        cursor:
+          type: string
+        server_time_utc:
+          type: string
+          format: date-time
+        active_cycle_id:
+          type: [string, "null"]
+          format: uuid
+        active_operation_id:
+          type: [string, "null"]
+          format: uuid
+        session:
+          $ref: "#/components/schemas/BootstrapSessionDto"
+        counts:
+          $ref: "#/components/schemas/BootstrapCountsDto"
   responses:
     SuccessEnvelope:
       description: Standard {data, meta} response
