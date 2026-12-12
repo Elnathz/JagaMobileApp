@@ -1103,3 +1103,310 @@ async fn list_followups_enforces_role_area_and_volunteer_assignment_scope() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    // Seed initial help_request + change at seq = 1 before bootstrap
+    let hr_old = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'transport', 'OPEN', $5, $6)",
+    )
+    .bind(hr_old)
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(fix.op_id)
+    .bind(fix.coord.account_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let seq1: i64 = sqlx::query_scalar(
+        "SELECT next_seq FROM community_seq WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE community_seq SET next_seq = $2 WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(fix.community_id)
+    .bind(seq1 + 1)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_operation_id) VALUES ($1, 'operational', $2, 'help_request', $3, 'upsert', 1, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(seq1)
+    .bind(hr_old)
+    .bind(fix.op_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Bootstrap empty client
+    let (st, boot_body) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bootstrap: {boot_body}");
+    assert_eq!(boot_body["data"]["last_seq"], seq1);
+    let cursor = boot_body["data"]["cursor"].as_str().unwrap().to_string();
+
+    let snap = &boot_body["data"]["snapshot"];
+    assert!(!snap["cycles"].as_array().unwrap().is_empty());
+    assert!(!snap["operations"].as_array().unwrap().is_empty());
+    assert!(!snap["sites"].as_array().unwrap().is_empty());
+    assert!(!snap["residents"].as_array().unwrap().is_empty());
+    let snap_hrs = snap["help_requests"].as_array().unwrap();
+    assert_eq!(snap_hrs.len(), 1);
+    assert_eq!(snap_hrs[0]["id"], hr_old.to_string());
+
+    // Commit a new change AFTER bootstrap at seq2 = seq1 + 1
+    let seq2 = seq1 + 1;
+    let hr_new = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'mobility', 'ASSIGNED', $5, $6)",
+    )
+    .bind(hr_new)
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(fix.op_id)
+    .bind(fix.coord.account_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "UPDATE community_seq SET next_seq = $2 WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(fix.community_id)
+    .bind(seq2 + 1)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_operation_id) VALUES ($1, 'operational', $2, 'help_request', $3, 'upsert', 1, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(seq2)
+    .bind(hr_new)
+    .bind(fix.op_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Sync pull from bootstrap cursor yields ONLY seq2 (no gaps, no duplicates)
+    let (st, pull_body) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "sync pull: {pull_body}");
+    let items = pull_body["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["seq"], seq2);
+    assert_eq!(items[0]["entity_id"], hr_new.to_string());
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn bootstrap_counts_use_canonical_help_statuses_and_authority_scoping() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03', TRUE)")
+        .bind(rt03_id)
+        .bind(fix.community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-001', TRUE)")
+        .bind(hh03_id)
+        .bind(fix.community_id)
+        .bind(rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03', 'ADULT', TRUE)")
+        .bind(res_rt03)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Seed RT01 help requests: OPEN, ASSIGNED, IN_PROGRESS, RESOLVED (3 open)
+    for status in ["OPEN", "ASSIGNED", "IN_PROGRESS", "RESOLVED"] {
+        sqlx::query(
+            "INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'escort', $5, $6, $7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(fix.res_rt01)
+        .bind(fix.op_id)
+        .bind(status)
+        .bind(fix.coord.account_id)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    // Seed RT03 help request: ASSIGNED (1 open in RT03)
+    sqlx::query(
+        "INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'other', 'ASSIGNED', $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(res_rt03)
+    .bind(fix.op_id)
+    .bind(fix.coord.account_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Seed review_cases: 1 in RT01, 1 in RT03
+    for res_id in [fix.res_rt01, res_rt03] {
+        sqlx::query(
+            "INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, status) VALUES ($1, $2, 'operational', 'whereabouts_conflict', 'resident', $3, 'OPEN')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(res_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    for (uname, role, area) in [
+        ("rt01_boot", "coordinator", Some(rt01_id)),
+        ("vol_unscoped_boot", "volunteer", None),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc_id)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem_id)
+            .bind(acc_id)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    let rt01_coord = login_and_provision(&app, "rt01_boot", pw, 141).await;
+    let unscoped_vol = login_and_provision(&app, "vol_unscoped_boot", pw, 142).await;
+
+    // Desa coordinator sees 4 open help requests and 2 open reviews
+    let (st, desa_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "desa boot: {desa_boot}");
+    assert_eq!(desa_boot["data"]["counts"]["open_help_requests"], 4);
+    assert_eq!(desa_boot["data"]["counts"]["open_reviews"], 2);
+
+    // RT01 coordinator sees ONLY 3 open help requests and 1 open review
+    let (st, rt01_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&rt01_coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rt01 boot: {rt01_boot}");
+    assert_eq!(rt01_boot["data"]["counts"]["open_help_requests"], 3);
+    assert_eq!(rt01_boot["data"]["counts"]["open_reviews"], 1);
+    assert_eq!(
+        rt01_boot["data"]["snapshot"]["help_requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    // Unscoped volunteer (area_id = NULL, no grants/tasks) sees 0 open help requests and 0 open reviews
+    let (st, vol_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&unscoped_vol.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol boot: {vol_boot}");
+    assert_eq!(vol_boot["data"]["counts"]["open_help_requests"], 0);
+    assert_eq!(vol_boot["data"]["counts"]["open_reviews"], 0);
+    assert_eq!(
+        vol_boot["data"]["snapshot"]["help_requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Resident sees only own household's 3 open help requests, 0 tasks, 0 reviews
+    let (st, res_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.resident.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "res boot: {res_boot}");
+    assert_eq!(res_boot["data"]["counts"]["open_help_requests"], 3);
+    assert_eq!(res_boot["data"]["counts"]["open_reviews"], 0);
+    assert_eq!(
+        res_boot["data"]["snapshot"]["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    temp.cleanup().await;
+}

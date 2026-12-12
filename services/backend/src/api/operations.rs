@@ -1428,7 +1428,41 @@ pub async fn list_operation_stays(
         return Err(AppError::NotFound);
     };
 
-    if !has_op_read_authority(&state, &member, &mode, op_id).await? {
+    let has_stay_read = if member.role == "volunteer" {
+        sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM staff_grants g
+                WHERE g.community_id = $1
+                  AND g.membership_id = $2
+                  AND g.mode = $3
+                  AND g.revoked_at IS NULL
+                  AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                  AND g.capability IN ('manage_operation', 'verify_whereabouts', 'manage_sites')
+                  AND (g.operation_id IS NULL OR g.operation_id = $4)
+                  AND ($5::UUID IS NULL OR g.site_id IS NULL OR g.site_id = $5)
+            )
+            OR EXISTS(
+                SELECT 1 FROM tasks t
+                WHERE t.community_id = $1
+                  AND t.operation_id = $4
+                  AND t.assignee_membership_id = $2
+                  AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+            )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(member.membership_id)
+        .bind(&mode)
+        .bind(op_id)
+        .bind(query.site_id)
+        .fetch_one(&state.db)
+        .await?
+    } else {
+        has_op_read_authority(&state, &member, &mode, op_id).await?
+    };
+
+    if !has_stay_read {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Tidak berwenang melihat data tinggal di posko.".to_string(),
@@ -1436,6 +1470,13 @@ pub async fn list_operation_stays(
     }
 
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+    let is_volunteer = member.role == "volunteer";
     let rows = sqlx::query_as::<_, ShelterStayRow>(
         r#"
         SELECT ss.id, ss.operation_id, ss.resident_id, ss.site_id,
@@ -1443,12 +1484,45 @@ pub async fn list_operation_stays(
                ss.opened_at, ss.checked_out_at,
                COALESCE(pos.conflict, FALSE) AS conflict
         FROM shelter_stays ss
+        JOIN residents r
+          ON r.community_id = ss.community_id AND r.id = ss.resident_id
+        JOIN households h
+          ON h.community_id = r.community_id AND h.id = r.household_id
         LEFT JOIN person_operation_state pos
           ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
         WHERE ss.community_id = $1
           AND ss.operation_id = $2
           AND ($3::BOOL IS NOT TRUE OR ss.checked_out_at IS NULL)
           AND ($4::UUID IS NULL OR ss.site_id = $4)
+          AND (
+              $6::BOOL
+              OR ($7::UUID IS NOT NULL AND h.area_id = $7)
+              OR (
+                  $8::BOOL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = ss.community_id
+                            AND g.membership_id = $9
+                            AND g.mode = $10
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
+                            AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
+                            AND (g.site_id IS NULL OR g.site_id = ss.site_id)
+                            AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = ss.community_id
+                            AND t.operation_id = ss.operation_id
+                            AND t.assignee_membership_id = $9
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                            AND (t.resident_id = ss.resident_id OR t.household_id = r.household_id)
+                      )
+                  )
+              )
+          )
         ORDER BY ss.opened_at DESC, ss.id DESC
         LIMIT $5
         "#,
@@ -1458,6 +1532,11 @@ pub async fn list_operation_stays(
     .bind(query.active_only.unwrap_or(false))
     .bind(query.site_id)
     .bind(limit)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(&mode)
     .fetch_all(&state.db)
     .await?;
 

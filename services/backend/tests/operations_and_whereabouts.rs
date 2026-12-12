@@ -1086,3 +1086,282 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn operation_stays_enforces_rt_area_and_volunteer_grant_scope() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+
+    let area_rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, label FROM areas WHERE community_id = $1 ORDER BY label ASC")
+            .bind(fix.community_id)
+            .fetch_all(&temp.pool)
+            .await
+            .unwrap();
+    let rt01_id = area_rows.iter().find(|(_, l)| l == "RT 01").unwrap().0;
+    let rt03_id = area_rows.iter().find(|(_, l)| l == "RT 03").unwrap().0;
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut scoped_tokens = Vec::new();
+    let mut vol_scoped_mem_id = Uuid::nil();
+
+    for (uname, role, area_id) in [
+        ("rt01_stays", "coordinator", Some(rt01_id)),
+        ("rt03_stays", "coordinator", Some(rt03_id)),
+        ("vol_stays", "volunteer", Some(rt01_id)),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        if uname == "vol_stays" {
+            vol_scoped_mem_id = mem_id;
+        }
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc_id)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem_id)
+            .bind(acc_id)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+
+        let (st, login) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "login {uname}: {login}");
+        scoped_tokens.push(login["data"]["access_token"].as_str().unwrap().to_string());
+    }
+    let rt01_tok = &scoped_tokens[0];
+    let rt03_tok = &scoped_tokens[1];
+
+    let (_, s_a) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko A",
+            "state": "open",
+            "capacity": 50,
+            "public_visible": true
+        })),
+    )
+    .await;
+    let site_a = Uuid::parse_str(s_a["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (_, s_b) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko B",
+            "state": "open",
+            "capacity": 50,
+            "public_visible": true
+        })),
+    )
+    .await;
+    let site_b = Uuid::parse_str(s_b["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (_, op_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/operations",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "mode": "operational",
+            "volcano_id": fix.volcano_id,
+            "authority_ref": "SK-STAYS-01",
+            "authority_source": "BPBD Simulasi",
+            "authority_issued_at": "2026-12-11T09:00:00Z",
+            "target_person_ids": [fix.res_rt01, fix.res_rt03],
+            "site_ids": [site_a, site_b]
+        })),
+    )
+    .await;
+    let op_id = Uuid::parse_str(op_res["data"]["id"].as_str().unwrap()).unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/open"),
+        Some(&fix.coord.access_token),
+        Some(json!({ "expected_version": 1, "reason": "Mulai operasi" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Verify shelter stays for res_rt01 at site_a and res_rt03 at site_b via WHEREABOUTS_VERIFIED
+    let ev_a = fix.coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "cycle_id": null,
+        "report_version_id": null,
+        "operation_id": op_id,
+        "journal_id": null,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": rfc3339_offset(1),
+        "expected_version": 1,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": site_a,
+            "method": "officer_physical",
+            "evidence_ref": null
+        }
+    }));
+    let ev_b = fix.coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "cycle_id": null,
+        "report_version_id": null,
+        "operation_id": op_id,
+        "journal_id": null,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt03,
+        "occurred_at": rfc3339_offset(2),
+        "expected_version": 1,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": site_b,
+            "method": "officer_physical",
+            "evidence_ref": null
+        }
+    }));
+    let (st, ev_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.coord.access_token),
+        Some(json!({ "events": [ev_a, ev_b] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "verify stays: {ev_resp}");
+
+    // Grant volunteer verify_whereabouts ONLY for site_a in op_id, then re-login so token has updated scope_epoch
+    let (st, g_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_scoped_mem_id,
+            "capability": "verify_whereabouts",
+            "site_id": site_a,
+            "operation_id": op_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "issue site grant: {g_resp}");
+
+    let (_, vol_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "vol_stays", "password": pw })),
+    )
+    .await;
+    let vol_tok = vol_login["data"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let vol_tok = &vol_tok;
+
+    // RT01 coordinator sees only res_rt01 stay (and querying site_b yields 0)
+    let (st, rt01_stays) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/stays"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rt01 stays: {rt01_stays}");
+    let rt01_rows = rt01_stays["data"].as_array().unwrap();
+    assert_eq!(rt01_rows.len(), 1);
+    assert_eq!(
+        rt01_rows[0]["resident_id"].as_str().unwrap(),
+        fix.res_rt01.to_string()
+    );
+
+    let (st, rt01_site_b) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/stays?site_id={site_b}"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rt01_site_b["data"].as_array().unwrap().len(), 0);
+
+    // RT03 coordinator sees only res_rt03 stay
+    let (st, rt03_stays) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/stays"),
+        Some(rt03_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rt03 stays: {rt03_stays}");
+    let rt03_rows = rt03_stays["data"].as_array().unwrap();
+    assert_eq!(rt03_rows.len(), 1);
+    assert_eq!(
+        rt03_rows[0]["resident_id"].as_str().unwrap(),
+        fix.res_rt03.to_string()
+    );
+
+    // Scoped volunteer sees only site_a stay
+    let (st, vol_stays) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/stays"),
+        Some(vol_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol stays: {vol_stays}");
+    let vol_rows = vol_stays["data"].as_array().unwrap();
+    assert_eq!(vol_rows.len(), 1);
+    assert_eq!(vol_rows[0]["site_id"].as_str().unwrap(), site_a.to_string());
+
+    // Desa coordinator sees both stays
+    let (st, desa_stays) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/stays"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "desa stays: {desa_stays}");
+    assert_eq!(desa_stays["data"].as_array().unwrap().len(), 2);
+
+    temp.cleanup().await;
+}

@@ -623,3 +623,200 @@ async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn recovery_case_history_enforces_rt_area_and_assignee_scope() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let rt03_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let res1_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas History Scope', TRUE)",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    for (aid, label) in [(rt01_id, "RT 01"), (rt03_id, "RT 03")] {
+        sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', $3, TRUE)")
+            .bind(aid)
+            .bind(community_id)
+            .bind(label)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, 'operational')")
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT01-001', TRUE)")
+        .bind(hh01_id)
+        .bind(community_id)
+        .bind(rt01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT01', 'ADULT', TRUE)")
+        .bind(res1_id)
+        .bind(community_id)
+        .bind(hh01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut tokens = Vec::new();
+    let mut vol1_mem_id = Uuid::nil();
+    let mut desa_acc_id = Uuid::nil();
+
+    for (uname, role, area) in [
+        ("desa_hist", "coordinator", None),
+        ("rt01_hist", "coordinator", Some(rt01_id)),
+        ("rt03_hist", "coordinator", Some(rt03_id)),
+        ("vol1_hist", "volunteer", Some(rt01_id)),
+        ("vol2_hist", "volunteer", Some(rt03_id)),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        if uname == "vol1_hist" {
+            vol1_mem_id = mem_id;
+        } else if uname == "desa_hist" {
+            desa_acc_id = acc_id;
+        }
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc_id)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem_id)
+            .bind(acc_id)
+            .bind(community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+
+        let (st, login) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "login {uname}: {login}");
+        tokens.push(login["data"]["access_token"].as_str().unwrap().to_string());
+    }
+
+    let desa_tok = &tokens[0];
+    let rt01_tok = &tokens[1];
+    let rt03_tok = &tokens[2];
+    let vol1_tok = &tokens[3];
+    let vol2_tok = &tokens[4];
+
+    let volcano_id = Uuid::new_v4();
+    let op_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-hist-01', 'fixture', 'Gunung Hist')")
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, 'operational', $3, 'SK-HIST-01', 'BPBD Simulasi', NOW(), 'CLOSED', $4)")
+        .bind(op_id)
+        .bind(community_id)
+        .bind(volcano_id)
+        .bind(desa_acc_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Create a recovery case in RT01 and assign it to vol1
+    let (st, created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(desa_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "original_help_id": null,
+            "subject_kind": "resident",
+            "subject_id": res1_id,
+            "category": "mobility"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create recovery case: {created}");
+    let case_id = created["data"]["case_id"].as_str().unwrap().to_string();
+
+    let (st, assigned) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{case_id}/actions"),
+        Some(desa_tok),
+        Some(json!({
+            "expected_version": 1,
+            "action": "ASSIGN",
+            "assignee_membership_id": vol1_mem_id,
+            "reason": "Tugaskan relawan RT 01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "assign recovery case: {assigned}");
+
+    // RT03 coordinator cannot read RT01 recovery case history -> 403
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases/{case_id}/history"),
+        Some(rt03_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Out-of-scope volunteer cannot read recovery case history -> 403
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases/{case_id}/history"),
+        Some(vol2_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // RT01 coordinator, assigned volunteer, and desa coordinator can read -> 200
+    for tok in [rt01_tok, vol1_tok, desa_tok] {
+        let (st, hist) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/v1/recovery/cases/{case_id}/history"),
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "expected 200 for authorized caller: {hist}"
+        );
+        assert!(!hist["data"].as_array().unwrap().is_empty());
+    }
+
+    temp.cleanup().await;
+}

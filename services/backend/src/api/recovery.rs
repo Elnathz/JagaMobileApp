@@ -1141,10 +1141,7 @@ pub async fn list_recovery_case_history(
         return Err(AppError::NotFound);
     };
 
-    if !member.can_manage_area(area_id)
-        && assignee_mem != Some(member.membership_id)
-        && member.role != "coordinator"
-    {
+    if !member.can_manage_area(area_id) && assignee_mem != Some(member.membership_id) {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Tidak berwenang melihat riwayat kasus pemulihan ini.".to_string(),

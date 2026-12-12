@@ -805,6 +805,18 @@ pub struct BootstrapCountsDto {
 }
 
 #[derive(Debug, Serialize)]
+pub struct BootstrapSnapshotDto {
+    pub cycles: Vec<serde_json::Value>,
+    pub operations: Vec<serde_json::Value>,
+    pub sites: Vec<serde_json::Value>,
+    pub residents: Vec<serde_json::Value>,
+    pub help_requests: Vec<serde_json::Value>,
+    pub tasks: Vec<serde_json::Value>,
+    pub stays: Vec<serde_json::Value>,
+    pub inbox_items: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct BootstrapData {
     pub mode: String,
     pub data_mode: &'static str,
@@ -816,6 +828,7 @@ pub struct BootstrapData {
     pub active_operation_id: Option<Uuid>,
     pub session: BootstrapSessionDto,
     pub counts: BootstrapCountsDto,
+    pub snapshot: BootstrapSnapshotDto,
 }
 
 pub async fn get_bootstrap(
@@ -857,27 +870,69 @@ pub async fn get_bootstrap(
 
     let open_help_requests: i64 = if member.is_desa_coordinator() {
         sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM help_requests WHERE community_id = $1 AND mode = $2 AND status IN ('OPEN', 'ACKED')",
+            "SELECT COUNT(*)::bigint FROM help_requests WHERE community_id = $1 AND mode = $2 AND status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS')",
         )
         .bind(member.community_id)
         .bind(&mode)
         .fetch_one(&mut *tx)
         .await?
-    } else if member.is_rt_coordinator() || member.role == "volunteer" {
+    } else if member.is_rt_coordinator() {
         sqlx::query_scalar(
             r#"
             SELECT COUNT(*)::bigint
             FROM help_requests hr
+            LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
             LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
-            LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = COALESCE(hr.household_id, r.household_id)
+            LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
             WHERE hr.community_id = $1
               AND hr.mode = $2
-              AND hr.status IN ('OPEN', 'ACKED')
-              AND ($3::uuid IS NULL OR h.area_id = $3)
+              AND hr.status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS')
+              AND COALESCE(h.area_id, h_res.area_id) = $3
             "#,
         )
         .bind(member.community_id)
         .bind(&mode)
+        .bind(member.area_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else if member.role == "volunteer" {
+        sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)::bigint
+            FROM help_requests hr
+            LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+            LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+            LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+            WHERE hr.community_id = $1
+              AND hr.mode = $2
+              AND hr.status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS')
+              AND (
+                  EXISTS (
+                      SELECT 1 FROM tasks t
+                      WHERE t.community_id = hr.community_id
+                        AND t.request_id = hr.id
+                        AND t.assignee_membership_id = $3
+                        AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM staff_grants g
+                      WHERE g.community_id = hr.community_id
+                        AND g.membership_id = $3
+                        AND g.mode = hr.mode
+                        AND g.revoked_at IS NULL
+                        AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
+                        AND ($4::uuid IS NULL OR COALESCE(h.area_id, h_res.area_id) = $4)
+                        AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
+                        AND g.site_id IS NULL
+                        AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
+                  )
+              )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(member.membership_id)
         .bind(member.area_id)
         .fetch_one(&mut *tx)
         .await?
@@ -889,7 +944,7 @@ pub async fn get_bootstrap(
             LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
             WHERE hr.community_id = $1
               AND hr.mode = $2
-              AND hr.status IN ('OPEN', 'ACKED')
+              AND hr.status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS')
               AND (
                   COALESCE(hr.household_id, r.household_id) = $3
                   OR EXISTS (
@@ -937,7 +992,7 @@ pub async fn get_bootstrap(
     .fetch_one(&mut *tx)
     .await?;
 
-    let open_reviews: i64 = if member.role == "coordinator" {
+    let open_reviews: i64 = if member.is_desa_coordinator() {
         sqlx::query_scalar(
             "SELECT COUNT(*)::bigint FROM review_cases WHERE community_id = $1 AND mode = $2 AND status IN ('OPEN', 'ASSIGNED')",
         )
@@ -945,9 +1000,532 @@ pub async fn get_bootstrap(
         .bind(&mode)
         .fetch_one(&mut *tx)
         .await?
+    } else if member.is_rt_coordinator() {
+        sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)::bigint
+            FROM review_cases rc
+            WHERE rc.community_id = $1
+              AND rc.mode = $2
+              AND rc.status IN ('OPEN', 'ASSIGNED')
+              AND (
+                  rc.assigned_reviewer_id = $3
+                  OR (
+                      rc.subject_kind = 'resident'
+                      AND EXISTS (
+                          SELECT 1 FROM residents r
+                          JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                          WHERE r.community_id = rc.community_id AND r.id = rc.subject_id AND h.area_id = $4
+                      )
+                  )
+                  OR (
+                      rc.subject_kind = 'household'
+                      AND EXISTS (
+                          SELECT 1 FROM households h
+                          WHERE h.community_id = rc.community_id AND h.id = rc.subject_id AND h.area_id = $4
+                      )
+                  )
+                  OR (
+                      rc.subject_kind = 'help_request'
+                      AND EXISTS (
+                          SELECT 1 FROM help_requests hr
+                          LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+                          LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+                          LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                          WHERE hr.community_id = rc.community_id AND hr.id = rc.subject_id AND COALESCE(h.area_id, h_res.area_id) = $4
+                      )
+                  )
+                  OR (
+                      rc.subject_kind = 'task'
+                      AND EXISTS (
+                          SELECT 1 FROM tasks t
+                          LEFT JOIN households h ON h.community_id = t.community_id AND h.id = t.household_id
+                          LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+                          LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                          WHERE t.community_id = rc.community_id AND t.id = rc.subject_id AND COALESCE(h.area_id, h_res.area_id) = $4
+                      )
+                  )
+                  OR (
+                      rc.subject_kind = 'person_operation_state'
+                      AND EXISTS (
+                          SELECT 1 FROM residents r
+                          JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                          WHERE r.community_id = rc.community_id AND r.id = rc.subject_id AND h.area_id = $4
+                      )
+                  )
+              )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(member.membership_id)
+        .bind(member.area_id)
+        .fetch_one(&mut *tx)
+        .await?
     } else {
         0
     };
+
+    let cycles: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', id,
+            'community_id', community_id,
+            'mode', mode,
+            'report_version_id', report_version_id,
+            'status', status,
+            'version', version,
+            'local_note', local_note,
+            'opened_at', opened_at,
+            'closed_at', closed_at,
+            'superseded_by', superseded_by
+        )
+        FROM info_cycles
+        WHERE community_id = $1 AND mode = $2
+        ORDER BY opened_at DESC, id DESC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let is_coord = member.role == "coordinator";
+    let is_desa_coord = member.is_desa_coordinator();
+    let is_rt_coord = member.is_rt_coordinator();
+    let is_volunteer = member.role == "volunteer";
+    let rt_area_id = if is_rt_coord { member.area_id } else { None };
+
+    let operations: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', o.id,
+            'community_id', o.community_id,
+            'mode', o.mode,
+            'volcano_id', o.volcano_id,
+            'authority_ref', o.authority_ref,
+            'status', o.status,
+            'version', o.version,
+            'opened_at', o.opened_at,
+            'closed_at', o.closed_at
+        )
+        FROM operations o
+        WHERE o.community_id = $1
+          AND o.mode = $2
+          AND (
+              $3::BOOL
+              OR (
+                  $4::BOOL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = o.community_id
+                            AND g.membership_id = $5
+                            AND g.mode = o.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.operation_id IS NULL OR g.operation_id = o.id)
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = o.community_id
+                            AND t.operation_id = o.id
+                            AND t.assignee_membership_id = $5
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                      )
+                  )
+              )
+              OR (
+                  NOT $3::BOOL AND NOT $4::BOOL
+                  AND (
+                      o.status IN ('OPEN', 'ACTIVE')
+                      OR EXISTS (
+                          SELECT 1 FROM shelter_stays ss
+                          JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
+                          WHERE ss.community_id = o.community_id
+                            AND ss.operation_id = o.id
+                            AND (
+                                r.household_id = $6
+                                OR EXISTS (
+                                    SELECT 1 FROM account_subjects asub
+                                    WHERE asub.community_id = o.community_id
+                                      AND asub.membership_id = $5
+                                      AND asub.revoked_at IS NULL
+                                      AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                                )
+                            )
+                      )
+                  )
+              )
+          )
+        ORDER BY o.opened_at DESC, o.id DESC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .bind(is_coord)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(member.household_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let sites: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', s.id,
+            'community_id', s.community_id,
+            'kind', s.kind,
+            'label', s.label,
+            'state', s.state,
+            'capacity', s.capacity,
+            'public_visible', s.public_visible,
+            'version', s.version,
+            'reviewed_at', s.reviewed_at
+        )
+        FROM sites s
+        WHERE s.community_id = $1
+          AND (
+              $2::BOOL
+              OR s.public_visible = TRUE
+              OR (
+                  $3::BOOL
+                  AND EXISTS (
+                      SELECT 1 FROM staff_grants g
+                      WHERE g.community_id = s.community_id
+                        AND g.membership_id = $4
+                        AND g.mode = $5
+                        AND g.revoked_at IS NULL
+                        AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND (g.site_id IS NULL OR g.site_id = s.id)
+                  )
+              )
+          )
+        ORDER BY s.label ASC, s.id ASC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(is_coord)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(&mode)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let residents: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', r.id,
+            'community_id', r.community_id,
+            'household_id', r.household_id,
+            'area_id', h.area_id,
+            'display_name', r.display_name,
+            'age_band', r.age_band,
+            'active', r.active,
+            'assessed_at', r.assessed_at,
+            'version', r.version,
+            'priority_band', COALESCE(pa.band, 'UNASSESSED'),
+            'updated_at', r.updated_at
+        )
+        FROM residents r
+        JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+        LEFT JOIN priority_assessments pa
+          ON pa.community_id = r.community_id
+         AND pa.resident_id = r.id
+         AND pa.superseded_at IS NULL
+        WHERE r.community_id = $1
+          AND (
+              $2::BOOL
+              OR ($3::UUID IS NOT NULL AND h.area_id = $3)
+              OR (
+                  $4::BOOL
+                  AND (
+                      ($5::UUID IS NOT NULL AND h.area_id = $5)
+                      OR EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = r.community_id
+                            AND g.membership_id = $6
+                            AND g.mode = $7
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_sites', 'manage_operation')
+                            AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = r.community_id
+                            AND t.mode = $7
+                            AND t.assignee_membership_id = $6
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                            AND (t.resident_id = r.id OR t.household_id = r.household_id)
+                      )
+                  )
+              )
+              OR (
+                  NOT $2::BOOL AND $3::UUID IS NULL AND NOT $4::BOOL
+                  AND (
+                      r.household_id = $8
+                      OR EXISTS (
+                          SELECT 1 FROM account_subjects asub
+                          WHERE asub.community_id = r.community_id
+                            AND asub.membership_id = $6
+                            AND asub.revoked_at IS NULL
+                            AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                      )
+                  )
+              )
+          )
+        ORDER BY r.display_name ASC, r.id ASC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.area_id)
+    .bind(member.membership_id)
+    .bind(&mode)
+    .bind(member.household_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let help_requests: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', hr.id,
+            'community_id', hr.community_id,
+            'mode', hr.mode,
+            'subject_kind', hr.subject_kind,
+            'household_id', hr.household_id,
+            'resident_id', hr.resident_id,
+            'cycle_id', hr.cycle_id,
+            'operation_id', hr.operation_id,
+            'category', hr.category,
+            'status', hr.status,
+            'version', hr.version,
+            'close_reason', hr.close_reason,
+            'updated_at', hr.updated_at
+        )
+        FROM help_requests hr
+        LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+        LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+        LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+        WHERE hr.community_id = $1
+          AND hr.mode = $2
+          AND (
+              $3::BOOL
+              OR ($4::UUID IS NOT NULL AND COALESCE(h.area_id, h_res.area_id) = $4)
+              OR (
+                  $5::BOOL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = hr.community_id
+                            AND t.request_id = hr.id
+                            AND t.assignee_membership_id = $7
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = hr.community_id
+                            AND g.membership_id = $7
+                            AND g.mode = hr.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
+                            AND ($6::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $6)
+                            AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
+                            AND g.site_id IS NULL
+                            AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
+                      )
+                  )
+              )
+              OR (
+                  NOT $3::BOOL AND $4::UUID IS NULL AND NOT $5::BOOL
+                  AND (
+                      COALESCE(hr.household_id, r.household_id) = $8
+                      OR EXISTS (
+                          SELECT 1 FROM account_subjects asub
+                          WHERE asub.community_id = hr.community_id
+                            AND asub.membership_id = $7
+                            AND asub.revoked_at IS NULL
+                            AND (
+                                asub.household_id = COALESCE(hr.household_id, r.household_id)
+                                OR asub.resident_id = hr.resident_id
+                            )
+                      )
+                  )
+              )
+          )
+        ORDER BY hr.updated_at DESC, hr.id DESC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.area_id)
+    .bind(member.membership_id)
+    .bind(member.household_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let tasks: Vec<serde_json::Value> = if is_coord || is_volunteer {
+        sqlx::query_scalar(
+            r#"
+            SELECT jsonb_build_object(
+                'id', t.id,
+                'community_id', t.community_id,
+                'mode', t.mode,
+                'kind', t.kind,
+                'request_id', t.request_id,
+                'subject_kind', t.subject_kind,
+                'household_id', t.household_id,
+                'resident_id', t.resident_id,
+                'cycle_id', t.cycle_id,
+                'operation_id', t.operation_id,
+                'assignee_membership_id', t.assignee_membership_id,
+                'status', t.status,
+                'outcome', t.outcome,
+                'version', t.version,
+                'updated_at', t.updated_at
+            )
+            FROM tasks t
+            LEFT JOIN households h ON h.community_id = t.community_id AND h.id = t.household_id
+            LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+            LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+            WHERE t.community_id = $1
+              AND t.mode = $2
+              AND (
+                  $3::BOOL
+                  OR t.assignee_membership_id = $5
+                  OR ($4::UUID IS NOT NULL AND COALESCE(h.area_id, h_res.area_id) = $4)
+              )
+            ORDER BY t.updated_at DESC, t.id DESC
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(is_desa_coord)
+        .bind(if is_rt_coord || is_volunteer { member.area_id } else { None })
+        .bind(member.membership_id)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let stays: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', ss.id,
+            'operation_id', ss.operation_id,
+            'resident_id', ss.resident_id,
+            'site_id', ss.site_id,
+            'arrival_observation_id', ss.arrival_observation_id,
+            'checkout_observation_id', ss.checkout_observation_id,
+            'opened_at', ss.opened_at,
+            'checked_out_at', ss.checked_out_at,
+            'conflict', COALESCE(pos.conflict, FALSE)
+        )
+        FROM shelter_stays ss
+        JOIN operations o ON o.community_id = ss.community_id AND o.id = ss.operation_id
+        JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
+        JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+        LEFT JOIN person_operation_state pos
+          ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
+        WHERE ss.community_id = $1
+          AND o.mode = $2
+          AND (
+              $3::BOOL
+              OR ($4::UUID IS NOT NULL AND h.area_id = $4)
+              OR (
+                  $5::BOOL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = ss.community_id
+                            AND g.membership_id = $6
+                            AND g.mode = o.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
+                            AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
+                            AND (g.site_id IS NULL OR g.site_id = ss.site_id)
+                            AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = ss.community_id
+                            AND t.operation_id = ss.operation_id
+                            AND t.assignee_membership_id = $6
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                            AND (t.resident_id = ss.resident_id OR t.household_id = r.household_id)
+                      )
+                  )
+              )
+              OR (
+                  NOT $3::BOOL AND $4::UUID IS NULL AND NOT $5::BOOL
+                  AND (
+                      r.household_id = $7
+                      OR EXISTS (
+                          SELECT 1 FROM account_subjects asub
+                          WHERE asub.community_id = ss.community_id
+                            AND asub.membership_id = $6
+                            AND asub.revoked_at IS NULL
+                            AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                      )
+                  )
+              )
+          )
+        ORDER BY ss.opened_at DESC, ss.id DESC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(member.household_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let inbox_items: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', ii.id,
+            'mode', ii.mode,
+            'kind', ii.kind,
+            'audience_role', ii.audience_role,
+            'audience_area_id', ii.audience_area_id,
+            'ref_entity_kind', ii.ref_entity_kind,
+            'ref_entity_id', ii.ref_entity_id,
+            'change_seq', ii.change_seq,
+            'created_at', ii.created_at,
+            'read_at', rs.read_at
+        )
+        FROM inbox_items ii
+        LEFT JOIN read_state rs
+          ON rs.inbox_item_id = ii.id
+         AND $6::uuid IS NOT NULL
+         AND rs.device_id = $6
+        WHERE ii.community_id = $1
+          AND ii.mode = $2
+          AND (ii.audience_membership_id = $3 OR (ii.audience_membership_id IS NULL AND (ii.audience_role IS NULL OR ii.audience_role = $4)))
+          AND (ii.audience_area_id IS NULL OR $5::uuid IS NULL OR ii.audience_area_id = $5)
+        ORDER BY ii.created_at DESC, ii.id DESC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .bind(member.membership_id)
+    .bind(&member.role)
+    .bind(member.area_id)
+    .bind(member.device_id)
+    .fetch_all(&mut *tx)
+    .await?;
 
     tx.commit().await?;
 
@@ -979,6 +1557,16 @@ pub async fn get_bootstrap(
                     open_help_requests,
                     unread_inbox_items,
                     open_reviews,
+                },
+                snapshot: BootstrapSnapshotDto {
+                    cycles,
+                    operations,
+                    sites,
+                    residents,
+                    help_requests,
+                    tasks,
+                    stays,
+                    inbox_items,
                 },
             },
             state.magma_mode,
