@@ -93,6 +93,7 @@ class FakeJagaRepository implements JagaRepository {
 
   final List<_QueuedFakeEvent> _outbox = <_QueuedFakeEvent>[];
   final Map<String, String> _qrEnvelopes = <String, String>{};
+  final Map<String, AdminResult> _adminReceiptCache = <String, AdminResult>{};
   DateTime? _lastServerContactUtc;
 
   /// Test helper to simulate expired/revoked/clock-uncertain offline lease lock.
@@ -516,7 +517,12 @@ class FakeJagaRepository implements JagaRepository {
           ? (_activeCycle?.confirmedHouseholdCount ?? 0)
           : scopedHh.where((h) => h.acknowledgedCurrentCycle).length,
       openHelpRequests: _scopedHelpRequests()
-          .where((r) => !r.isLocalPending && r.status != 'RESOLVED')
+          .where(
+            (r) =>
+                !r.isLocalPending &&
+                r.status != 'RESOLVED' &&
+                r.status != 'CANCELLED',
+          )
           .length,
       activeTasks: _scopedTasks(const TaskFilter(onlyAssignedToMe: false))
           .where((t) => t.status == 'ASSIGNED' || t.status == 'IN_PROGRESS')
@@ -576,11 +582,7 @@ class FakeJagaRepository implements JagaRepository {
     _opCtrl.add(_canReadPrivateScope ? _activeOperation : null);
     _householdsCtrl.add(_scopedHouseholds());
     _residentsCtrl.add(_scopedResidents());
-    _tasksCtrl.add(
-      _canReadPrivateScope
-          ? List<TaskView>.unmodifiable(_tasks)
-          : const <TaskView>[],
-    );
+    _tasksCtrl.add(_scopedTasks(const TaskFilter(onlyAssignedToMe: false)));
     _requestsCtrl.add(_scopedHelpRequests());
     _dashboardCtrl.add(_buildDashboard());
     _syncCtrl.add(_buildSyncView());
@@ -1196,37 +1198,312 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
-  Future<AppResult<AdminResult>> executeAdmin(
-    AdminCommand command,
-  ) => guardIo(() async {
-    final requiredCapability = switch (command.action) {
-      'OPEN_CYCLE' ||
-      'CLOSE_CYCLE' ||
-      'SUPERSEDE_CYCLE' ||
-      'OPEN_OPERATION' ||
-      'CLOSE_OPERATION' ||
-      'AMEND_TARGETS' => 'manage_operation',
-      'MANAGE_ROSTER' || 'ASSIGN_TASK' || 'RESOLVE_REQUEST' => 'manage_roster',
-      _ => null,
-    };
-    if (requiredCapability == null) {
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) => guardIo(
+    () async {
+      final requiredCapability = switch (command.action) {
+        'OPEN_CYCLE' ||
+        'CLOSE_CYCLE' ||
+        'SUPERSEDE_CYCLE' ||
+        'OPEN_OPERATION' ||
+        'CLOSE_OPERATION' ||
+        'AMEND_TARGETS' => 'manage_operation',
+        'MANAGE_ROSTER' ||
+        'ASSIGN_TASK' ||
+        'RESOLVE_REQUEST' ||
+        'REVIEW_TASK' => 'manage_roster',
+        _ => null,
+      };
+      if (requiredCapability == null) {
+        throw AppFailure.validation(
+          code: 'UNSUPPORTED_ADMIN_ACTION',
+          userMessage: 'Aksi administratif belum didukung pada mode simulasi.',
+        );
+      }
+      _assertCanMutateLocally(capability: requiredCapability);
+      if (simulateOffline) {
+        throw AppFailure.offline(
+          message: 'Tindakan administratif hanya dapat dilakukan saat online.',
+        );
+      }
+
+      final cacheKey = '${command.action}:${command.idempotencyKey}';
+      final cached = _adminReceiptCache[cacheKey];
+      if (cached != null) return cached;
+
+      late final AdminResult result;
+      switch (command.action) {
+        case 'ASSIGN_TASK':
+          result = _handleAssignTaskAdmin(command);
+        case 'RESOLVE_REQUEST':
+          result = _handleResolveRequestAdmin(command);
+        case 'REVIEW_TASK':
+          result = _handleReviewTaskAdmin(command);
+        default:
+          result = AdminResult(
+            resourceId: _uuid.v4(),
+            version: (command.expectedVersion ?? 0) + 1,
+            requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+          );
+      }
+      _adminReceiptCache[cacheKey] = result;
+      _emitAll();
+      return result;
+    },
+  );
+
+  AdminResult _handleAssignTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    final kind = (p['kind'] as String? ?? '').trim().toUpperCase();
+    if (!const {'ASSISTANCE', 'OUTREACH', 'EVAC_SUPPORT'}.contains(kind)) {
       throw AppFailure.validation(
-        code: 'UNSUPPORTED_ADMIN_ACTION',
-        userMessage: 'Aksi administratif belum didukung pada mode simulasi.',
+        code: 'INVALID_TASK_KIND',
+        userMessage:
+            'Jenis tugas harus pendampingan, kunjungan, atau dukungan evakuasi.',
       );
     }
-    _assertCanMutateLocally(capability: requiredCapability);
-    if (simulateOffline) {
-      throw AppFailure.offline(
-        message: 'Tindakan administratif hanya dapat dilakukan saat online.',
+    final requestId = (p['request_id'] as String?)?.trim();
+    if (kind == 'ASSISTANCE' && (requestId == null || requestId.isEmpty)) {
+      throw AppFailure.validation(
+        code: 'REQUEST_ID_REQUIRED',
+        userMessage: 'Penugasan bantuan wajib terhubung ke permintaan bantuan.',
       );
     }
+    if (kind != 'ASSISTANCE' && requestId != null && requestId.isNotEmpty) {
+      throw AppFailure.validation(
+        code: 'UNEXPECTED_REQUEST_ID',
+        userMessage:
+            'Penugasan kunjungan proaktif tidak memakai permintaan bantuan.',
+      );
+    }
+    final assigneeId = (p['assignee_membership_id'] as String?)?.trim() ?? '';
+    if (assigneeId.isEmpty) {
+      throw AppFailure.validation(
+        code: 'ASSIGNEE_REQUIRED',
+        userMessage: 'Pilih relawan yang akan ditugaskan.',
+      );
+    }
+    final subjectKind = (p['subject_kind'] as String? ?? '')
+        .trim()
+        .toLowerCase();
+    final subjectId = (p['subject_id'] as String? ?? '').trim();
+    final subjectLabel = (p['subject_label'] as String? ?? '').trim();
+    if (!const {'household', 'resident'}.contains(subjectKind) ||
+        subjectId.isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_SUBJECT',
+        userMessage: 'Subjek penugasan tidak valid.',
+      );
+    }
+
+    final existingTaskId = (p['task_id'] as String?)?.trim();
+    if (existingTaskId != null && existingTaskId.isNotEmpty) {
+      final tIdx = _tasks.indexWhere((t) => t.id == existingTaskId);
+      if (tIdx == -1) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Tugas tidak ditemukan.',
+        );
+      }
+      final current = _tasks[tIdx];
+      if (command.expectedVersion != null &&
+          current.version != command.expectedVersion) {
+        throw const AppFailure(
+          kind: AppFailureKind.conflict,
+          code: 'VERSION_CONFLICT',
+          userMessage:
+              'Versi tugas berubah. Muat ulang sebelum menugaskan ulang.',
+        );
+      }
+      final nextVer = current.version + 1;
+      _tasks[tIdx] = TaskView(
+        id: current.id,
+        kind: current.kind,
+        subjectKind: current.subjectKind,
+        subjectId: current.subjectId,
+        subjectLabel: current.subjectLabel,
+        status: current.status,
+        version: nextVer,
+        requestId: current.requestId,
+        assignedToMe: assigneeId == 'relawan-rt02',
+        hasPendingLocalUpdate: current.hasPendingLocalUpdate,
+      );
+      return AdminResult(
+        resourceId: current.id,
+        version: nextVer,
+        requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+      );
+    }
+
+    if (requestId != null && requestId.isNotEmpty) {
+      final rIdx = _helpRequests.indexWhere((r) => r.id == requestId);
+      if (rIdx == -1) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Permintaan bantuan tidak ditemukan.',
+        );
+      }
+      final req = _helpRequests[rIdx];
+      if (command.expectedVersion != null &&
+          req.version != command.expectedVersion) {
+        throw const AppFailure(
+          kind: AppFailureKind.conflict,
+          code: 'VERSION_CONFLICT',
+          userMessage: 'Status permintaan telah berubah.',
+        );
+      }
+      if (req.status == 'RESOLVED' || req.status == 'CANCELLED') {
+        throw AppFailure.validation(
+          code: 'REQUEST_CLOSED',
+          userMessage: 'Permintaan bantuan sudah ditutup.',
+        );
+      }
+      _helpRequests[rIdx] = HelpRequestView(
+        id: req.id,
+        subjectKind: req.subjectKind,
+        subjectId: req.subjectId,
+        subjectLabel: req.subjectLabel,
+        category: req.category,
+        status: 'ASSIGNED',
+        version: req.version + 1,
+        isLocalPending: false,
+      );
+    }
+
+    final newId = _uuid.v4();
+    _tasks.insert(
+      0,
+      TaskView(
+        id: newId,
+        kind: kind,
+        subjectKind: subjectKind,
+        subjectId: subjectId,
+        subjectLabel: subjectLabel.isEmpty ? subjectId : subjectLabel,
+        status: 'ASSIGNED',
+        version: 1,
+        requestId: requestId?.isNotEmpty == true ? requestId : null,
+        assignedToMe: assigneeId == 'relawan-rt02',
+      ),
+    );
     return AdminResult(
-      resourceId: _uuid.v4(),
-      version: (command.expectedVersion ?? 0) + 1,
+      resourceId: newId,
+      version: 1,
       requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
     );
-  });
+  }
+
+  AdminResult _handleResolveRequestAdmin(AdminCommand command) {
+    final p = command.payload;
+    final requestId = (p['request_id'] as String?)?.trim() ?? '';
+    final status = (p['status'] as String?)?.trim().toUpperCase() ?? '';
+    final reason = (p['reason'] as String?)?.trim() ?? '';
+    if (!const {'RESOLVED', 'CANCELLED'}.contains(status)) {
+      throw AppFailure.validation(
+        code: 'INVALID_STATUS',
+        userMessage: 'Status akhir harus selesai atau dibatalkan.',
+      );
+    }
+    if (reason.isEmpty || reason.length > 240) {
+      throw AppFailure.validation(
+        code: 'REASON_REQUIRED',
+        userMessage:
+            'Alasan penyelesaian atau pembatalan wajib diisi (1-240 karakter).',
+      );
+    }
+    final idx = _helpRequests.indexWhere((r) => r.id == requestId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Permintaan bantuan tidak ditemukan.',
+      );
+    }
+    final req = _helpRequests[idx];
+    if (command.expectedVersion != null &&
+        req.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi permintaan telah berubah.',
+      );
+    }
+    final nextVer = req.version + 1;
+    _helpRequests[idx] = HelpRequestView(
+      id: req.id,
+      subjectKind: req.subjectKind,
+      subjectId: req.subjectId,
+      subjectLabel: req.subjectLabel,
+      category: req.category,
+      status: status,
+      version: nextVer,
+      isLocalPending: false,
+    );
+    return AdminResult(
+      resourceId: req.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleReviewTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    final taskId = (p['task_id'] as String?)?.trim() ?? '';
+    final resolveRequest = p['resolve_request'] == true;
+    final idx = _tasks.indexWhere((t) => t.id == taskId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Tugas tidak ditemukan.',
+      );
+    }
+    final task = _tasks[idx];
+    if (task.status != 'OUTCOME_RECORDED') {
+      throw AppFailure.validation(
+        code: 'TASK_NOT_READY_FOR_REVIEW',
+        userMessage: 'Hanya tugas dengan hasil tercatat yang dapat ditinjau.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        task.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi tugas berubah. Muat ulang sebelum meninjau.',
+      );
+    }
+    final nextVer = task.version + 1;
+    _tasks[idx] = TaskView(
+      id: task.id,
+      kind: task.kind,
+      subjectKind: task.subjectKind,
+      subjectId: task.subjectId,
+      subjectLabel: task.subjectLabel,
+      status: 'REVIEWED',
+      version: nextVer,
+      requestId: task.requestId,
+      assignedToMe: task.assignedToMe,
+      hasPendingLocalUpdate: false,
+    );
+    if (resolveRequest && task.requestId != null) {
+      final rIdx = _helpRequests.indexWhere((r) => r.id == task.requestId);
+      if (rIdx != -1) {
+        final req = _helpRequests[rIdx];
+        _helpRequests[rIdx] = HelpRequestView(
+          id: req.id,
+          subjectKind: req.subjectKind,
+          subjectId: req.subjectId,
+          subjectLabel: req.subjectLabel,
+          category: req.category,
+          status: 'RESOLVED',
+          version: req.version + 1,
+          isLocalPending: false,
+        );
+      }
+    }
+    return AdminResult(
+      resourceId: task.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
 
   WhereaboutsStatus? _mapVerifiedKind(String? kind) => switch (kind) {
     'VERIFIED_SHELTER' => WhereaboutsStatus.verifiedShelter,

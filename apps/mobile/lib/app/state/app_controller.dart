@@ -1045,6 +1045,111 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.02: Online coordinator task assignment / reassignment or proactive
+  /// outreach (FR08, FR14). Never requires a help request for outreach.
+  Future<AdminResult?> assignCoordinatorTask({
+    required String kind,
+    required String subjectKind,
+    required String subjectId,
+    required String subjectLabel,
+    required String assigneeMembershipId,
+    String? requestId,
+    String? existingTaskId,
+    String? reason,
+    int? expectedVersion,
+  }) async {
+    if (assigneeMembershipId.trim().isEmpty) {
+      _lastError = 'Pilih petugas relawan terlebih dahulu.';
+      notifyListeners();
+      return null;
+    }
+    if (kind == 'ASSISTANCE' &&
+        (requestId == null || requestId.trim().isEmpty)) {
+      _lastError = 'Penugasan bantuan wajib memilih permintaan warga terkait.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'kind': kind,
+      'subject_kind': subjectKind,
+      'subject_id': subjectId,
+      'subject_label': subjectLabel,
+      'assignee_membership_id': assigneeMembershipId.trim(),
+      'mode': activeAppMode.wireName,
+      if (_activeCycle != null) 'cycle_id': _activeCycle!.id,
+      if (_activeOperation != null) 'operation_id': _activeOperation!.id,
+      if (requestId != null && requestId.trim().isNotEmpty)
+        'request_id': requestId.trim(),
+      if (existingTaskId != null && existingTaskId.trim().isNotEmpty)
+        'task_id': existingTaskId.trim(),
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    };
+    return _runAdmin(
+      action: 'ASSIGN_TASK',
+      logicalKey: jsonEncode(['ASSIGN_TASK', expectedVersion, payload]),
+      expectedVersion: expectedVersion,
+      payload: payload,
+      fallbackError: 'Gagal menyimpan penugasan relawan.',
+    );
+  }
+
+  /// WBS 3.02: Explicit online coordinator resolution or cancellation of a help
+  /// request with CAS expectedVersion and audit reason (UI25, FR08).
+  Future<AdminResult?> resolveHelpRequest({
+    required HelpRequestView request,
+    required String status,
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      _lastError =
+          'Alasan penyelesaian atau pembatalan wajib diisi (1-240 karakter).';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'request_id': request.id,
+      'status': status,
+      'reason': cleanReason,
+      'mode': activeAppMode.wireName,
+    };
+    return _runAdmin(
+      action: 'RESOLVE_REQUEST',
+      logicalKey: jsonEncode(['RESOLVE_REQUEST', request.version, payload]),
+      expectedVersion: request.version,
+      payload: payload,
+      fallbackError: 'Gagal memperbarui status permintaan bantuan.',
+    );
+  }
+
+  /// WBS 3.02: Explicit online coordinator review of a field task withrecorded
+  /// outcome (UI25). Resolving any linked request remains opt-in.
+  Future<AdminResult?> reviewTaskOutcome({
+    required TaskView task,
+    bool resolveRequest = false,
+    String? reason,
+  }) async {
+    if (task.status != 'OUTCOME_RECORDED') {
+      _lastError =
+          'Hanya tugas yang sudah memiliki laporan hasil yang dapat ditinjau.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'task_id': task.id,
+      'resolve_request': resolveRequest,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'mode': activeAppMode.wireName,
+    };
+    return _runAdmin(
+      action: 'REVIEW_TASK',
+      logicalKey: jsonEncode(['REVIEW_TASK', task.version, payload]),
+      expectedVersion: task.version,
+      payload: payload,
+      fallbackError: 'Gagal meninjau hasil tugas.',
+    );
+  }
+
   @override
   void dispose() {
     for (final sub in _subscriptions) {

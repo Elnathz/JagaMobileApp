@@ -7,6 +7,7 @@ import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
+import 'coordinator_outreach_widgets.dart';
 
 class KoordinatorShell extends StatefulWidget {
   const KoordinatorShell({super.key, required this.controller});
@@ -158,63 +159,10 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
   );
 
   void _openHelpRequests() {
-    final controller = widget.controller;
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('Permintaan bantuan')),
-          body: AnimatedBuilder(
-            animation: controller,
-            builder: (context, _) {
-              final requests = controller.scopedHelpRequests.where(
-                (r) =>
-                    r.isLocalPending ||
-                    const {
-                      'OPEN',
-                      'ASSIGNED',
-                      'IN_PROGRESS',
-                    }.contains(r.status),
-              );
-              return ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  if (controller.isFixtureMode)
-                    const JagaSimulationBanner(compact: true),
-                  if (controller.isPrivateScopeLocked ||
-                      !controller.isAuthenticated)
-                    const Text('Daftar bantuan belum tersedia untuk akun ini.')
-                  else if (requests.isEmpty)
-                    const Text(
-                      'Tidak ada permintaan bantuan yang bisa ditampilkan.',
-                    )
-                  else
-                    for (final request in requests)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: JagaSectionCard(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                displayHouseholdCode(request.subjectLabel),
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                helpRequestStatusLabel(
-                                  request.status,
-                                  isLocalPending: request.isLocalPending,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                ],
-              );
-            },
-          ),
-        ),
+        builder: (_) =>
+            CoordinatorHelpAndTasksScreen(controller: widget.controller),
       ),
     );
   }
@@ -812,6 +760,7 @@ class _CoordinatorRosterTab extends StatefulWidget {
 
 class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
   final TextEditingController _searchCtrl = TextEditingController();
+  bool _showHouseholds = false;
   PriorityBand? _selectedBand;
   String? _selectedArea;
   String? _rosterFeedback;
@@ -958,7 +907,9 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
             controller: _searchCtrl,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              hintText: 'Cari nama warga, RT, atau kebutuhan',
+              hintText: _showHouseholds
+                  ? 'Cari nomor keluarga atau RT'
+                  : 'Cari nama warga, RT, atau kebutuhan',
               prefixIcon: const Icon(Icons.search),
               suffixIcon: _searchCtrl.text.isEmpty
                   ? null
@@ -973,82 +924,98 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
             ),
           ),
           const SizedBox(height: 12),
-          Builder(
-            builder: (context) {
-              final areaScoped = _selectedArea == null
-                  ? allResidents
-                  : allResidents
-                        .where((r) => r.areaLabel == _selectedArea)
-                        .toList();
-              int countBand(PriorityBand band) =>
-                  areaScoped.where((r) => r.priorityBand == band).length;
-              return _ScrollableFilterStrip(
-                key: const ValueKey('roster-filter-row'),
-                fadeColor: c.canvas,
-                children: [
-                  _buildNeutralFilterChip(
-                    context: context,
-                    chipKey: const ValueKey('roster-filter-all'),
-                    label: 'Semua (${areaScoped.length})',
-                    selected: _selectedBand == null,
-                    onSelected: () => setState(() => _selectedBand = null),
-                  ),
-                  _buildPriorityFilterChip(
-                    context: context,
-                    chipKey: const ValueKey('roster-filter-urgentReview'),
-                    band: PriorityBand.urgentReview,
-                    label:
-                        'Tinjau segera (${countBand(PriorityBand.urgentReview)})',
-                    selected: _selectedBand == PriorityBand.urgentReview,
-                    onSelected: () => setState(
-                      () => _selectedBand = PriorityBand.urgentReview,
-                    ),
-                  ),
-                  _buildPriorityFilterChip(
-                    context: context,
-                    chipKey: const ValueKey('roster-filter-unassessed'),
-                    band: PriorityBand.unassessed,
-                    label:
-                        'Belum dinilai (${countBand(PriorityBand.unassessed)})',
-                    selected: _selectedBand == PriorityBand.unassessed,
-                    onSelected: () =>
-                        setState(() => _selectedBand = PriorityBand.unassessed),
-                  ),
-                  _buildPriorityFilterChip(
-                    context: context,
-                    chipKey: const ValueKey('roster-filter-assistancePriority'),
-                    band: PriorityBand.assistancePriority,
-                    label:
-                        '${priorityLabel(PriorityBand.assistancePriority)} (${countBand(PriorityBand.assistancePriority)})',
-                    selected: _selectedBand == PriorityBand.assistancePriority,
-                    onSelected: () => setState(
-                      () => _selectedBand = PriorityBand.assistancePriority,
-                    ),
-                  ),
-                  _buildPriorityFilterChip(
-                    context: context,
-                    chipKey: const ValueKey('roster-filter-followUp'),
-                    band: PriorityBand.followUp,
-                    label:
-                        '${priorityLabel(PriorityBand.followUp)} (${countBand(PriorityBand.followUp)})',
-                    selected: _selectedBand == PriorityBand.followUp,
-                    onSelected: () =>
-                        setState(() => _selectedBand = PriorityBand.followUp),
-                  ),
-                  _buildPriorityFilterChip(
-                    context: context,
-                    chipKey: const ValueKey('roster-filter-routine'),
-                    band: PriorityBand.routine,
-                    label:
-                        '${priorityLabel(PriorityBand.routine)} (${countBand(PriorityBand.routine)})',
-                    selected: _selectedBand == PriorityBand.routine,
-                    onSelected: () =>
-                        setState(() => _selectedBand = PriorityBand.routine),
-                  ),
-                ],
-              );
-            },
+          SegmentedButton<bool>(
+            key: const ValueKey('roster-view-toggle'),
+            segments: const [
+              ButtonSegment<bool>(value: false, label: Text('Individu')),
+              ButtonSegment<bool>(value: true, label: Text('Keluarga')),
+            ],
+            selected: {_showHouseholds},
+            onSelectionChanged: (set) =>
+                setState(() => _showHouseholds = set.first),
           ),
+          const SizedBox(height: 12),
+          if (!_showHouseholds)
+            Builder(
+              builder: (context) {
+                final areaScoped = _selectedArea == null
+                    ? allResidents
+                    : allResidents
+                          .where((r) => r.areaLabel == _selectedArea)
+                          .toList();
+                int countBand(PriorityBand band) =>
+                    areaScoped.where((r) => r.priorityBand == band).length;
+                return _ScrollableFilterStrip(
+                  key: const ValueKey('roster-filter-row'),
+                  fadeColor: c.canvas,
+                  children: [
+                    _buildNeutralFilterChip(
+                      context: context,
+                      chipKey: const ValueKey('roster-filter-all'),
+                      label: 'Semua (${areaScoped.length})',
+                      selected: _selectedBand == null,
+                      onSelected: () => setState(() => _selectedBand = null),
+                    ),
+                    _buildPriorityFilterChip(
+                      context: context,
+                      chipKey: const ValueKey('roster-filter-urgentReview'),
+                      band: PriorityBand.urgentReview,
+                      label:
+                          'Tinjau segera (${countBand(PriorityBand.urgentReview)})',
+                      selected: _selectedBand == PriorityBand.urgentReview,
+                      onSelected: () => setState(
+                        () => _selectedBand = PriorityBand.urgentReview,
+                      ),
+                    ),
+                    _buildPriorityFilterChip(
+                      context: context,
+                      chipKey: const ValueKey('roster-filter-unassessed'),
+                      band: PriorityBand.unassessed,
+                      label:
+                          'Belum dinilai (${countBand(PriorityBand.unassessed)})',
+                      selected: _selectedBand == PriorityBand.unassessed,
+                      onSelected: () => setState(
+                        () => _selectedBand = PriorityBand.unassessed,
+                      ),
+                    ),
+                    _buildPriorityFilterChip(
+                      context: context,
+                      chipKey: const ValueKey(
+                        'roster-filter-assistancePriority',
+                      ),
+                      band: PriorityBand.assistancePriority,
+                      label:
+                          '${priorityLabel(PriorityBand.assistancePriority)} (${countBand(PriorityBand.assistancePriority)})',
+                      selected:
+                          _selectedBand == PriorityBand.assistancePriority,
+                      onSelected: () => setState(
+                        () => _selectedBand = PriorityBand.assistancePriority,
+                      ),
+                    ),
+                    _buildPriorityFilterChip(
+                      context: context,
+                      chipKey: const ValueKey('roster-filter-followUp'),
+                      band: PriorityBand.followUp,
+                      label:
+                          '${priorityLabel(PriorityBand.followUp)} (${countBand(PriorityBand.followUp)})',
+                      selected: _selectedBand == PriorityBand.followUp,
+                      onSelected: () =>
+                          setState(() => _selectedBand = PriorityBand.followUp),
+                    ),
+                    _buildPriorityFilterChip(
+                      context: context,
+                      chipKey: const ValueKey('roster-filter-routine'),
+                      band: PriorityBand.routine,
+                      label:
+                          '${priorityLabel(PriorityBand.routine)} (${countBand(PriorityBand.routine)})',
+                      selected: _selectedBand == PriorityBand.routine,
+                      onSelected: () =>
+                          setState(() => _selectedBand = PriorityBand.routine),
+                    ),
+                  ],
+                );
+              },
+            ),
           if (distinctAreas.length > 1) ...[
             const SizedBox(height: 10),
             Align(
@@ -1120,7 +1087,31 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
             ),
           ],
           const SizedBox(height: 14),
-          if (filtered.isEmpty)
+          if (_showHouseholds)
+            CoordinatorHouseholdsSection(
+              controller: controller,
+              households: controller.households.where((hh) {
+                if (_selectedArea != null && hh.areaLabel != _selectedArea) {
+                  return false;
+                }
+                if (query.isNotEmpty) {
+                  final hay =
+                      '${displayHouseholdCode(hh.localCode)} ${hh.localCode} ${hh.areaLabel}'
+                          .toLowerCase();
+                  if (!hay.contains(query)) return false;
+                }
+                return true;
+              }).toList(),
+              onManageResident: _openManageResidentSheet,
+              onFeedback: (msg) {
+                if (!mounted) return;
+                setState(() {
+                  _rosterFeedback = msg;
+                  _rosterError = null;
+                });
+              },
+            )
+          else if (filtered.isEmpty)
             JagaSectionCard(
               child: Text(
                 controller.isPrivateScopeLocked
@@ -1207,15 +1198,47 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
                       ],
                       if (controller.canManageRoster) ...[
                         const SizedBox(height: 10),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: OutlinedButton(
-                            key: ValueKey('roster-manage-${person.id}'),
-                            onPressed: controller.isBusy
-                                ? null
-                                : () => _openManageResidentSheet(person),
-                            child: const Text('Perbarui profil'),
-                          ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton(
+                              key: ValueKey('roster-manage-${person.id}'),
+                              onPressed: controller.isBusy
+                                  ? null
+                                  : () => _openManageResidentSheet(person),
+                              child: const Text('Perbarui profil'),
+                            ),
+                            if (person.whereabouts == WhereaboutsStatus.unknown)
+                              TextButton(
+                                key: ValueKey('roster-outreach-${person.id}'),
+                                onPressed: controller.isBusy
+                                    ? null
+                                    : () async {
+                                        final res =
+                                            await showCoordinatorAssignSheet(
+                                              context,
+                                              controller: controller,
+                                              kind: 'OUTREACH',
+                                              subjectKind: 'resident',
+                                              subjectId: person.id,
+                                              subjectLabel: person.displayName,
+                                              purposeLabel:
+                                                  'Pengecekan keberadaan warga',
+                                              defaultReason:
+                                                  'Keberadaan warga belum diverifikasi',
+                                            );
+                                        if (res != null && mounted) {
+                                          setState(() {
+                                            _rosterFeedback =
+                                                'Penugasan kunjungan untuk ${person.displayName} tersimpan.';
+                                            _rosterError = null;
+                                          });
+                                        }
+                                      },
+                                child: const Text('Tugaskan kunjungan'),
+                              ),
+                          ],
                         ),
                       ],
                     ],
