@@ -144,6 +144,13 @@ pub async fn list_contingency_journals(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+
     let rows = sqlx::query_as::<_, ContingencyJoinRow>(
         r#"
         SELECT
@@ -166,13 +173,30 @@ pub async fn list_contingency_journals(
         WHERE cj.community_id = $1
           AND ($2::text IS NULL OR cj.mode = $2)
           AND ($3::text IS NULL OR cj.status = $3)
+          AND (
+              $4::bool
+              OR cj.actor_id = $5
+              OR (
+                  $6::uuid IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1 FROM memberships m
+                      WHERE m.community_id = cj.community_id
+                        AND m.account_id = cj.actor_id
+                        AND m.area_id = $6
+                        AND m.active = TRUE
+                  )
+              )
+          )
         ORDER BY cj.created_at DESC
-        LIMIT $4
+        LIMIT $7
         "#,
     )
     .bind(member.community_id)
     .bind(mode.as_deref())
     .bind(status.as_deref())
+    .bind(is_desa_coord)
+    .bind(member.account_id)
+    .bind(rt_area_id)
     .bind(limit)
     .fetch_all(&state.db)
     .await?;
@@ -265,6 +289,58 @@ pub async fn map_contingency_journal(
         return Err(AppError::InvalidInput(format!(
             "Mode operasi ({op_mode}) tidak cocok dengan mode jurnal kontingensi ({mode})."
         )));
+    }
+
+    if !member.is_desa_coordinator() {
+        let journal_in_scope: bool = actor_id == member.account_id
+            || match member.area_id {
+                Some(rt_area) => {
+                    sqlx::query_scalar(
+                        r#"
+                    SELECT EXISTS(
+                        SELECT 1 FROM memberships m
+                        WHERE m.community_id = $1
+                          AND m.account_id = $2
+                          AND m.area_id = $3
+                          AND m.active = TRUE
+                    )
+                    "#,
+                    )
+                    .bind(member.community_id)
+                    .bind(actor_id)
+                    .bind(rt_area)
+                    .fetch_one(&mut *tx)
+                    .await?
+                }
+                None => false,
+            };
+        let has_op_grant = member
+            .has_scoped_capability_exec(
+                &mut *tx,
+                "contingency_record",
+                Some(&mode),
+                member.area_id,
+                None,
+                Some(req.operation_id),
+            )
+            .await?
+            || member
+                .has_scoped_capability_exec(
+                    &mut *tx,
+                    "manage_operation",
+                    Some(&mode),
+                    member.area_id,
+                    None,
+                    Some(req.operation_id),
+                )
+                .await?;
+        if !journal_in_scope || !has_op_grant {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak berwenang memetakan jurnal kontingensi untuk wilayah atau operasi ini."
+                    .to_string(),
+            ));
+        }
     }
 
     let mapping_id = Uuid::new_v4();
@@ -495,25 +571,87 @@ pub async fn list_review_cases(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+
     let cases = sqlx::query_as::<_, ReviewCaseRow>(
         r#"
         SELECT
-            id, community_id, mode, kind, subject_kind, subject_id, expected_version,
-            status, assigned_reviewer_id, disposition, disposition_reason,
-            correction_event_id, version, created_at, resolved_at
-        FROM review_cases
-        WHERE community_id = $1
-          AND ($2::text IS NULL OR mode = $2)
-          AND ($3::text IS NULL OR status = $3)
-          AND ($4::text IS NULL OR kind = $4)
-        ORDER BY created_at DESC
-        LIMIT $5
+            rc.id, rc.community_id, rc.mode, rc.kind, rc.subject_kind, rc.subject_id, rc.expected_version,
+            rc.status, rc.assigned_reviewer_id, rc.disposition, rc.disposition_reason,
+            rc.correction_event_id, rc.version, rc.created_at, rc.resolved_at
+        FROM review_cases rc
+        WHERE rc.community_id = $1
+          AND ($2::text IS NULL OR rc.mode = $2)
+          AND ($3::text IS NULL OR rc.status = $3)
+          AND ($4::text IS NULL OR rc.kind = $4)
+          AND (
+              $5::bool
+              OR rc.assigned_reviewer_id = $6
+              OR (
+                  $7::uuid IS NOT NULL
+                  AND (
+                      (
+                          rc.subject_kind = 'resident'
+                          AND EXISTS (
+                              SELECT 1 FROM residents r
+                              JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                              WHERE r.community_id = rc.community_id AND r.id = rc.subject_id AND h.area_id = $7
+                          )
+                      )
+                      OR (
+                          rc.subject_kind = 'household'
+                          AND EXISTS (
+                              SELECT 1 FROM households h
+                              WHERE h.community_id = rc.community_id AND h.id = rc.subject_id AND h.area_id = $7
+                          )
+                      )
+                      OR (
+                          rc.subject_kind = 'help_request'
+                          AND EXISTS (
+                              SELECT 1 FROM help_requests hr
+                              LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+                              LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+                              LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                              WHERE hr.community_id = rc.community_id AND hr.id = rc.subject_id AND COALESCE(h.area_id, h_res.area_id) = $7
+                          )
+                      )
+                      OR (
+                          rc.subject_kind = 'task'
+                          AND EXISTS (
+                              SELECT 1 FROM tasks t
+                              LEFT JOIN households h ON h.community_id = t.community_id AND h.id = t.household_id
+                              LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+                              LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                              WHERE t.community_id = rc.community_id AND t.id = rc.subject_id AND COALESCE(h.area_id, h_res.area_id) = $7
+                          )
+                      )
+                      OR (
+                          rc.subject_kind = 'person_operation_state'
+                          AND EXISTS (
+                              SELECT 1 FROM residents r
+                              JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                              WHERE r.community_id = rc.community_id AND r.id = rc.subject_id AND h.area_id = $7
+                          )
+                      )
+                  )
+              )
+          )
+        ORDER BY rc.created_at DESC
+        LIMIT $8
         "#,
     )
     .bind(member.community_id)
     .bind(mode.as_deref())
     .bind(status.as_deref())
     .bind(kind.as_deref())
+    .bind(is_desa_coord)
+    .bind(member.account_id)
+    .bind(rt_area_id)
     .bind(limit)
     .fetch_all(&state.db)
     .await?;
@@ -623,6 +761,59 @@ pub async fn resolve_review_case(
     let Some(case) = case else {
         return Err(AppError::NotFound);
     };
+
+    if !member.is_desa_coordinator() && case.assigned_reviewer_id != Some(member.account_id) {
+        let in_rt_scope: bool = match member.area_id {
+            Some(rt_area) => {
+                sqlx::query_scalar(
+                    r#"
+                    SELECT
+                        ($2 = 'resident' AND EXISTS (
+                            SELECT 1 FROM residents r
+                            JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                            WHERE r.community_id = $1 AND r.id = $3 AND h.area_id = $4
+                        ))
+                        OR ($2 = 'household' AND EXISTS (
+                            SELECT 1 FROM households h
+                            WHERE h.community_id = $1 AND h.id = $3 AND h.area_id = $4
+                        ))
+                        OR ($2 = 'help_request' AND EXISTS (
+                            SELECT 1 FROM help_requests hr
+                            LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+                            LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+                            LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                            WHERE hr.community_id = $1 AND hr.id = $3 AND COALESCE(h.area_id, h_res.area_id) = $4
+                        ))
+                        OR ($2 = 'task' AND EXISTS (
+                            SELECT 1 FROM tasks t
+                            LEFT JOIN households h ON h.community_id = t.community_id AND h.id = t.household_id
+                            LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+                            LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                            WHERE t.community_id = $1 AND t.id = $3 AND COALESCE(h.area_id, h_res.area_id) = $4
+                        ))
+                        OR ($2 = 'person_operation_state' AND EXISTS (
+                            SELECT 1 FROM residents r
+                            JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                            WHERE r.community_id = $1 AND r.id = $3 AND h.area_id = $4
+                        ))
+                    "#,
+                )
+                .bind(member.community_id)
+                .bind(&case.subject_kind)
+                .bind(case.subject_id)
+                .bind(rt_area)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+            None => false,
+        };
+        if !in_rt_scope {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak berwenang menyelesaikan review case di luar wilayah Anda.".to_string(),
+            ));
+        }
+    }
 
     if let Some(expected_ver) = req.version {
         if expected_ver != case.version {
@@ -1019,27 +1210,49 @@ pub async fn list_handovers(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+
     let rows = sqlx::query_as::<_, HandoverRow>(
         r#"
         SELECT
-            id, community_id, operation_id, site_id,
-            outgoing_actor_id, incoming_actor_id,
-            pending_manifest, unresolved_case_ids,
-            status, created_at, acknowledged_at
-        FROM handovers
-        WHERE community_id = $1
-          AND ($2::text IS NULL OR status = $2)
-          AND ($3::uuid IS NULL OR operation_id = $3)
-          AND ($4 = 'coordinator' OR outgoing_actor_id = $5 OR incoming_actor_id = $5)
-        ORDER BY created_at DESC
-        LIMIT $6
+            h.id, h.community_id, h.operation_id, h.site_id,
+            h.outgoing_actor_id, h.incoming_actor_id,
+            h.pending_manifest, h.unresolved_case_ids,
+            h.status, h.created_at, h.acknowledged_at
+        FROM handovers h
+        WHERE h.community_id = $1
+          AND ($2::text IS NULL OR h.status = $2)
+          AND ($3::uuid IS NULL OR h.operation_id = $3)
+          AND (
+              $4::bool
+              OR h.outgoing_actor_id = $5
+              OR h.incoming_actor_id = $5
+              OR (
+                  $6::uuid IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1 FROM memberships m
+                      WHERE m.community_id = h.community_id
+                        AND m.account_id = h.outgoing_actor_id
+                        AND m.area_id = $6
+                        AND m.active = TRUE
+                  )
+              )
+          )
+        ORDER BY h.created_at DESC
+        LIMIT $7
         "#,
     )
     .bind(member.community_id)
     .bind(status.as_deref())
     .bind(query.operation_id)
-    .bind(&member.role)
+    .bind(is_desa_coord)
     .bind(member.account_id)
+    .bind(rt_area_id)
     .bind(limit)
     .fetch_all(&state.db)
     .await?;
@@ -1177,6 +1390,115 @@ pub async fn create_handover(
             return Err(AppError::Forbidden(
                 "FORBIDDEN",
                 "Tidak berwenang membuat handover untuk operasi atau posko ini.".to_string(),
+            ));
+        }
+    }
+
+    for &case_id in &req.unresolved_case_ids {
+        let rt_area_id = if member.is_rt_coordinator() {
+            member.area_id
+        } else {
+            None
+        };
+        let valid_case: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM recovery_cases rc
+                WHERE rc.community_id = $1
+                  AND rc.mode = $2
+                  AND rc.id = $3
+                  AND ($4::UUID IS NULL OR rc.source_operation_id = $4)
+                  AND (
+                      $5::BOOL
+                      OR ($6::UUID IS NOT NULL AND rc.area_id = $6)
+                      OR rc.assignee_membership_id = $7
+                      OR EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = rc.community_id
+                            AND g.membership_id = $7
+                            AND g.mode = rc.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+                            AND (g.area_id IS NULL OR g.area_id = rc.area_id)
+                            AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    WHERE ss.community_id = rc.community_id
+                                      AND ss.operation_id = rc.source_operation_id
+                                      AND ss.site_id = g.site_id
+                                      AND (
+                                          (rc.subject_kind = 'resident' AND ss.resident_id = rc.subject_id)
+                                          OR (
+                                              rc.subject_kind = 'household'
+                                              AND EXISTS (
+                                                  SELECT 1 FROM residents r
+                                                  WHERE r.community_id = rc.community_id
+                                                    AND r.id = ss.resident_id
+                                                    AND r.household_id = rc.subject_id
+                                              )
+                                          )
+                                      )
+                                )
+                            )
+                      )
+                  )
+            )
+            OR EXISTS(
+                SELECT 1 FROM followup_cases fc
+                WHERE fc.community_id = $1
+                  AND fc.mode = $2
+                  AND fc.id = $3
+                  AND ($4::UUID IS NULL OR fc.context_id = $4)
+                  AND (
+                      $5::BOOL
+                      OR fc.pic_membership_id = $7
+                      OR (
+                          $6::UUID IS NOT NULL
+                          AND (
+                              (fc.subject_kind = 'resident' AND EXISTS (SELECT 1 FROM residents r JOIN households h ON h.id = r.household_id WHERE r.id = fc.subject_id AND h.area_id = $6))
+                              OR (fc.subject_kind = 'household' AND EXISTS (SELECT 1 FROM households h WHERE h.id = fc.subject_id AND h.area_id = $6))
+                          )
+                      )
+                  )
+            )
+            OR EXISTS(
+                SELECT 1 FROM review_cases rev
+                WHERE rev.community_id = $1
+                  AND rev.mode = $2
+                  AND rev.id = $3
+                  AND (
+                      $5::BOOL
+                      OR rev.assigned_reviewer_id = $8
+                      OR (
+                          $6::UUID IS NOT NULL
+                          AND (
+                              (rev.subject_kind = 'resident' AND EXISTS (SELECT 1 FROM residents r JOIN households h ON h.id = r.household_id WHERE r.id = rev.subject_id AND h.area_id = $6))
+                              OR (rev.subject_kind = 'household' AND EXISTS (SELECT 1 FROM households h WHERE h.id = rev.subject_id AND h.area_id = $6))
+                          )
+                      )
+                  )
+            )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(case_id)
+        .bind(req.operation_id)
+        .bind(member.is_desa_coordinator())
+        .bind(rt_area_id)
+        .bind(member.membership_id)
+        .bind(member.account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if !valid_case {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "unresolved_case_ids mengandung kasus di luar scope handover atau tidak ditemukan."
+                    .to_string(),
             ));
         }
     }

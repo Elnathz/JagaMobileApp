@@ -2199,8 +2199,8 @@ async fn handle_whereabouts_reported(
     ))
 }
 
-fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
-    if raw.is_empty() || raw.len() > 64 {
+pub fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
+    if raw.len() < 3 || raw.len() > 64 {
         return false;
     }
     if !raw
@@ -2209,11 +2209,14 @@ fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
     {
         return false;
     }
-    // Reject bare long numeric strings (e.g., phone numbers or NIK)
-    if raw.chars().all(|c| c.is_ascii_digit()) && raw.len() >= 6 {
-        return false;
-    }
-    true
+    // Must be a structured opaque code with at least one delimiter (e.g. `ev-01`, `doc:ref-1`)
+    // and at least one ASCII letter so single words ("Siti") and phone numbers ("0812-3456") fail.
+    let has_delimiter = raw.contains('-') || raw.contains('_') || raw.contains(':');
+    let has_alpha = raw.chars().any(|c| c.is_ascii_alphabetic());
+    let valid_segments = raw
+        .split(['-', '_', ':'])
+        .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric()));
+    has_delimiter && has_alpha && valid_segments
 }
 
 async fn handle_whereabouts_verified(

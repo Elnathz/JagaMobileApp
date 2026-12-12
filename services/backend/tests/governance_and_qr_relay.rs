@@ -1203,6 +1203,27 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .await
     .unwrap();
 
+    let pa_rule_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO priority_rule_sets (id, community_id, rule_version, status, effective_at, rules) VALUES ($1, $2, 'v1-boot', 'approved', NOW(), '{}'::jsonb)",
+    )
+    .bind(pa_rule_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let pa_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ASSISTANCE_PRIORITY', ARRAY['elderly'], FALSE, 'staff_verified')",
+    )
+    .bind(pa_id)
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(pa_rule_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
     // Bootstrap empty client
     let (st, boot_body) = send_req(
         &app,
@@ -1221,8 +1242,11 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     assert!(!snap["households"].as_array().unwrap().is_empty());
     assert!(!snap["cycles"].as_array().unwrap().is_empty());
     assert!(!snap["operations"].as_array().unwrap().is_empty());
+    assert!(!snap["operation_targets"].as_array().unwrap().is_empty());
     assert!(!snap["sites"].as_array().unwrap().is_empty());
     assert!(!snap["residents"].as_array().unwrap().is_empty());
+    assert_eq!(snap["priority_assessments"].as_array().unwrap().len(), 1);
+    assert_eq!(snap["priority_assessments"][0]["id"], pa_id.to_string());
     assert_eq!(snap["acknowledgements"].as_array().unwrap().len(), 1);
     assert_eq!(snap["acknowledgements"][0]["id"], ack_id.to_string());
     assert!(!snap["person_operation_state"]
@@ -2072,6 +2096,240 @@ async fn conflict_resolution_requires_evidence_and_handover_requires_scoped_gran
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "handover ok: {ho_ok}");
+
+    // 4. Handover with out-of-scope unresolved_case_ids (recovery_case in RT03) -> 403
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 HO', TRUE)",
+    )
+    .bind(rt03_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-HO-001', TRUE)",
+    )
+    .bind(hh03_id)
+    .bind(fix.community_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 HO', 'ADULT', TRUE)",
+    )
+    .bind(res_rt03)
+    .bind(fix.community_id)
+    .bind(hh03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let rt03_rec_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO recovery_cases (id, community_id, mode, source_operation_id, subject_kind, subject_id, area_id, subject_ref, category, status, created_by) VALUES ($1, $2, 'operational', $3, 'resident', $4, $5, 'res:rt03', 'mobility', 'OPEN', $6)",
+    )
+    .bind(rt03_rec_id)
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(res_rt03)
+    .bind(rt03_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, ho_bad_case) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&vol_granted.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [],
+            "unresolved_case_ids": [rt03_rec_id],
+            "notes": "Bawa kasus RT03"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "handover bad case: {ho_bad_case}"
+    );
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn rt_coordinator_cannot_access_cross_area_reviews_journals_or_handovers() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 Gov', TRUE)",
+    )
+    .bind(rt03_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-GOV-001', TRUE)",
+    )
+    .bind(hh03_id)
+    .bind(fix.community_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 Gov', 'ADULT', TRUE)",
+    )
+    .bind(res_rt03)
+    .bind(fix.community_id)
+    .bind(hh03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let rt01_acc = Uuid::new_v4();
+    let rt03_acc = Uuid::new_v4();
+    for (uname, acc_id, area_id) in [
+        ("rt01_gov_scope", rt01_acc, rt01_id),
+        ("rt03_gov_scope", rt03_acc, rt03_id),
+    ] {
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc_id)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'coordinator', $4, TRUE)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(acc_id)
+        .bind(fix.community_id)
+        .bind(area_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    let rt01_dev = login_and_provision(&app, "rt01_gov_scope", pw, 181).await;
+
+    // Seed RT03 review_case, contingency_journal, and handover
+    let rc_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, status) VALUES ($1, $2, 'operational', 'whereabouts_conflict', 'resident', $3, 'OPEN')",
+    )
+    .bind(rc_rt03)
+    .bind(fix.community_id)
+    .bind(res_rt03)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let j_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO contingency_journals (id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status) VALUES ($1, $2, 'operational', 'SK-RT03', 'BPBD', NOW(), $3, 'PROVISIONAL')",
+    )
+    .bind(j_rt03)
+    .bind(fix.community_id)
+    .bind(rt03_acc)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let ho_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO handovers (id, community_id, operation_id, site_id, outgoing_actor_id, incoming_actor_id, pending_manifest, unresolved_case_ids, status) VALUES ($1, $2, $3, $4, $5, $6, '[]'::jsonb, '{}', 'PENDING')",
+    )
+    .bind(ho_rt03)
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(fix.site_a)
+    .bind(rt03_acc)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // RT01 cannot list or resolve RT03 review_case
+    let (st, rev_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/reviews?mode=operational",
+        Some(&rt01_dev.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rev_list["data"].as_array().unwrap().len(), 0);
+
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{rc_rt03}/resolve"),
+        Some(&rt01_dev.access_token),
+        Some(json!({ "disposition": "accept_selected", "reason": "Lintas RT" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // RT01 cannot list or map RT03 contingency_journal
+    let (st, j_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/contingency?mode=operational",
+        Some(&rt01_dev.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j_list["data"].as_array().unwrap().len(), 0);
+
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/contingency/{j_rt03}/map"),
+        Some(&rt01_dev.access_token),
+        Some(json!({ "operation_id": fix.op_id, "reason": "Lintas RT" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // RT01 cannot list RT03 handover
+    let (st, ho_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/handovers",
+        Some(&rt01_dev.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ho_list["data"].as_array().unwrap().len(), 0);
 
     temp.cleanup().await;
 }

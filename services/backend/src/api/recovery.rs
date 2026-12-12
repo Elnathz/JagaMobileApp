@@ -502,6 +502,27 @@ pub async fn list_recovery_cases(
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
                             AND (g.area_id IS NULL OR g.area_id = rc.area_id)
                             AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    WHERE ss.community_id = rc.community_id
+                                      AND ss.operation_id = rc.source_operation_id
+                                      AND ss.site_id = g.site_id
+                                      AND (
+                                          (rc.subject_kind = 'resident' AND ss.resident_id = rc.subject_id)
+                                          OR (
+                                              rc.subject_kind = 'household'
+                                              AND EXISTS (
+                                                  SELECT 1 FROM residents r
+                                                  WHERE r.community_id = rc.community_id
+                                                    AND r.id = ss.resident_id
+                                                    AND r.household_id = rc.subject_id
+                                              )
+                                          )
+                                      )
+                                )
+                            )
                       )
                   )
               )
@@ -894,10 +915,11 @@ pub async fn act_on_recovery_case(
         .map(ToString::to_string);
     if evidence_ref
         .as_deref()
-        .is_some_and(|e| e.chars().count() > 128)
+        .is_some_and(|e| !crate::api::sync::is_valid_opaque_evidence_ref(e))
     {
         return Err(AppError::InvalidInput(
-            "evidence_ref maksimal 128 karakter.".to_string(),
+            "evidence_ref harus berupa kode opaque terstruktur (mis. ba-serah-terima-01) tanpa PII."
+                .to_string(),
         ));
     }
     let next_review_at = match req

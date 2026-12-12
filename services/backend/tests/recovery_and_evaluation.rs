@@ -1054,5 +1054,88 @@ async fn recovery_cases_list_isolates_residents_and_carryover_validates_help_rel
         "mismatched carry-over: {bad_carry}"
     );
 
+    // Volunteer with site-scoped grant (no stays at that site) sees 0 recovery cases
+    let site_only_id = Uuid::new_v4();
+    let vol_site_acc = Uuid::new_v4();
+    let vol_site_mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko Terbatas', 'open', 20, TRUE, 'test')",
+    )
+    .bind(site_only_id)
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_site_only_rec', $2, FALSE)",
+    )
+    .bind(vol_site_acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'volunteer', TRUE)",
+    )
+    .bind(vol_site_mem)
+    .bind(vol_site_acc)
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(vol_site_mem)
+    .bind(site_only_id)
+    .bind(desa_acc_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (_, vol_site_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "vol_site_only_rec", "password": pw })),
+    )
+    .await;
+    let vol_site_tok = vol_site_login["data"]["access_token"].as_str().unwrap();
+    let (st, site_rec_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/recovery/cases?mode=operational",
+        Some(vol_site_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(site_rec_list["data"]["items"].as_array().unwrap().len(), 0);
+
+    // Recovery action rejects PII / single-word evidence_ref
+    let c1_id = c1["data"]["case_id"].as_str().unwrap();
+    for bad_ev in ["Siti", "081234567890", "Budi Santoso"] {
+        let (st, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/v1/recovery/cases/{c1_id}/actions"),
+            Some(desa_tok),
+            Some(json!({
+                "expected_version": 1,
+                "action": "START",
+                "reason": "Mulai tindak lanjut",
+                "evidence_ref": bad_ev
+            })),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422 for bad evidence_ref '{bad_ev}'"
+        );
+    }
+
     temp.cleanup().await;
 }

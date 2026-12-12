@@ -811,8 +811,10 @@ pub struct BootstrapSnapshotDto {
     pub cycles: Vec<serde_json::Value>,
     pub acknowledgements: Vec<serde_json::Value>,
     pub operations: Vec<serde_json::Value>,
+    pub operation_targets: Vec<serde_json::Value>,
     pub sites: Vec<serde_json::Value>,
     pub residents: Vec<serde_json::Value>,
+    pub priority_assessments: Vec<serde_json::Value>,
     pub person_operation_state: Vec<serde_json::Value>,
     pub visitors: Vec<serde_json::Value>,
     pub help_requests: Vec<serde_json::Value>,
@@ -2080,6 +2082,194 @@ pub async fn get_bootstrap(
         Vec::new()
     };
 
+    let operation_targets: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'community_id', ot.community_id,
+            'operation_id', ot.operation_id,
+            'resident_id', ot.resident_id,
+            'household_id_snapshot', ot.household_id_snapshot,
+            'area_id_snapshot', ot.area_id_snapshot,
+            'in_initial_snapshot', ot.in_initial_snapshot,
+            'excluded_at', ot.excluded_at
+        )
+        FROM operation_targets ot
+        JOIN operations o ON o.community_id = ot.community_id AND o.id = ot.operation_id
+        WHERE ot.community_id = $1
+          AND o.mode = $2
+          AND (
+              $3::BOOL
+              OR ($4::UUID IS NOT NULL AND ot.area_id_snapshot = $4)
+              OR (
+                  $5::BOOL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = ot.community_id
+                            AND g.membership_id = $7
+                            AND g.mode = o.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
+                            AND ($6::UUID IS NULL OR ot.area_id_snapshot = $6)
+                            AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
+                            AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    WHERE ss.community_id = ot.community_id
+                                      AND ss.operation_id = ot.operation_id
+                                      AND ss.resident_id = ot.resident_id
+                                      AND ss.site_id = g.site_id
+                                )
+                            )
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = ot.community_id
+                            AND t.operation_id = ot.operation_id
+                            AND t.assignee_membership_id = $7
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                            AND (t.resident_id = ot.resident_id OR t.household_id = ot.household_id_snapshot)
+                      )
+                  )
+              )
+              OR (
+                  NOT $3::BOOL AND $4::UUID IS NULL AND NOT $5::BOOL
+                  AND (
+                      ot.household_id_snapshot = $8
+                      OR EXISTS (
+                          SELECT 1 FROM account_subjects asub
+                          WHERE asub.community_id = ot.community_id
+                            AND asub.membership_id = $7
+                            AND asub.revoked_at IS NULL
+                            AND (asub.household_id = ot.household_id_snapshot OR asub.resident_id = ot.resident_id)
+                      )
+                  )
+              )
+          )
+        ORDER BY ot.operation_id ASC, ot.resident_id ASC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(&mode)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.area_id)
+    .bind(member.membership_id)
+    .bind(member.household_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let priority_assessments: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT jsonb_build_object(
+            'id', pa.id,
+            'resident_id', pa.resident_id,
+            'rule_version', rs.rule_version,
+            'band', pa.band,
+            'computed_band', pa.computed_band,
+            'reason_codes', pa.reason_codes,
+            'is_override', pa.is_override,
+            'override_reason', pa.override_reason,
+            'override_expires_at', pa.override_expires_at,
+            'assessed_at', pa.assessed_at
+        )
+        FROM priority_assessments pa
+        JOIN priority_rule_sets rs ON rs.id = pa.rule_set_id
+        JOIN residents r ON r.community_id = pa.community_id AND r.id = pa.resident_id
+        JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+        WHERE pa.community_id = $1
+          AND pa.superseded_at IS NULL
+          AND (
+              $2::BOOL
+              OR ($3::UUID IS NOT NULL AND h.area_id = $3)
+              OR (
+                  $4::BOOL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = r.community_id
+                            AND g.membership_id = $6
+                            AND g.mode = $7
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_sites', 'manage_operation')
+                            AND ($5::UUID IS NULL OR h.area_id = $5)
+                            AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                            AND (
+                                g.operation_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM operation_targets ot
+                                    JOIN operations o ON o.community_id = ot.community_id AND o.id = ot.operation_id
+                                    WHERE ot.community_id = r.community_id
+                                      AND o.mode = $7
+                                      AND ot.operation_id = g.operation_id
+                                      AND ot.resident_id = r.id
+                                      AND ot.excluded_at IS NULL
+                                )
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    JOIN operations o ON o.community_id = ss.community_id AND o.id = ss.operation_id
+                                    WHERE ss.community_id = r.community_id
+                                      AND o.mode = $7
+                                      AND ss.operation_id = g.operation_id
+                                      AND ss.resident_id = r.id
+                                )
+                            )
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    JOIN operations o ON o.community_id = ss.community_id AND o.id = ss.operation_id
+                                    WHERE ss.community_id = r.community_id
+                                      AND o.mode = $7
+                                      AND ss.resident_id = r.id
+                                      AND ss.site_id = g.site_id
+                                      AND (g.operation_id IS NULL OR ss.operation_id = g.operation_id)
+                                )
+                            )
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM tasks t
+                          WHERE t.community_id = r.community_id
+                            AND t.mode = $7
+                            AND t.assignee_membership_id = $6
+                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                            AND (t.resident_id = r.id OR t.household_id = r.household_id)
+                      )
+                  )
+              )
+              OR (
+                  NOT $2::BOOL AND $3::UUID IS NULL AND NOT $4::BOOL
+                  AND (
+                      r.household_id = $8
+                      OR EXISTS (
+                          SELECT 1 FROM account_subjects asub
+                          WHERE asub.community_id = r.community_id
+                            AND asub.membership_id = $6
+                            AND asub.revoked_at IS NULL
+                            AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                      )
+                  )
+              )
+          )
+        ORDER BY pa.assessed_at DESC, pa.id DESC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.area_id)
+    .bind(member.membership_id)
+    .bind(&mode)
+    .bind(member.household_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     tx.commit().await?;
 
     let cursor = encode_cursor(&mode, epoch, member.scope_epoch, last_seq);
@@ -2117,8 +2307,10 @@ pub async fn get_bootstrap(
                     cycles,
                     acknowledgements,
                     operations,
+                    operation_targets,
                     sites,
                     residents,
+                    priority_assessments,
                     person_operation_state,
                     visitors,
                     help_requests,
