@@ -820,3 +820,239 @@ async fn recovery_case_history_enforces_rt_area_and_assignee_scope() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn recovery_cases_list_isolates_residents_and_carryover_validates_help_relation() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let rt03_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res1_id = Uuid::new_v4();
+    let res3_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas Resident Scope', TRUE)",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for (aid, label) in [(rt01_id, "RT 01"), (rt03_id, "RT 03")] {
+        sqlx::query(
+            "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', $3, TRUE)",
+        )
+        .bind(aid)
+        .bind(community_id)
+        .bind(label)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, 'operational')")
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (hid, aid, code) in [
+        (hh01_id, rt01_id, "RT01-001"),
+        (hh03_id, rt03_id, "RT03-001"),
+    ] {
+        sqlx::query(
+            "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, $4, TRUE)",
+        )
+        .bind(hid)
+        .bind(community_id)
+        .bind(aid)
+        .bind(code)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    for (rid, hid, name) in [
+        (res1_id, hh01_id, "Warga Satu"),
+        (res3_id, hh03_id, "Warga Tiga"),
+    ] {
+        sqlx::query(
+            "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ADULT', TRUE)",
+        )
+        .bind(rid)
+        .bind(community_id)
+        .bind(hid)
+        .bind(name)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut tokens = Vec::new();
+    let mut desa_acc_id = Uuid::nil();
+    for (uname, role, area, hh) in [
+        ("desa_res_scope", "coordinator", None, None),
+        ("vol_no_scope", "volunteer", Some(rt01_id), None),
+        ("warga_rt01", "resident", Some(rt01_id), Some(hh01_id)),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        if uname == "desa_res_scope" {
+            desa_acc_id = acc_id;
+        }
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc_id)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
+        )
+        .bind(mem_id)
+        .bind(acc_id)
+        .bind(community_id)
+        .bind(role)
+        .bind(area)
+        .bind(hh)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+        let (st, login) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "login {uname}: {login}");
+        tokens.push(login["data"]["access_token"].as_str().unwrap().to_string());
+    }
+    let desa_tok = &tokens[0];
+    let vol_tok = &tokens[1];
+    let warga_tok = &tokens[2];
+
+    let volcano_id = Uuid::new_v4();
+    let op_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-res-01', 'fixture', 'Gunung Res')",
+    )
+    .bind(volcano_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, 'operational', $3, 'SK-RES-01', 'BPBD', NOW(), 'CLOSED', $4)",
+    )
+    .bind(op_id)
+    .bind(community_id)
+    .bind(volcano_id)
+    .bind(desa_acc_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Create 1 case for res1 (warga_rt01's household) and 1 case for res3 (other household)
+    let (st, c1) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(desa_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "original_help_id": null,
+            "subject_kind": "resident",
+            "subject_id": res1_id,
+            "category": "mobility"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "c1: {c1}");
+
+    let (st, c3) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(desa_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "original_help_id": null,
+            "subject_kind": "resident",
+            "subject_id": res3_id,
+            "category": "transport"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "c3: {c3}");
+
+    // Resident is forbidden from staff recovery case list -> 403
+    let (st, res_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/recovery/cases?mode=operational",
+        Some(warga_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "warga list: {res_list}");
+
+    // Volunteer without grant/assignment sees 0 cases (no area bypass)
+    let (st, vol_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/recovery/cases?mode=operational",
+        Some(vol_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol list: {vol_list}");
+    assert_eq!(vol_list["data"]["items"].as_array().unwrap().len(), 0);
+
+    // Carry-over with mismatched help_request (belongs to res3/RT03, not res1/RT01) -> 400
+    let hr_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'escort', 'OPEN', $5, $6)",
+    )
+    .bind(hr_rt03)
+    .bind(community_id)
+    .bind(res3_id)
+    .bind(op_id)
+    .bind(desa_acc_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, bad_carry) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(desa_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "original_help_id": hr_rt03,
+            "subject_kind": "resident",
+            "subject_id": res1_id,
+            "category": "mobility"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "mismatched carry-over: {bad_carry}"
+    );
+
+    temp.cleanup().await;
+}

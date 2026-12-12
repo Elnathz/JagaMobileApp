@@ -1365,3 +1365,246 @@ async fn operation_stays_enforces_rt_area_and_volunteer_grant_scope() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let rt01_acc = Uuid::new_v4();
+    let rt01_mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'rt01_grant_chk', $2, FALSE)",
+    )
+    .bind(rt01_acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'coordinator', $4, TRUE)",
+    )
+    .bind(rt01_mem)
+    .bind(rt01_acc)
+    .bind(fix.community_id)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (_, s_a) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Grant Check",
+            "state": "open",
+            "capacity": 40,
+            "public_visible": true
+        })),
+    )
+    .await;
+    let site_a = Uuid::parse_str(s_a["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (_, op_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/operations",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "mode": "operational",
+            "volcano_id": fix.volcano_id,
+            "authority_ref": "SK-RT-GRANT",
+            "authority_source": "BPBD",
+            "authority_issued_at": "2026-12-11T09:00:00Z",
+            "target_person_ids": [fix.res_rt01],
+            "site_ids": [site_a]
+        })),
+    )
+    .await;
+    let op_id = Uuid::parse_str(op_res["data"]["id"].as_str().unwrap()).unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/open"),
+        Some(&fix.coord.access_token),
+        Some(json!({ "expected_version": 1, "reason": "Mulai" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 1. RT01 coordinator WITHOUT verify_whereabouts grant -> FORBIDDEN
+    let rt01_dev = login_and_provision(&app, "rt01_grant_chk", pw, 91).await;
+    let ev_no_grant = rt01_dev.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "cycle_id": null,
+        "report_version_id": null,
+        "operation_id": op_id,
+        "journal_id": null,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": rfc3339_offset(1),
+        "expected_version": 1,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": site_a,
+            "method": "officer_physical",
+            "evidence_ref": "ev-01"
+        }
+    }));
+    let (st, res_no_grant) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_dev.access_token),
+        Some(json!({ "events": [ev_no_grant] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res_no_grant["data"]["receipts"][0]["code"], "FORBIDDEN");
+
+    // 2. Grant verify_whereabouts to RT01 coordinator and re-provision
+    let (st, g_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": rt01_mem,
+            "capability": "verify_whereabouts",
+            "area_id": rt01_id,
+            "site_id": site_a,
+            "operation_id": op_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "grant rt01: {g_resp}");
+    let rt01_granted = login_and_provision(&app, "rt01_grant_chk", pw, 92).await;
+
+    // 3. Reject PII in evidence_ref (name with space & phone number)
+    for bad_ref in ["Budi Santoso", "081234567890"] {
+        let ev_pii = rt01_granted.sign_event(json!({
+            "schema_version": 2,
+            "event_id": Uuid::new_v4(),
+            "type": "WHEREABOUTS_VERIFIED",
+            "community_id": fix.community_id,
+            "mode": "operational",
+            "cycle_id": null,
+            "report_version_id": null,
+            "operation_id": op_id,
+            "journal_id": null,
+            "subject_kind": "resident",
+            "subject_id": fix.res_rt01,
+            "occurred_at": rfc3339_offset(2),
+            "expected_version": 1,
+            "payload": {
+                "verified_kind": "VERIFIED_SHELTER",
+                "site_id": site_a,
+                "method": "officer_physical",
+                "evidence_ref": bad_ref
+            }
+        }));
+        let (st, res_pii) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/sync/events",
+            Some(&rt01_granted.access_token),
+            Some(json!({ "events": [ev_pii] })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            res_pii["data"]["receipts"][0]["code"],
+            "INVALID_EVIDENCE_REF"
+        );
+    }
+
+    // 4. Valid opaque evidence_ref succeeds with grant, and STAY_CHECKED_OUT succeeds
+    let ev_ok = rt01_granted.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "WHEREABOUTS_VERIFIED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "cycle_id": null,
+        "report_version_id": null,
+        "operation_id": op_id,
+        "journal_id": null,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": rfc3339_offset(3),
+        "expected_version": 1,
+        "payload": {
+            "verified_kind": "VERIFIED_SHELTER",
+            "site_id": site_a,
+            "method": "officer_physical",
+            "evidence_ref": "ev-posko-001"
+        }
+    }));
+    let (st, res_ok) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_granted.access_token),
+        Some(json!({ "events": [ev_ok] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        res_ok["data"]["receipts"][0]["code"],
+        "WHEREABOUTS_VERIFIED"
+    );
+
+    let ev_co_pii = rt01_granted.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "STAY_CHECKED_OUT",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "cycle_id": null,
+        "report_version_id": null,
+        "operation_id": op_id,
+        "journal_id": null,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": rfc3339_offset(4),
+        "expected_version": 2,
+        "payload": {
+            "site_id": site_a,
+            "evidence_ref": "Siti Aminah"
+        }
+    }));
+    let (st, res_co_pii) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_granted.access_token),
+        Some(json!({ "events": [ev_co_pii] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        res_co_pii["data"]["receipts"][0]["code"],
+        "INVALID_EVIDENCE_REF"
+    );
+
+    temp.cleanup().await;
+}

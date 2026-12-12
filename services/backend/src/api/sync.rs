@@ -2199,6 +2199,23 @@ async fn handle_whereabouts_reported(
     ))
 }
 
+fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 64 {
+        return false;
+    }
+    if !raw
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+    {
+        return false;
+    }
+    // Reject bare long numeric strings (e.g., phone numbers or NIK)
+    if raw.chars().all(|c| c.is_ascii_digit()) && raw.len() >= 6 {
+        return false;
+    }
+    true
+}
+
 async fn handle_whereabouts_verified(
     tx: &mut Transaction<'_, Postgres>,
     member: &ActiveMember,
@@ -2231,7 +2248,7 @@ async fn handle_whereabouts_verified(
     if payload
         .evidence_ref
         .as_deref()
-        .is_some_and(|r| r.chars().count() > 64)
+        .is_some_and(|r| !is_valid_opaque_evidence_ref(r))
     {
         return Ok(EventOutcome::rejected("INVALID_EVIDENCE_REF"));
     }
@@ -2257,10 +2274,10 @@ async fn handle_whereabouts_verified(
             Err(rej) => return Ok(rej),
         };
 
-    // Residents can NEVER verify arrivals or departures; require coordinator or verify_whereabouts grant.
+    // Residents can NEVER verify arrivals or departures; require desa coordinator or verify_whereabouts grant.
     let authorized = if member.role == "resident" {
         false
-    } else if member.can_manage_area(Some(target.area_id_snapshot)) {
+    } else if member.is_desa_coordinator() {
         true
     } else {
         member
@@ -2491,7 +2508,7 @@ async fn handle_stay_checked_out(
     if payload
         .evidence_ref
         .as_deref()
-        .is_some_and(|r| r.chars().count() > 64)
+        .is_some_and(|r| !is_valid_opaque_evidence_ref(r))
     {
         return Ok(EventOutcome::rejected("INVALID_EVIDENCE_REF"));
     }
@@ -2509,7 +2526,7 @@ async fn handle_stay_checked_out(
 
     let authorized = if member.role == "resident" {
         false
-    } else if member.can_manage_area(Some(target.area_id_snapshot)) {
+    } else if member.is_desa_coordinator() {
         true
     } else {
         member

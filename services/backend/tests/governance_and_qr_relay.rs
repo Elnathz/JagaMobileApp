@@ -1921,3 +1921,157 @@ async fn bootstrap_snapshot_and_counts_enforce_operation_grant_and_reviewer_acco
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn conflict_resolution_requires_evidence_and_handover_requires_scoped_grant() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    // 1. whereabouts_conflict review_case without selected evidence cannot be resolved
+    let rc_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, status) VALUES ($1, $2, 'operational', 'whereabouts_conflict', 'resident', $3, 'OPEN')",
+    )
+    .bind(rc_id)
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE person_operation_state SET conflict = TRUE WHERE operation_id = $1 AND resident_id = $2",
+    )
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, no_ev_res) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{rc_id}/resolve"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Coba tutup tanpa bukti"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "resolve without evidence: {no_ev_res}"
+    );
+    let still_conflict: bool = sqlx::query_scalar(
+        "SELECT conflict FROM person_operation_state WHERE operation_id = $1 AND resident_id = $2",
+    )
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert!(still_conflict);
+
+    // 2. Volunteer without grant cannot create handover -> 403
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let vol_acc = Uuid::new_v4();
+    let vol_mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_handover_chk', $2, FALSE)",
+    )
+    .bind(vol_acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'volunteer', TRUE)",
+    )
+    .bind(vol_mem)
+    .bind(vol_acc)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let vol_dev = login_and_provision(&app, "vol_handover_chk", pw, 171).await;
+
+    let (st, ho_no_grant) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&vol_dev.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [],
+            "notes": "Tanpa grant"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "handover no grant: {ho_no_grant}"
+    );
+
+    // 3. Grant volunteer ONLY site_a on fix.op_id -> site_b forbidden, site_a succeeds
+    let (st, g_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_mem,
+            "capability": "manage_sites",
+            "site_id": fix.site_a,
+            "operation_id": fix.op_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "grant site_a: {g_resp}");
+    let vol_granted = login_and_provision(&app, "vol_handover_chk", pw, 172).await;
+
+    let (st, ho_wrong_site) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&vol_granted.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_b,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [],
+            "notes": "Posko salah"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "handover wrong site: {ho_wrong_site}"
+    );
+
+    let (st, ho_ok) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&vol_granted.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [],
+            "notes": "Serah terima sah"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "handover ok: {ho_ok}");
+
+    temp.cleanup().await;
+}

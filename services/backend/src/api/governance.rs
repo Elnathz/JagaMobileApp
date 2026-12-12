@@ -701,7 +701,15 @@ pub async fn resolve_review_case(
             .await?;
 
             if let Some(obs) = obs {
-                let target_op = req.operation_id.unwrap_or(obs.operation_id);
+                if let Some(req_op) = req.operation_id {
+                    if req_op != obs.operation_id {
+                        return Err(AppError::InvalidInput(
+                            "operation_id tidak sesuai dengan observasi bukti yang dipilih."
+                                .to_string(),
+                        ));
+                    }
+                }
+                let target_op = obs.operation_id;
                 scope_operation_id = Some(target_op);
                 scope_area_id = obs.area_id;
 
@@ -820,49 +828,9 @@ pub async fn resolve_review_case(
                 }
             }
         } else {
-            let cleared_rows: Vec<(Uuid, i64, Uuid)> = sqlx::query_as(
-                r#"
-                UPDATE person_operation_state pos
-                SET conflict = FALSE,
-                    version = pos.version + 1
-                FROM operations op, operation_targets ot
-                WHERE pos.operation_id = op.id
-                  AND ot.operation_id = pos.operation_id
-                  AND ot.resident_id = pos.resident_id
-                  AND op.community_id = $1
-                  AND op.mode = $2
-                  AND pos.resident_id = $3
-                  AND pos.conflict = TRUE
-                  AND ($4::uuid IS NULL OR pos.operation_id = $4)
-                RETURNING pos.operation_id, pos.version, ot.area_id_snapshot
-                "#,
-            )
-            .bind(member.community_id)
-            .bind(&case.mode)
-            .bind(case.subject_id)
-            .bind(req.operation_id)
-            .fetch_all(&mut *tx)
-            .await?;
-
-            for (op_id, pos_ver, pos_area) in cleared_rows {
-                scope_operation_id = Some(op_id);
-                scope_area_id = Some(pos_area);
-                let _ = append_scoped_change_tx(
-                    &mut tx,
-                    ScopedChangeLogEntry {
-                        community_id: member.community_id,
-                        mode: &case.mode,
-                        entity_kind: "person_operation_state",
-                        entity_id: case.subject_id,
-                        op: "upsert",
-                        entity_version: Some(pos_ver),
-                        scope_area_id: Some(pos_area),
-                        scope_operation_id: Some(op_id),
-                        scope_site_id: None,
-                    },
-                )
-                .await?;
-            }
+            return Err(AppError::InvalidInput(
+                "Resolusi konflik keberadaan wajib memilih bukti observasi yang sah.".to_string(),
+            ));
         }
     }
 
@@ -1165,6 +1133,51 @@ pub async fn create_handover(
         .await?;
         if !site_exists {
             return Err(AppError::NotFound);
+        }
+    }
+
+    if !member.is_desa_coordinator() {
+        let has_grant: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM staff_grants g
+                WHERE g.community_id = $1
+                  AND g.membership_id = $2
+                  AND g.mode = $3
+                  AND g.revoked_at IS NULL
+                  AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                  AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+                  AND (g.area_id IS NULL OR g.area_id = $4)
+                  AND (g.operation_id IS NULL OR ($5::UUID IS NOT NULL AND g.operation_id = $5))
+                  AND (g.site_id IS NULL OR ($6::UUID IS NOT NULL AND g.site_id = $6))
+            )
+            OR (
+                $5::UUID IS NOT NULL
+                AND $6::UUID IS NULL
+                AND EXISTS(
+                    SELECT 1 FROM tasks t
+                    WHERE t.community_id = $1
+                      AND t.operation_id = $5
+                      AND t.assignee_membership_id = $2
+                      AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                )
+            )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(member.membership_id)
+        .bind(&mode)
+        .bind(member.area_id)
+        .bind(req.operation_id)
+        .bind(req.site_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if !has_grant {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak berwenang membuat handover untuk operasi atau posko ini.".to_string(),
+            ));
         }
     }
 

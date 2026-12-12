@@ -467,47 +467,94 @@ pub async fn list_recovery_cases(
         .unwrap_or(0)
         .max(0);
 
-    let area_filter = if member.is_desa_coordinator() {
-        None
-    } else if member.role == "coordinator" {
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
         member.area_id
     } else {
         None
     };
-
-    let volunteer_membership = if member.role == "volunteer" {
-        Some(member.membership_id)
-    } else {
-        None
-    };
+    let is_volunteer = member.role == "volunteer";
 
     let rows = sqlx::query_as::<_, RecoveryCaseRow>(
         r#"
-        SELECT id, mode, source_operation_id, original_help_id, subject_kind,
-               area_id, subject_ref, category, status, assignee_membership_id,
-               assignee_ref, next_review_at, version, created_at, updated_at
-        FROM recovery_cases
-        WHERE community_id = $1
-          AND mode = $2
-          AND ($3::UUID IS NULL OR source_operation_id = $3)
-          AND ($4::TEXT IS NULL OR status = $4)
-          AND ($5::UUID IS NULL OR area_id = $5)
+        SELECT rc.id, rc.mode, rc.source_operation_id, rc.original_help_id, rc.subject_kind,
+               rc.area_id, rc.subject_ref, rc.category, rc.status, rc.assignee_membership_id,
+               rc.assignee_ref, rc.next_review_at, rc.version, rc.created_at, rc.updated_at
+        FROM recovery_cases rc
+        WHERE rc.community_id = $1
+          AND rc.mode = $2
+          AND ($3::UUID IS NULL OR rc.source_operation_id = $3)
+          AND ($4::TEXT IS NULL OR rc.status = $4)
           AND (
-              $6::UUID IS NULL
-              OR assignee_membership_id = $6
-              OR ($7::UUID IS NOT NULL AND area_id = $7)
+              $5::BOOL
+              OR ($6::UUID IS NOT NULL AND (rc.area_id = $6 OR rc.assignee_membership_id = $8))
+              OR (
+                  $7::BOOL
+                  AND (
+                      rc.assignee_membership_id = $8
+                      OR EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = rc.community_id
+                            AND g.membership_id = $8
+                            AND g.mode = rc.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
+                            AND (g.area_id IS NULL OR g.area_id = rc.area_id)
+                            AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
+                      )
+                  )
+              )
+              OR (
+                  NOT $5::BOOL AND $6::UUID IS NULL AND NOT $7::BOOL
+                  AND (
+                      (
+                          rc.subject_kind = 'household'
+                          AND (
+                              rc.subject_id = $9
+                              OR EXISTS (
+                                  SELECT 1 FROM account_subjects asub
+                                  WHERE asub.community_id = rc.community_id
+                                    AND asub.membership_id = $8
+                                    AND asub.revoked_at IS NULL
+                                    AND asub.household_id = rc.subject_id
+                              )
+                          )
+                      )
+                      OR (
+                          rc.subject_kind = 'resident'
+                          AND EXISTS (
+                              SELECT 1 FROM residents r
+                              WHERE r.community_id = rc.community_id
+                                AND r.id = rc.subject_id
+                                AND (
+                                    r.household_id = $9
+                                    OR EXISTS (
+                                        SELECT 1 FROM account_subjects asub
+                                        WHERE asub.community_id = rc.community_id
+                                          AND asub.membership_id = $8
+                                          AND asub.revoked_at IS NULL
+                                          AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                                    )
+                                )
+                          )
+                      )
+                  )
+              )
           )
-        ORDER BY updated_at DESC, id DESC
-        LIMIT $8 OFFSET $9
+        ORDER BY rc.updated_at DESC, rc.id DESC
+        LIMIT $10 OFFSET $11
         "#,
     )
     .bind(member.community_id)
     .bind(mode)
     .bind(query.source_operation_id)
     .bind(&query.status)
-    .bind(area_filter)
-    .bind(volunteer_membership)
-    .bind(member.area_id)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(member.household_id)
     .bind(limit + 1)
     .bind(offset)
     .fetch_all(&state.db)
@@ -605,19 +652,65 @@ pub async fn create_recovery_case(
         ));
     }
 
-    // Idempotent carry-over check by original_help_id
+    // Idempotent carry-over check by original_help_id (with subject, area, and operation validation)
     if let Some(help_id) = req.original_help_id {
-        let help_ok: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM help_requests WHERE community_id = $1 AND mode = $2 AND id = $3)",
+        #[allow(clippy::type_complexity)]
+        let help_meta: Option<(
+            String,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+        )> = sqlx::query_as(
+            r#"
+                SELECT hr.subject_kind, hr.household_id, hr.resident_id, hr.operation_id,
+                       COALESCE(h.area_id, h_res.area_id) AS area_id
+                FROM help_requests hr
+                LEFT JOIN households h
+                  ON h.community_id = hr.community_id AND h.id = hr.household_id
+                LEFT JOIN residents r
+                  ON r.community_id = hr.community_id AND r.id = hr.resident_id
+                LEFT JOIN households h_res
+                  ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                WHERE hr.community_id = $1 AND hr.mode = $2 AND hr.id = $3
+                "#,
         )
         .bind(member.community_id)
         .bind(mode)
         .bind(help_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !help_ok {
+
+        let Some((help_subj_kind, help_hh_id, help_res_id, help_op_id, help_area_id)) = help_meta
+        else {
             return Err(AppError::InvalidInput(
                 "original_help_id tidak ditemukan pada komunitas dan mode ini.".to_string(),
+            ));
+        };
+
+        if let Some(op_id) = help_op_id {
+            if op_id != req.source_operation_id {
+                return Err(AppError::InvalidInput(
+                    "original_help_id berasal dari operasi yang berbeda dengan source_operation_id."
+                        .to_string(),
+                ));
+            }
+        }
+        if help_area_id.is_some() && help_area_id != Some(area_id) {
+            return Err(AppError::InvalidInput(
+                "original_help_id berada di wilayah berbeda dengan subjek kasus pemulihan."
+                    .to_string(),
+            ));
+        }
+        let subject_matches = help_subj_kind == req.subject_kind
+            && match req.subject_kind.as_str() {
+                "resident" => help_res_id == Some(req.subject_id),
+                "household" => help_hh_id == Some(req.subject_id),
+                _ => false,
+            };
+        if !subject_matches {
+            return Err(AppError::InvalidInput(
+                "original_help_id tidak sesuai dengan subjek kasus pemulihan.".to_string(),
             ));
         }
 
