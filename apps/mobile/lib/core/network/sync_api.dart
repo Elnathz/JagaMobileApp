@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../crypto/jaga2_codec.dart';
+import '../crypto/jcs_canonicalizer.dart';
 import '../errors/app_failure.dart';
 import '../models/session_models.dart';
 import 'api_client.dart';
@@ -138,9 +140,20 @@ class SyncApi {
         throw _invalidInput('ID event sinkronisasi tidak valid atau berulang.');
       }
       if (event.canonicalBodyBytes.isEmpty ||
-          event.signatureBytes.length != 64 ||
+          event.canonicalBodyBytes.length > Jaga2Codec.maxCanonicalBodyBytes ||
+          event.signatureBytes.length != Jaga2Codec.ed25519SignatureBytes ||
           !_isSha256Hex(event.bodySha256Hex)) {
         throw _invalidInput('Envelope event sinkronisasi tidak valid.');
+      }
+      final body = JcsCanonicalizer.decodeStrictCanonicalObject(
+        event.canonicalBodyBytes,
+      );
+      if (body['event_id'] != event.eventId ||
+          Jaga2Codec.sha256Hex(event.canonicalBodyBytes) !=
+              event.bodySha256Hex) {
+        throw _invalidInput(
+          'ID dan hash event tidak cocok dengan payload tersimpan.',
+        );
       }
     }
 
@@ -204,11 +217,15 @@ class SyncApi {
     required String accessToken,
     required DataMode expectedDataMode,
     required int expectedScopeEpoch,
+    required int expectedEpoch,
+    required int lastCommittedSequence,
     int limit = 50,
   }) async {
     if (cursor.trim().isEmpty ||
         accessToken.isEmpty ||
         expectedScopeEpoch < 1 ||
+        expectedEpoch < 1 ||
+        lastCommittedSequence < 0 ||
         limit < 1 ||
         limit > 100) {
       throw _invalidInput('Parameter sinkronisasi tidak valid.');
@@ -233,13 +250,18 @@ class SyncApi {
     final lastSequence = _requiredInt(data, 'last_seq');
     final nextCursor = _requiredString(data, 'next_cursor');
     final hasMore = _requiredBool(data, 'has_more');
-    if (epoch < 1 || scopeEpoch != expectedScopeEpoch || lastSequence < 0) {
+    if (lastSequence < 0) throw _malformed(envelope.requestId);
+    if (scopeEpoch != expectedScopeEpoch) {
       throw _scopeMismatch(envelope.requestId);
+    }
+    if (epoch != expectedEpoch || lastSequence < lastCommittedSequence) {
+      throw _cursorReset(envelope.requestId);
     }
 
     final rawChanges = _requiredList(data, 'items');
+    if (rawChanges.length > limit) throw _malformed(envelope.requestId);
     final changes = <SyncPullChange>[];
-    var previousSequence = 0;
+    var previousSequence = lastCommittedSequence;
     for (final raw in rawChanges) {
       final change = _parsePullChange(raw, requestId: envelope.requestId);
       if (change.sequence <= previousSequence) {
@@ -248,7 +270,8 @@ class SyncApi {
       previousSequence = change.sequence;
       changes.add(change);
     }
-    if ((changes.isNotEmpty && lastSequence < changes.last.sequence) ||
+    if ((changes.isNotEmpty && lastSequence != changes.last.sequence) ||
+        (changes.isEmpty && lastSequence != lastCommittedSequence) ||
         (hasMore && (changes.isEmpty || nextCursor == cursor)) ||
         nextCursor.trim().isEmpty) {
       throw _malformed(envelope.requestId);
@@ -445,6 +468,13 @@ class SyncApi {
 
   AppFailure _malformed(String? requestId) =>
       AppFailure.malformedPayload(requestId: requestId);
+
+  AppFailure _cursorReset(String? requestId) => AppFailure.conflict(
+    code: 'CURSOR_RESET_REQUIRED',
+    userMessage:
+        'Riwayat sinkronisasi berubah. Muat ulang data sebelum melanjutkan.',
+    requestId: requestId,
+  );
 
   AppFailure _scopeMismatch(String? requestId) => AppFailure.conflict(
     code: 'SCOPE_EPOCH_MISMATCH',

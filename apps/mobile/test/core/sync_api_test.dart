@@ -25,12 +25,14 @@ class _SyncAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+final _eventBodyBytes = utf8.encode(
+  '{"event_id":"10000000-0000-4000-8000-000000000001"}',
+);
+
 final _event = SignedEventEnvelope(
   eventId: '10000000-0000-4000-8000-000000000001',
-  bodySha256Hex: List<String>.filled(64, 'a').join(),
-  canonicalBodyBytes: utf8.encode(
-    '{"event_id":"10000000-0000-4000-8000-000000000001"}',
-  ),
+  bodySha256Hex: Jaga2Codec.sha256Hex(_eventBodyBytes),
+  canonicalBodyBytes: _eventBodyBytes,
   signatureBytes: List<int>.filled(64, 7),
 );
 
@@ -61,12 +63,13 @@ Map<String, Object?> _receipt({
   String? bodyHash,
   String result = 'accepted',
   bool applied = true,
+  bool duplicate = false,
 }) => {
   'event_id': eventId,
   'body_sha256_hex': bodyHash ?? _event.bodySha256Hex,
   'result': result,
   'applied': applied,
-  'duplicate': false,
+  'duplicate': duplicate,
   'code': result.toUpperCase(),
   'server_received_at': '2026-12-12T09:00:00Z',
   'change_seq': 12,
@@ -152,6 +155,39 @@ void main() {
             ),
           ),
         );
+      },
+    );
+
+    test(
+      'rejects event id or hash that disagrees with signed bytes preflight',
+      () async {
+        final adapter = _SyncAdapter((_) async => _json(_envelope({})));
+        final api = SyncApi(_client(adapter));
+        final wrongId = SignedEventEnvelope(
+          eventId: '10000000-0000-4000-8000-000000000002',
+          bodySha256Hex: _event.bodySha256Hex,
+          canonicalBodyBytes: _event.canonicalBodyBytes,
+          signatureBytes: _event.signatureBytes,
+        );
+        final wrongHash = SignedEventEnvelope(
+          eventId: _event.eventId,
+          bodySha256Hex: List<String>.filled(64, 'b').join(),
+          canonicalBodyBytes: _event.canonicalBodyBytes,
+          signatureBytes: _event.signatureBytes,
+        );
+
+        for (final event in [wrongId, wrongHash]) {
+          await expectLater(
+            api.submitEvents(
+              events: [event],
+              accessToken: 'access-token',
+              expectedDataMode: DataMode.fixture,
+              expectedScopeEpoch: 8,
+            ),
+            throwsA(isA<AppFailure>()),
+          );
+        }
+        expect(adapter.requests, isEmpty);
       },
     );
 
@@ -243,6 +279,8 @@ void main() {
           accessToken: 'access-token',
           expectedDataMode: DataMode.fixture,
           expectedScopeEpoch: 8,
+          expectedEpoch: 3,
+          lastCommittedSequence: 11,
         );
 
         expect(adapter.requests.single.path, '/api/v1/sync/pull');
@@ -280,6 +318,8 @@ void main() {
           accessToken: 'access-token',
           expectedDataMode: DataMode.fixture,
           expectedScopeEpoch: 8,
+          expectedEpoch: 3,
+          lastCommittedSequence: 0,
         ),
         throwsA(
           isA<AppFailure>().having(
@@ -334,5 +374,280 @@ void main() {
         expect(adapter.requests, isEmpty);
       },
     );
+
+    test('parses server receipt results and duplicate semantics', () async {
+      final cases = <({String result, bool applied, bool duplicate})>[
+        (result: 'accepted', applied: true, duplicate: false),
+        (result: 'accepted', applied: false, duplicate: false),
+        (result: 'accepted', applied: true, duplicate: true),
+        (result: 'conflict', applied: false, duplicate: false),
+        (result: 'rejected', applied: false, duplicate: false),
+        (result: 'review_required', applied: false, duplicate: false),
+        (result: 'retryable', applied: false, duplicate: false),
+      ];
+
+      for (final receiptCase in cases) {
+        final adapter = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'receipts': [
+                _receipt(
+                  result: receiptCase.result,
+                  applied: receiptCase.applied,
+                  duplicate: receiptCase.duplicate,
+                ),
+              ],
+            }),
+          ),
+        );
+
+        final result = await SyncApi(_client(adapter)).submitEvents(
+          events: [_event],
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+        );
+        final receipt = result.receipts.single;
+
+        expect(receipt.result, receiptCase.result);
+        expect(receipt.applied, receiptCase.applied);
+        expect(receipt.duplicate, receiptCase.duplicate);
+      }
+    });
+
+    test('rejects a contradictory applied receipt before local use', () async {
+      final adapter = _SyncAdapter(
+        (_) async => _json(
+          _envelope({
+            'receipts': [_receipt(result: 'conflict', applied: true)],
+          }),
+        ),
+      );
+
+      await expectLater(
+        SyncApi(_client(adapter)).submitEvents(
+          events: [_event],
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+        ),
+        throwsA(isA<AppFailure>()),
+      );
+    });
+
+    test('uses initial cursor as an opaque server cursor', () async {
+      final adapter = _SyncAdapter(
+        (_) async => _json(
+          _envelope({
+            'mode': 'operational',
+            'epoch': 1,
+            'scope_epoch': 8,
+            'last_seq': 0,
+            'next_cursor': 'opaque-initial-cursor',
+            'has_more': false,
+            'items': <Object?>[],
+          }),
+        ),
+      );
+
+      final page = await SyncApi(_client(adapter)).pullPage(
+        cursor: 'initial',
+        mode: AppMode.operational,
+        accessToken: 'access-token',
+        expectedDataMode: DataMode.fixture,
+        expectedScopeEpoch: 8,
+        expectedEpoch: 1,
+        lastCommittedSequence: 0,
+      );
+
+      expect(adapter.requests.single.queryParameters['cursor'], 'initial');
+      expect(page.changes, isEmpty);
+      expect(page.nextCursor, 'opaque-initial-cursor');
+    });
+
+    test(
+      'accepts a non-empty has-more page and rejects empty has-more',
+      () async {
+        final adapter = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 1,
+              'scope_epoch': 8,
+              'last_seq': 2,
+              'next_cursor': 'opaque-page-2',
+              'has_more': true,
+              'items': [
+                {
+                  'seq': 2,
+                  'entity_kind': 'task',
+                  'entity_id': '20000000-0000-4000-8000-000000000001',
+                  'op': 'upsert',
+                  'entity_version': 2,
+                  'scope_area_id': null,
+                  'scope_operation_id': null,
+                  'scope_site_id': null,
+                  'created_at': '2026-12-12T09:00:00Z',
+                  'entity': {'id': 'task-1', 'status': 'ASSIGNED'},
+                },
+              ],
+            }),
+          ),
+        );
+
+        final page = await SyncApi(_client(adapter)).pullPage(
+          cursor: 'opaque-page-1',
+          mode: AppMode.operational,
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+          expectedEpoch: 1,
+          lastCommittedSequence: 1,
+        );
+        expect(page.hasMore, isTrue);
+        expect(page.nextCursor, 'opaque-page-2');
+
+        final emptyAdapter = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 1,
+              'scope_epoch': 8,
+              'last_seq': 2,
+              'next_cursor': 'opaque-page-1',
+              'has_more': true,
+              'items': <Object?>[],
+            }),
+          ),
+        );
+        await expectLater(
+          SyncApi(_client(emptyAdapter)).pullPage(
+            cursor: 'opaque-page-1',
+            mode: AppMode.operational,
+            accessToken: 'access-token',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 8,
+            expectedEpoch: 1,
+            lastCommittedSequence: 2,
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      },
+    );
+
+    test('requires the durable epoch before accepting a pull page', () async {
+      final adapter = _SyncAdapter(
+        (_) async => _json(
+          _envelope({
+            'mode': 'operational',
+            'epoch': 4,
+            'scope_epoch': 8,
+            'last_seq': 0,
+            'next_cursor': 'opaque-reset-cursor',
+            'has_more': false,
+            'items': <Object?>[],
+          }),
+        ),
+      );
+
+      await expectLater(
+        SyncApi(_client(adapter)).pullPage(
+          cursor: 'opaque-old-cursor',
+          mode: AppMode.operational,
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+          expectedEpoch: 3,
+          lastCommittedSequence: 0,
+        ),
+        throwsA(
+          isA<AppFailure>().having(
+            (failure) => failure.code,
+            'code',
+            'CURSOR_RESET_REQUIRED',
+          ),
+        ),
+      );
+    });
+
+    test('rejects sequence rollback and inconsistent page watermark', () async {
+      final rollbackAdapter = _SyncAdapter(
+        (_) async => _json(
+          _envelope({
+            'mode': 'operational',
+            'epoch': 3,
+            'scope_epoch': 8,
+            'last_seq': 12,
+            'next_cursor': 'opaque-repeated-cursor',
+            'has_more': false,
+            'items': [
+              {
+                'seq': 12,
+                'entity_kind': 'task',
+                'entity_id': '20000000-0000-4000-8000-000000000001',
+                'op': 'upsert',
+                'entity_version': 3,
+                'scope_area_id': null,
+                'scope_operation_id': null,
+                'scope_site_id': null,
+                'created_at': '2026-12-12T09:00:00Z',
+                'entity': {'id': 'task-1'},
+              },
+            ],
+          }),
+        ),
+      );
+      await expectLater(
+        SyncApi(_client(rollbackAdapter)).pullPage(
+          cursor: 'opaque-current-cursor',
+          mode: AppMode.operational,
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+          expectedEpoch: 3,
+          lastCommittedSequence: 12,
+        ),
+        throwsA(isA<AppFailure>()),
+      );
+
+      final watermarkAdapter = _SyncAdapter(
+        (_) async => _json(
+          _envelope({
+            'mode': 'operational',
+            'epoch': 3,
+            'scope_epoch': 8,
+            'last_seq': 13,
+            'next_cursor': 'opaque-watermark-cursor',
+            'has_more': false,
+            'items': [
+              {
+                'seq': 12,
+                'entity_kind': 'task',
+                'entity_id': '20000000-0000-4000-8000-000000000001',
+                'op': 'upsert',
+                'entity_version': 3,
+                'scope_area_id': null,
+                'scope_operation_id': null,
+                'scope_site_id': null,
+                'created_at': '2026-12-12T09:00:00Z',
+                'entity': {'id': 'task-1'},
+              },
+            ],
+          }),
+        ),
+      );
+      await expectLater(
+        SyncApi(_client(watermarkAdapter)).pullPage(
+          cursor: 'opaque-current-cursor',
+          mode: AppMode.operational,
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+          expectedEpoch: 3,
+          lastCommittedSequence: 11,
+        ),
+        throwsA(isA<AppFailure>()),
+      );
+    });
   });
 }
