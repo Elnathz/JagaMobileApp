@@ -224,7 +224,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. Berlaku untuk ${ownHousehold != null ? displayHouseholdCode(ownHousehold.localCode, members: widget.controller.scopedResidents) : "keluarga Anda"} pada pembaruan ke-${currentReport.versionSeq}.',
+                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. Berlaku untuk ${ownHousehold != null ? displayHouseholdCode(ownHousehold.localCode) : "keluarga Anda"} pada pembaruan ke-${currentReport.versionSeq}.',
                         style: tt.bodyMedium,
                       ),
                       const SizedBox(height: 12),

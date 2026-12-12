@@ -145,7 +145,81 @@ Future<void> _pumpOperationalMap(
   await tester.pumpAndSettle();
 }
 
+class _TwoHouseholdTasksRepository extends FakeJagaRepository {
+  _TwoHouseholdTasksRepository()
+    : super(
+        initialSession: const SessionState(
+          role: UserRole.relawan,
+          dataMode: DataMode.fixture,
+          appMode: AppMode.operational,
+          accountId: 'volunteer',
+          communityId: 'community',
+          leaseStatus: LeaseStatus.active,
+        ),
+      );
+
+  @override
+  Stream<List<TaskView>> watchTasks(TaskFilter filter) => Stream.value(const [
+    TaskView(
+      id: 'task-a',
+      kind: 'OUTREACH',
+      subjectKind: 'household',
+      subjectId: 'family-a',
+      subjectLabel: 'RT02-HH08',
+      status: 'ASSIGNED',
+      version: 1,
+    ),
+    TaskView(
+      id: 'task-b',
+      kind: 'OUTREACH',
+      subjectKind: 'household',
+      subjectId: 'family-b',
+      subjectLabel: 'RT02-HH09',
+      status: 'ASSIGNED',
+      version: 1,
+    ),
+  ]);
+
+  @override
+  Stream<List<ResidentView>> watchResidents() => Stream.value(const [
+    ResidentView(
+      id: 'resident-b',
+      householdId: 'family-b',
+      areaId: 'rt02',
+      areaLabel: 'RT 02',
+      displayName: 'Sari',
+      priorityBand: PriorityBand.unassessed,
+      whereabouts: WhereaboutsStatus.unknown,
+      version: 1,
+    ),
+    ResidentView(
+      id: 'resident-a',
+      householdId: 'family-a',
+      areaId: 'rt02',
+      areaLabel: 'RT 02',
+      displayName: 'Budi',
+      priorityBand: PriorityBand.unassessed,
+      whereabouts: WhereaboutsStatus.unknown,
+      version: 1,
+    ),
+  ]);
+}
+
 void main() {
+  testWidgets('Label keluarga tidak menebak nama dari daftar satu RT', (
+    tester,
+  ) async {
+    final repo = _TwoHouseholdTasksRepository();
+    addTearDown(repo.dispose);
+    await tester.pumpWidget(_wrapApp(repo));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Keluarga No. 08, RT 02'), findsOneWidget);
+    expect(find.text('Keluarga No. 09, RT 02'), findsOneWidget);
+    expect(find.textContaining('Keluarga Sari'), findsNothing);
+    expect(find.textContaining('Keluarga Budi'), findsNothing);
+    expect(find.textContaining('RT02-HH'), findsNothing);
+  });
   group('Teks berbagi laporan publik', () {
     late AppController controller;
     const sourceUrl = 'https://magma.esdm.go.id/';
@@ -506,7 +580,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Status Keluarga'), findsOneWidget);
         expect(find.textContaining('RT02-HH08'), findsNothing);
-        expect(find.textContaining('Keluarga Teguh, RT 02'), findsWidgets);
+        expect(find.textContaining('Keluarga No. 08, RT 02'), findsWidgets);
       },
     );
 

@@ -97,19 +97,13 @@ String? displayRecommendationText(String? raw) {
 final RegExp _householdCodePattern = RegExp(r'^RT(\d+)-HH(\d+)$');
 
 /// Formats internal household codes (e.g. `RT02-HH08`) into plain Indonesian
-/// labels for residents and volunteers.
-String displayHouseholdCode(
-  String raw, {
-  List<ResidentView> members = const <ResidentView>[],
-}) {
+/// labels for residents and volunteers. No member name is inferred from a code.
+String displayHouseholdCode(String raw) {
   final trimmed = raw.trim();
   final match = _householdCodePattern.firstMatch(trimmed);
   if (match != null) {
     final rt = match.group(1)!;
     final hh = match.group(2)!;
-    if (members.isNotEmpty) {
-      return 'Keluarga ${members.first.displayName}, RT $rt';
-    }
     return 'Keluarga No. $hh, RT $rt';
   }
   return trimmed;

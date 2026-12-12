@@ -161,10 +161,7 @@ class _WargaHomeTab extends StatelessWidget {
                         if (ownHousehold != null)
                           ChoiceChip(
                             label: Text(
-                              displayHouseholdCode(
-                                ownHousehold.localCode,
-                                members: members,
-                              ),
+                              displayHouseholdCode(ownHousehold.localCode),
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -272,7 +269,7 @@ class _WargaHomeTab extends StatelessWidget {
                     Text('Beranda', style: tt.headlineMedium),
                     Text(
                       ownHousehold != null
-                          ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode, members: members)}'
+                          ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode)}'
                           : controller.roleDisplayName,
                       style: tt.bodySmall,
                     ),
@@ -336,10 +333,7 @@ class _WargaHomeTab extends StatelessWidget {
                         children: [
                           Text(
                             ownHousehold != null
-                                ? displayHouseholdCode(
-                                    ownHousehold.localCode,
-                                    members: members,
-                                  )
+                                ? displayHouseholdCode(ownHousehold.localCode)
                                 : 'Anggota Keluarga',
                             style: tt.titleMedium,
                           ),
@@ -426,10 +420,7 @@ class _WargaHomeTab extends StatelessWidget {
                         style: tt.titleMedium,
                       ),
                       Text(
-                        displayHouseholdCode(
-                          req.subjectLabel,
-                          members: members,
-                        ),
+                        displayHouseholdCode(req.subjectLabel),
                         style: tt.bodySmall,
                       ),
                     ],
@@ -506,7 +497,7 @@ class _FamilyTab extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             ownHousehold != null
-                ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode, members: members)}. Status kedatangan terpisah dari konfirmasi informasi.'
+                ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode)}. Status kedatangan terpisah dari konfirmasi informasi.'
                 : 'Status kedatangan terpisah dari konfirmasi informasi.',
             style: tt.bodyMedium,
           ),

@@ -102,10 +102,7 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
     if (!mounted) return;
     setState(() {
       if (ok) {
-        final target = displayHouseholdCode(
-          task.subjectLabel,
-          members: widget.controller.scopedResidents,
-        );
+        final target = displayHouseholdCode(task.subjectLabel);
         _errorMessage = null;
         _receiptMessage =
             'Tugas untuk $target dimulai dan tersimpan di HP, menunggu terkirim.';
@@ -127,10 +124,7 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
     if (!mounted) return;
     setState(() {
       if (ok) {
-        final target = displayHouseholdCode(
-          task.subjectLabel,
-          members: widget.controller.scopedResidents,
-        );
+        final target = displayHouseholdCode(task.subjectLabel);
         _errorMessage = null;
         _receiptMessage =
             'Konfirmasi terbantu untuk $target tersimpan di HP (bukan tanda kedatangan di posko).';
@@ -356,10 +350,7 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        displayHouseholdCode(
-                          task.subjectLabel,
-                          members: controller.scopedResidents,
-                        ),
+                        displayHouseholdCode(task.subjectLabel),
                         style: tt.titleMedium,
                       ),
                       Text(
