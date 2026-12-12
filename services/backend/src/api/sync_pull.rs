@@ -12,6 +12,7 @@ use crate::{
     api::{
         cycles::{format_utc, parse_cycle_mode},
         envelope::{wrap_response, ApiEnvelope},
+        scope::{can_read_operation, can_read_site, can_read_visitor},
     },
     app_state::AppState,
     error::AppError,
@@ -1115,121 +1116,137 @@ pub async fn get_bootstrap(
     let is_volunteer = member.role == "volunteer";
     let rt_area_id = if is_rt_coord { member.area_id } else { None };
 
-    let operations: Vec<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'id', o.id,
-            'community_id', o.community_id,
-            'mode', o.mode,
-            'volcano_id', o.volcano_id,
-            'authority_ref', o.authority_ref,
-            'status', o.status,
-            'version', o.version,
-            'opened_at', o.opened_at,
-            'closed_at', o.closed_at
+    let operations: Vec<serde_json::Value> = if is_coord || is_volunteer {
+        let candidate_ops: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+            r#"
+            SELECT o.id, jsonb_build_object(
+                'id', o.id,
+                'community_id', o.community_id,
+                'mode', o.mode,
+                'volcano_id', o.volcano_id,
+                'authority_ref', o.authority_ref,
+                'status', o.status,
+                'version', o.version,
+                'opened_at', o.opened_at,
+                'closed_at', o.closed_at
+            )
+            FROM operations o
+            WHERE o.community_id = $1
+              AND o.mode = $2
+            ORDER BY o.opened_at DESC, o.id DESC
+            "#,
         )
-        FROM operations o
-        WHERE o.community_id = $1
-          AND o.mode = $2
-          AND (
-              $3::BOOL
-              OR (
-                  $4::BOOL
-                  AND (
-                      EXISTS (
-                          SELECT 1 FROM staff_grants g
-                          WHERE g.community_id = o.community_id
-                            AND g.membership_id = $5
-                            AND g.mode = o.mode
-                            AND g.revoked_at IS NULL
-                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND (g.operation_id IS NULL OR g.operation_id = o.id)
-                      )
-                      OR EXISTS (
-                          SELECT 1 FROM tasks t
-                          WHERE t.community_id = o.community_id
-                            AND t.operation_id = o.id
-                            AND t.assignee_membership_id = $5
-                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
-                      )
-                  )
-              )
-              OR (
-                  NOT $3::BOOL AND NOT $4::BOOL
-                  AND (
-                      o.status IN ('OPEN', 'ACTIVE')
-                      OR EXISTS (
-                          SELECT 1 FROM shelter_stays ss
-                          JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
-                          WHERE ss.community_id = o.community_id
-                            AND ss.operation_id = o.id
-                            AND (
-                                r.household_id = $6
-                                OR EXISTS (
-                                    SELECT 1 FROM account_subjects asub
-                                    WHERE asub.community_id = o.community_id
-                                      AND asub.membership_id = $5
-                                      AND asub.revoked_at IS NULL
-                                      AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
-                                )
+        .bind(member.community_id)
+        .bind(&mode)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut allowed_ops = Vec::with_capacity(candidate_ops.len());
+        for (op_id, val) in candidate_ops {
+            if can_read_operation(&mut *tx, &member, &mode, op_id).await? {
+                allowed_ops.push(val);
+            }
+        }
+        allowed_ops
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT jsonb_build_object(
+                'id', o.id,
+                'community_id', o.community_id,
+                'mode', o.mode,
+                'volcano_id', o.volcano_id,
+                'authority_ref', o.authority_ref,
+                'status', o.status,
+                'version', o.version,
+                'opened_at', o.opened_at,
+                'closed_at', o.closed_at
+            )
+            FROM operations o
+            WHERE o.community_id = $1
+              AND o.mode = $2
+              AND (
+                  o.status IN ('OPEN', 'ACTIVE')
+                  OR EXISTS (
+                      SELECT 1 FROM shelter_stays ss
+                      JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
+                      WHERE ss.community_id = o.community_id
+                        AND ss.operation_id = o.id
+                        AND (
+                            r.household_id = $4
+                            OR EXISTS (
+                                SELECT 1 FROM account_subjects asub
+                                WHERE asub.community_id = o.community_id
+                                  AND asub.membership_id = $3
+                                  AND asub.revoked_at IS NULL
+                                  AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
                             )
-                      )
+                        )
                   )
               )
-          )
-        ORDER BY o.opened_at DESC, o.id DESC
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(&mode)
-    .bind(is_coord)
-    .bind(is_volunteer)
-    .bind(member.membership_id)
-    .bind(member.household_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let sites: Vec<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'id', s.id,
-            'community_id', s.community_id,
-            'kind', s.kind,
-            'label', s.label,
-            'state', s.state,
-            'capacity', s.capacity,
-            'public_visible', s.public_visible,
-            'version', s.version,
-            'reviewed_at', s.reviewed_at
+            ORDER BY o.opened_at DESC, o.id DESC
+            "#,
         )
-        FROM sites s
-        WHERE s.community_id = $1
-          AND (
-              $2::BOOL
-              OR s.public_visible = TRUE
-              OR (
-                  $3::BOOL
-                  AND EXISTS (
-                      SELECT 1 FROM staff_grants g
-                      WHERE g.community_id = s.community_id
-                        AND g.membership_id = $4
-                        AND g.mode = $5
-                        AND g.revoked_at IS NULL
-                        AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                        AND (g.site_id IS NULL OR g.site_id = s.id)
-                  )
-              )
-          )
-        ORDER BY s.label ASC, s.id ASC
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(is_coord)
-    .bind(is_volunteer)
-    .bind(member.membership_id)
-    .bind(&mode)
-    .fetch_all(&mut *tx)
-    .await?;
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(member.membership_id)
+        .bind(member.household_id)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+
+    let sites: Vec<serde_json::Value> = if is_coord || is_volunteer {
+        let candidate_sites: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+            r#"
+            SELECT s.id, jsonb_build_object(
+                'id', s.id,
+                'community_id', s.community_id,
+                'kind', s.kind,
+                'label', s.label,
+                'state', s.state,
+                'capacity', s.capacity,
+                'public_visible', s.public_visible,
+                'version', s.version,
+                'reviewed_at', s.reviewed_at
+            )
+            FROM sites s
+            WHERE s.community_id = $1
+            ORDER BY s.label ASC, s.id ASC
+            "#,
+        )
+        .bind(member.community_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut allowed_sites = Vec::with_capacity(candidate_sites.len());
+        for (site_id, val) in candidate_sites {
+            if can_read_site(&mut *tx, &member, &mode, site_id, false).await? {
+                allowed_sites.push(val);
+            }
+        }
+        allowed_sites
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT jsonb_build_object(
+                'id', s.id,
+                'community_id', s.community_id,
+                'kind', s.kind,
+                'label', s.label,
+                'state', s.state,
+                'capacity', s.capacity,
+                'public_visible', s.public_visible,
+                'version', s.version,
+                'reviewed_at', s.reviewed_at
+            )
+            FROM sites s
+            WHERE s.community_id = $1
+              AND s.public_visible = TRUE
+            ORDER BY s.label ASC, s.id ASC
+            "#,
+        )
+        .bind(member.community_id)
+        .fetch_all(&mut *tx)
+        .await?
+    };
 
     let residents: Vec<serde_json::Value> = sqlx::query_scalar(
         r#"
@@ -1876,9 +1893,9 @@ pub async fn get_bootstrap(
     .await?;
 
     let visitors: Vec<serde_json::Value> = if is_coord || is_volunteer {
-        sqlx::query_scalar(
+        let candidate_visitors: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
             r#"
-            SELECT jsonb_build_object(
+            SELECT v.id, jsonb_build_object(
                 'id', v.id,
                 'operation_id', v.operation_id,
                 'site_id', v.site_id,
@@ -1888,38 +1905,23 @@ pub async fn get_bootstrap(
                 'observed_at', v.observed_at
             )
             FROM visitors v
-            JOIN operations o ON o.community_id = v.community_id AND o.id = v.operation_id
+            LEFT JOIN operations o ON o.community_id = v.community_id AND o.id = v.operation_id
             WHERE v.community_id = $1
-              AND o.mode = $2
-              AND (
-                  $3::BOOL
-                  OR v.observer_id = $5
-                  OR (
-                      $4::BOOL
-                      AND EXISTS (
-                          SELECT 1 FROM staff_grants g
-                          WHERE g.community_id = v.community_id
-                            AND g.membership_id = $6
-                            AND g.mode = o.mode
-                            AND g.revoked_at IS NULL
-                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
-                            AND (g.operation_id IS NULL OR g.operation_id = v.operation_id)
-                            AND (g.site_id IS NULL OR g.site_id = v.site_id)
-                      )
-                  )
-              )
+              AND COALESCE(o.mode, 'operational') = $2
             ORDER BY v.observed_at DESC, v.id DESC
             "#,
         )
         .bind(member.community_id)
         .bind(&mode)
-        .bind(is_desa_coord)
-        .bind(is_volunteer)
-        .bind(member.account_id)
-        .bind(member.membership_id)
         .fetch_all(&mut *tx)
-        .await?
+        .await?;
+        let mut allowed_visitors = Vec::with_capacity(candidate_visitors.len());
+        for (vis_id, val) in candidate_visitors {
+            if can_read_visitor(&mut *tx, &member, &mode, vis_id).await? {
+                allowed_visitors.push(val);
+            }
+        }
+        allowed_visitors
     } else {
         Vec::new()
     };
@@ -1959,7 +1961,42 @@ pub async fn get_bootstrap(
               AND (
                   $3::BOOL
                   OR rc.assignee_membership_id = $5
-                  OR ($4::UUID IS NOT NULL AND COALESCE(h.area_id, h_res.area_id) = $4)
+                  OR ($4::UUID IS NOT NULL AND COALESCE(rc.area_id, h.area_id, h_res.area_id) = $4)
+                  OR (
+                      ($4::UUID IS NOT NULL OR $6::BOOL)
+                      AND EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = rc.community_id
+                            AND g.membership_id = $5
+                            AND g.mode = rc.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_recovery', 'manage_operation', 'review_conflict')
+                            AND (g.area_id IS NULL OR g.area_id = COALESCE(rc.area_id, h.area_id, h_res.area_id))
+                            AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    WHERE ss.community_id = rc.community_id
+                                      AND ss.operation_id = rc.source_operation_id
+                                      AND ss.site_id = g.site_id
+                                      AND (
+                                          (rc.subject_kind = 'resident' AND ss.resident_id = rc.subject_id)
+                                          OR (
+                                              rc.subject_kind = 'household'
+                                              AND EXISTS (
+                                                  SELECT 1 FROM residents r2
+                                                  WHERE r2.community_id = rc.community_id
+                                                    AND r2.id = ss.resident_id
+                                                    AND r2.household_id = rc.subject_id
+                                              )
+                                          )
+                                      )
+                                )
+                            )
+                      )
+                  )
               )
             ORDER BY rc.updated_at DESC, rc.id DESC
             "#,
@@ -1969,6 +2006,7 @@ pub async fn get_bootstrap(
         .bind(is_desa_coord)
         .bind(rt_area_id)
         .bind(member.membership_id)
+        .bind(is_volunteer)
         .fetch_all(&mut *tx)
         .await?
     } else {

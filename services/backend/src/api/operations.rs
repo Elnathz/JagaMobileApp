@@ -18,6 +18,10 @@ use crate::{
         },
         envelope::{wrap_response, ApiEnvelope},
         recovery::carryover_unresolved_help_on_close_tx,
+        scope::{
+            can_read_operation, can_read_site, can_read_visitor, has_any_visitor_endpoint_scope,
+            has_operational_map_authority,
+        },
     },
     app_state::AppState,
     error::AppError,
@@ -276,44 +280,7 @@ async fn has_op_read_authority(
     mode: &str,
     op_id: Uuid,
 ) -> Result<bool, AppError> {
-    if member.role == "coordinator" {
-        return Ok(true);
-    }
-    if member.role == "volunteer" {
-        for cap in ["manage_operation", "verify_whereabouts", "manage_sites"] {
-            if member
-                .has_scoped_capability(
-                    &state.db,
-                    cap,
-                    Some(mode),
-                    member.area_id,
-                    None,
-                    Some(op_id),
-                )
-                .await?
-            {
-                return Ok(true);
-            }
-        }
-        let has_op_task: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM tasks
-                WHERE community_id = $1
-                  AND operation_id = $2
-                  AND assignee_membership_id = $3
-                  AND status NOT IN ('CANCELLED')
-            )
-            "#,
-        )
-        .bind(member.community_id)
-        .bind(op_id)
-        .bind(member.membership_id)
-        .fetch_one(&state.db)
-        .await?;
-        return Ok(has_op_task);
-    }
-    Ok(false)
+    can_read_operation(&state.db, member, mode, op_id).await
 }
 
 async fn hydrate_operation_dto(
@@ -386,7 +353,7 @@ pub async fn list_operations(
         }
     }
 
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
     let rows = sqlx::query_as::<_, OperationRow>(
         r#"
         SELECT id, community_id, mode, volcano_id, authority_ref, authority_source,
@@ -396,23 +363,22 @@ pub async fn list_operations(
           AND ($2::TEXT IS NULL OR mode = $2)
           AND ($3::TEXT IS NULL OR status = $3)
         ORDER BY created_at DESC, id DESC
-        LIMIT $4
         "#,
     )
     .bind(member.community_id)
     .bind(&mode_filter)
     .bind(&query.status)
-    .bind(limit)
     .fetch_all(&state.db)
     .await?;
 
     let mut conn = state.db.acquire().await?;
-    let mut dtos = Vec::with_capacity(rows.len());
+    let mut dtos = Vec::with_capacity(rows.len().min(limit));
     for row in rows {
-        if member.role == "coordinator"
-            || has_op_read_authority(&state, &member, &row.mode, row.id).await?
-        {
+        if has_op_read_authority(&state, &member, &row.mode, row.id).await? {
             dtos.push(hydrate_operation_dto(&mut conn, row, None).await?);
+            if dtos.len() >= limit {
+                break;
+            }
         }
     }
 
@@ -1207,32 +1173,13 @@ pub async fn list_operation_targets(
 
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let offset = query.cursor.unwrap_or(0).max(0);
-    let area_scope = if member.is_desa_coordinator()
-        || member
-            .has_scoped_capability(
-                &state.db,
-                "manage_operation",
-                Some(&mode),
-                None,
-                None,
-                Some(op_id),
-            )
-            .await?
-        || member
-            .has_scoped_capability(
-                &state.db,
-                "verify_whereabouts",
-                Some(&mode),
-                None,
-                None,
-                Some(op_id),
-            )
-            .await?
-    {
-        None
-    } else {
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
         member.area_id
+    } else {
+        None
     };
+    let is_volunteer = member.role == "volunteer";
 
     let rows = sqlx::query_as::<_, TargetProjectionRow>(
         r#"
@@ -1246,22 +1193,67 @@ pub async fn list_operation_targets(
           ON pos.operation_id = ot.operation_id AND pos.resident_id = ot.resident_id
         WHERE ot.community_id = $1
           AND ot.operation_id = $2
-          AND ($3::UUID IS NULL OR ot.area_id_snapshot = $3)
-          AND ($4::BOOL = TRUE OR ot.excluded_at IS NULL)
-          AND ($5::TEXT IS NULL OR pos.status = $5)
-          AND ($6::BOOL IS NOT TRUE OR pos.conflict = TRUE)
+          AND (
+              $8::BOOL
+              OR ($9::UUID IS NOT NULL AND ot.area_id_snapshot = $9)
+              OR (
+                  ($9::UUID IS NOT NULL OR $10::BOOL)
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = ot.community_id
+                            AND g.membership_id = $11
+                            AND g.mode = $12
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_operation', 'verify_whereabouts', 'manage_sites')
+                            AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
+                            AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    WHERE ss.community_id = ot.community_id
+                                      AND ss.operation_id = ot.operation_id
+                                      AND ss.resident_id = ot.resident_id
+                                      AND ss.site_id = g.site_id
+                                )
+                            )
+                      )
+                      OR (
+                          $10::BOOL
+                          AND EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = ot.community_id
+                                AND t.mode = $12
+                                AND t.operation_id = ot.operation_id
+                                AND t.assignee_membership_id = $11
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                AND (t.resident_id = ot.resident_id OR t.household_id = ot.household_id_snapshot)
+                          )
+                      )
+                  )
+              )
+          )
+          AND ($3::BOOL = TRUE OR ot.excluded_at IS NULL)
+          AND ($4::TEXT IS NULL OR pos.status = $4)
+          AND ($5::BOOL IS NOT TRUE OR pos.conflict = TRUE)
         ORDER BY r.display_name ASC, ot.resident_id ASC
-        LIMIT $7 OFFSET $8
+        LIMIT $6 OFFSET $7
         "#,
     )
     .bind(member.community_id)
     .bind(op_id)
-    .bind(area_scope)
     .bind(query.include_excluded.unwrap_or(false))
     .bind(&query.status)
     .bind(query.conflict_only.unwrap_or(false))
     .bind(limit)
     .bind(offset)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(&mode)
     .fetch_all(&state.db)
     .await?;
 
@@ -1340,11 +1332,13 @@ pub async fn list_operation_whereabouts(
     }
 
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
-    let area_scope = if member.is_desa_coordinator() {
-        None
-    } else {
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
         member.area_id
+    } else {
+        None
     };
+    let is_volunteer = member.role == "volunteer";
 
     let rows = sqlx::query_as::<_, WhereaboutsRow>(
         r#"
@@ -1355,19 +1349,55 @@ pub async fn list_operation_whereabouts(
           ON ot.operation_id = w.operation_id AND ot.resident_id = w.resident_id
         WHERE w.community_id = $1
           AND w.operation_id = $2
-          AND ($3::UUID IS NULL OR ot.area_id_snapshot = $3)
-          AND ($4::UUID IS NULL OR w.resident_id = $4)
-          AND ($5::TEXT IS NULL OR w.kind = $5)
+          AND (
+              $6::BOOL
+              OR ($7::UUID IS NOT NULL AND ot.area_id_snapshot = $7)
+              OR (
+                  ($7::UUID IS NOT NULL OR $8::BOOL)
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = w.community_id
+                            AND g.membership_id = $9
+                            AND g.mode = $10
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN ('manage_operation', 'verify_whereabouts', 'manage_sites')
+                            AND (g.operation_id IS NULL OR g.operation_id = w.operation_id)
+                            AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
+                            AND (g.site_id IS NULL OR g.site_id = w.site_id)
+                      )
+                      OR (
+                          $8::BOOL
+                          AND EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = w.community_id
+                                AND t.mode = $10
+                                AND t.operation_id = w.operation_id
+                                AND t.assignee_membership_id = $9
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                AND (t.resident_id = w.resident_id OR t.household_id = ot.household_id_snapshot)
+                          )
+                      )
+                  )
+              )
+          )
+          AND ($3::UUID IS NULL OR w.resident_id = $3)
+          AND ($4::TEXT IS NULL OR w.kind = $4)
         ORDER BY w.observed_at DESC, w.received_at DESC, w.id DESC
-        LIMIT $6
+        LIMIT $5
         "#,
     )
     .bind(member.community_id)
     .bind(op_id)
-    .bind(area_scope)
     .bind(query.resident_id)
     .bind(&query.kind)
     .bind(limit)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(&mode)
     .fetch_all(&state.db)
     .await?;
 
@@ -1591,39 +1621,15 @@ pub async fn list_visitors(
             "Daftar tamu/pendatang tidak tercatat hanya untuk petugas berwenang.".to_string(),
         ));
     }
-    if member.role == "volunteer" {
-        let mode_str = query.mode.as_deref().unwrap_or("operational");
-        let mut allowed = false;
-        for cap in [
-            "verify_whereabouts",
-            "contingency_record",
-            "manage_operation",
-            "review_conflict",
-        ] {
-            if member
-                .has_scoped_capability(
-                    &state.db,
-                    cap,
-                    Some(mode_str),
-                    member.area_id,
-                    query.site_id,
-                    query.operation_id,
-                )
-                .await?
-            {
-                allowed = true;
-                break;
-            }
-        }
-        if !allowed {
-            return Err(AppError::Forbidden(
-                "FORBIDDEN",
-                "Tidak memiliki grant posko/operasi untuk melihat daftar tamu.".to_string(),
-            ));
-        }
-    }
 
     let mode = parse_cycle_mode(query.mode.as_deref())?;
+    if !has_any_visitor_endpoint_scope(&state.db, &member, mode).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak memiliki grant posko/operasi untuk melihat daftar tamu.".to_string(),
+        ));
+    }
+
     if let Some(st) = query.status.as_deref() {
         if !matches!(st, "UNMATCHED" | "MATCHED" | "NO_MATCH") {
             return Err(AppError::InvalidInput(
@@ -1631,7 +1637,7 @@ pub async fn list_visitors(
             ));
         }
     }
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
 
     let rows = sqlx::query_as::<_, VisitorRow>(
         r#"
@@ -1646,7 +1652,6 @@ pub async fn list_visitors(
           AND ($4::UUID IS NULL OR v.site_id = $4)
           AND ($5::TEXT IS NULL OR v.status = $5)
         ORDER BY v.observed_at DESC, v.id DESC
-        LIMIT $6
         "#,
     )
     .bind(member.community_id)
@@ -1654,13 +1659,15 @@ pub async fn list_visitors(
     .bind(query.operation_id)
     .bind(query.site_id)
     .bind(&query.status)
-    .bind(limit)
     .fetch_all(&state.db)
     .await?;
 
-    let dtos: Vec<VisitorDto> = rows
-        .into_iter()
-        .map(|r| VisitorDto {
+    let mut dtos = Vec::with_capacity(rows.len().min(limit));
+    for r in rows {
+        if !can_read_visitor(&state.db, &member, mode, r.id).await? {
+            continue;
+        }
+        dtos.push(VisitorDto {
             id: r.id,
             community_id: r.community_id,
             operation_id: r.operation_id,
@@ -1672,8 +1679,11 @@ pub async fn list_visitors(
             event_id: r.event_id,
             observed_at: format_utc(r.observed_at),
             status: r.status,
-        })
-        .collect();
+        });
+        if dtos.len() >= limit {
+            break;
+        }
+    }
 
     Ok((
         StatusCode::OK,
@@ -1943,8 +1953,16 @@ pub async fn get_operational_map(
     member: ActiveMember,
     Query(query): Query<OperationalMapQuery>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<OperationalMapData>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Peta operasional hanya untuk petugas berwenang; gunakan endpoint publik.".to_string(),
+        ));
+    }
+
     let mode = parse_cycle_mode(query.mode.as_deref())?;
-    let active_op_id = match query.operation_id {
+    let requested_op_id = query.operation_id;
+    let active_op_id = match requested_op_id {
         Some(id) => {
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM operations WHERE community_id = $1 AND mode = $2 AND id = $3)",
@@ -1957,25 +1975,45 @@ pub async fn get_operational_map(
             if !exists {
                 return Err(AppError::NotFound);
             }
+            if !can_read_operation(&state.db, &member, mode, id).await? {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Tidak berwenang melihat peta operasional untuk operasi ini.".to_string(),
+                ));
+            }
             Some(id)
         }
         None => {
-            sqlx::query_scalar::<_, Uuid>(
+            let candidate: Option<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM operations WHERE community_id = $1 AND mode = $2 AND status = 'OPEN' LIMIT 1",
             )
             .bind(member.community_id)
             .bind(mode)
             .fetch_optional(&state.db)
-            .await?
+            .await?;
+            match candidate {
+                Some(id) if can_read_operation(&state.db, &member, mode, id).await? => Some(id),
+                _ => None,
+            }
         }
     };
 
+    if !has_operational_map_authority(&state.db, &member, mode, requested_op_id).await? {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak memiliki otoritas atau grant aktif untuk melihat peta operasional.".to_string(),
+        ));
+    }
+
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+    let is_volunteer = member.role == "volunteer";
+
     let area_aggregates = if let Some(op_id) = active_op_id {
-        let area_scope = if member.is_desa_coordinator() {
-            None
-        } else {
-            member.area_id
-        };
         sqlx::query_as::<_, MapAreaAggregateDto>(
             r#"
             SELECT
@@ -1994,21 +2032,74 @@ pub async fn get_operational_map(
               ON pos.operation_id = ot.operation_id AND pos.resident_id = ot.resident_id
             WHERE ot.community_id = $1
               AND ot.operation_id = $2
-              AND ($3::UUID IS NULL OR ot.area_id_snapshot = $3)
+              AND (
+                  $3::BOOL
+                  OR ($4::UUID IS NOT NULL AND ot.area_id_snapshot = $4)
+                  OR (
+                      $5::BOOL
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM staff_grants g
+                              WHERE g.community_id = ot.community_id
+                                AND g.membership_id = $6
+                                AND g.mode = $7
+                                AND g.revoked_at IS NULL
+                                AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND g.capability IN (
+                                    'manage_operation',
+                                    'verify_whereabouts',
+                                    'manage_sites',
+                                    'contingency_record',
+                                    'review_priority',
+                                    'manage_recovery'
+                                )
+                                AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
+                                AND (
+                                    (g.area_id IS NULL AND g.site_id IS NULL AND g.operation_id = ot.operation_id)
+                                    OR (g.area_id IS NOT NULL AND g.area_id = ot.area_id_snapshot AND g.site_id IS NULL)
+                                    OR (
+                                        g.site_id IS NOT NULL
+                                        AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
+                                        AND EXISTS (
+                                            SELECT 1 FROM shelter_stays ss
+                                            WHERE ss.community_id = ot.community_id
+                                              AND ss.operation_id = ot.operation_id
+                                              AND ss.resident_id = ot.resident_id
+                                              AND ss.site_id = g.site_id
+                                        )
+                                    )
+                                )
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = ot.community_id
+                                AND t.mode = $7
+                                AND t.operation_id = ot.operation_id
+                                AND t.assignee_membership_id = $6
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                AND (t.resident_id = ot.resident_id OR t.household_id = ot.household_id_snapshot)
+                          )
+                      )
+                  )
+              )
             GROUP BY a.id, a.label
             ORDER BY a.label ASC
             "#,
         )
         .bind(member.community_id)
         .bind(op_id)
-        .bind(area_scope)
+        .bind(is_desa_coord)
+        .bind(rt_area_id)
+        .bind(is_volunteer)
+        .bind(member.membership_id)
+        .bind(mode)
         .fetch_all(&state.db)
         .await?
     } else {
         Vec::new()
     };
 
-    let sites = sqlx::query_as::<_, MapSiteMarkerDto>(
+    let candidate_sites = sqlx::query_as::<_, MapSiteMarkerDto>(
         r#"
         SELECT
             s.id AS site_id,
@@ -2044,16 +2135,21 @@ pub async fn get_operational_map(
             ), 0) AS unlisted_visitors_count
         FROM sites s
         WHERE s.community_id = $1
-          AND (s.public_visible = TRUE OR $4 = 'coordinator')
         ORDER BY s.label ASC
         "#,
     )
     .bind(member.community_id)
     .bind(mode)
     .bind(active_op_id)
-    .bind(&member.role)
     .fetch_all(&state.db)
     .await?;
+
+    let mut sites = Vec::with_capacity(candidate_sites.len());
+    for site in candidate_sites {
+        if can_read_site(&state.db, &member, mode, site.site_id, false).await? {
+            sites.push(site);
+        }
+    }
 
     Ok((
         StatusCode::OK,

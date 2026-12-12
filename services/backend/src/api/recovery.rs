@@ -981,8 +981,7 @@ pub async fn act_on_recovery_case(
         .is_some_and(|e| !crate::api::sync::is_valid_opaque_evidence_ref(e))
     {
         return Err(AppError::InvalidInput(
-            "evidence_ref harus berupa kode opaque terstruktur (mis. ba-serah-terima-01) tanpa PII."
-                .to_string(),
+            "evidence_ref harus berupa UUID v4 kanonis lowercase (opaque tanpa PII).".to_string(),
         ));
     }
     let next_review_at = match req

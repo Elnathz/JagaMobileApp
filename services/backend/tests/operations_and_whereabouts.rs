@@ -814,7 +814,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a_id,
             "method": "officer_physical",
-            "evidence_ref": "checkin-posko-a"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, rv1) = send_req(
@@ -848,7 +848,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a_id,
             "method": "officer_physical",
-            "evidence_ref": "checkin-rt01"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, rv2) = send_req(
@@ -930,7 +930,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_b_id,
             "method": "officer_physical",
-            "evidence_ref": "posko-b-offline"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (_, rconf) = send_req(
@@ -974,7 +974,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
         "expected_version": 4,
         "payload": {
             "site_id": site_a_id,
-            "evidence_ref": "keluar-posko-a"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, rco) = send_req(
@@ -1466,7 +1466,7 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a,
             "method": "officer_physical",
-            "evidence_ref": "ev-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, res_no_grant) = send_req(
@@ -1499,10 +1499,15 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
     assert_eq!(st, StatusCode::CREATED, "grant rt01: {g_resp}");
     let rt01_granted = login_and_provision(&app, "rt01_grant_chk", pw, 92).await;
 
-    // 3. Reject PII in evidence_ref (single word, name with space, phone numbers, prefix+phone)
+    // 3. Reject free text, prefixed names/slugs, phone numbers, nil/uppercase UUIDs in evidence_ref
     for bad_ref in [
         "Budi Santoso",
         "Siti",
+        "ev-siti-01",
+        "ref-budi-02",
+        "ref-siti-aminah",
+        "ba-budi-santoso-01",
+        "ev-01",
         "081234567890",
         "0812-3456-7890",
         "ref-081234567890",
@@ -1511,6 +1516,8 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
         "ref_6281234567890",
         "ev-08123456",
         "wa:08123456789",
+        "00000000-0000-0000-0000-000000000000",
+        "550E8400-E29B-41D4-A716-446655440000",
     ] {
         let ev_pii = rt01_granted.sign_event(json!({
             "schema_version": 2,
@@ -1567,7 +1574,7 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a,
             "method": "officer_physical",
-            "evidence_ref": "ev-posko-001"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, res_ok) = send_req(
@@ -1616,6 +1623,739 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
         res_co_pii["data"]["receipts"][0]["code"],
         "INVALID_EVIDENCE_REF"
     );
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn access_matrix_sites_operations_visitors_map_bootstrap_and_mode_occupancy() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 03'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let hh03_id: Uuid = sqlx::query_scalar(
+        "SELECT household_id FROM residents WHERE community_id = $1 AND id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt03)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+
+    // Create 3 sites: 1 public, 1 private for RT01 (site_a), 1 private for RT03 (site_b)
+    let (st, s_pub) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Publik Umum",
+            "state": "open",
+            "capacity": 80,
+            "public_visible": true,
+            "source": "desa"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "s_pub: {s_pub}");
+    let site_pub = Uuid::parse_str(s_pub["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (st, s_a) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Privat RT01",
+            "state": "open",
+            "capacity": 40,
+            "public_visible": false,
+            "source": "desa"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "s_a: {s_a}");
+    let site_a = Uuid::parse_str(s_a["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (st, s_b) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Privat RT03",
+            "state": "open",
+            "capacity": 40,
+            "public_visible": false,
+            "source": "desa"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "s_b: {s_b}");
+    let site_b = Uuid::parse_str(s_b["data"]["id"].as_str().unwrap()).unwrap();
+
+    // Seed Op1 (operational, RT01 target only, linked to site_a) and Op2 (operational, RT03 target only, linked to site_b)
+    // plus OpDrill (drill, RT01 target, linked to site_a) to verify mode-separated occupancy on site_a!
+    let op1 = Uuid::new_v4();
+    let op2 = Uuid::new_v4();
+    let op_drill = Uuid::new_v4();
+    for (oid, mode, status, aref, res_id, hh_id, area_id, sid) in [
+        (
+            op1,
+            "operational",
+            "OPEN",
+            "SK-MX-OP1",
+            fix.res_rt01,
+            fix.hh01_id,
+            rt01_id,
+            site_a,
+        ),
+        (
+            op2,
+            "operational",
+            "CLOSED",
+            "SK-MX-OP2",
+            fix.res_rt03,
+            hh03_id,
+            rt03_id,
+            site_b,
+        ),
+        (
+            op_drill,
+            "drill",
+            "OPEN",
+            "SK-MX-DRILL",
+            fix.res_rt01,
+            fix.hh01_id,
+            rt01_id,
+            site_a,
+        ),
+    ] {
+        sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, $3, $4, $5, 'BPBD', NOW(), $6, $7)")
+            .bind(oid)
+            .bind(fix.community_id)
+            .bind(mode)
+            .bind(fix.volcano_id)
+            .bind(aref)
+            .bind(status)
+            .bind(fix.coord.account_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(sid)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)")
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .bind(hh_id)
+            .bind(area_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'VERIFIED_SHELTER')")
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        let obs_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())")
+            .bind(obs_id)
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .bind(sid)
+            .bind(fix.coord.account_id)
+            .bind(Uuid::new_v4())
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())")
+            .bind(Uuid::new_v4())
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .bind(sid)
+            .bind(obs_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    // Seed Visitor A at (op1, site_a) and Visitor B at (op2, site_b)
+    let vis_a = Uuid::new_v4();
+    let vis_b = Uuid::new_v4();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Posko A', 'vis-a-01', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_a)
+        .bind(fix.community_id)
+        .bind(op1)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Posko B', 'vis-b-01', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_b)
+        .bind(fix.community_id)
+        .bind(op2)
+        .bind(site_b)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Create actors: RT01 coord, volunteer without grant (area RT01), volunteer without grant (area NULL), volunteer with grant on site_a
+    let mut actor_tokens = std::collections::HashMap::new();
+    let mut vol_site_a_mem = Uuid::nil();
+    for (uname, role, area_opt) in [
+        ("mx_rt01", "coordinator", Some(rt01_id)),
+        ("mx_vol_nogrant_rt", "volunteer", Some(rt01_id)),
+        ("mx_vol_nogrant_null", "volunteer", None),
+        ("mx_vol_site_a", "volunteer", None),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area_opt)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        if uname == "mx_vol_site_a" {
+            vol_site_a_mem = mem;
+        }
+        let (_, lg) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        actor_tokens.insert(
+            uname,
+            lg["data"]["access_token"].as_str().unwrap().to_string(),
+        );
+    }
+
+    // Grant verify_whereabouts strictly on site_a (operational) to mx_vol_site_a
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(vol_site_a_mem)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let desa_tok = fix.coord.access_token.as_str();
+    let rt01_tok = actor_tokens["mx_rt01"].as_str();
+    let vol_ng_rt_tok = actor_tokens["mx_vol_nogrant_rt"].as_str();
+    let vol_ng_null_tok = actor_tokens["mx_vol_nogrant_null"].as_str();
+    let vol_sa_tok = actor_tokens["mx_vol_site_a"].as_str();
+    let res_tok = fix.resident.access_token.as_str();
+
+    let id_set = |arr: &[Value], key: &str| -> std::collections::HashSet<String> {
+        arr.iter()
+            .filter_map(|v| v[key].as_str().map(ToString::to_string))
+            .collect()
+    };
+
+    // === 1. list_sites & mode-separated occupancy ===
+    let (st, desa_sites_op) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ds_op_arr = desa_sites_op["data"].as_array().unwrap();
+    let ds_ids = id_set(ds_op_arr, "id");
+    assert!(ds_ids.contains(&site_pub.to_string()));
+    assert!(ds_ids.contains(&site_a.to_string()));
+    assert!(ds_ids.contains(&site_b.to_string()));
+    // Mode separation: site_a has 1 stay in operational AND 1 stay in drill -> operational MUST report 1, NOT 2!
+    let site_a_op_dto = ds_op_arr
+        .iter()
+        .find(|s| s["id"] == site_a.to_string())
+        .unwrap();
+    assert_eq!(site_a_op_dto["active_stays_warning"], 1);
+    let (st, desa_sites_drill) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=drill",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let site_a_dr_dto = desa_sites_drill["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == site_a.to_string())
+        .unwrap();
+    assert_eq!(site_a_dr_dto["active_stays_warning"], 1);
+
+    // RT01 sees public + site_a (RT01), NOT private site_b (RT03)
+    let (st, rt_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_sids = id_set(rt_sites["data"].as_array().unwrap(), "id");
+    assert!(rt_sids.contains(&site_pub.to_string()));
+    assert!(rt_sids.contains(&site_a.to_string()));
+    assert!(
+        !rt_sids.contains(&site_b.to_string()),
+        "RT01 must not see private site_b: {rt_sids:?}"
+    );
+
+    // Volunteers without grant (both with RT area and area NULL) see 0 private sites (even when passing ?public_visible=false!)
+    for (lbl, tok) in [
+        ("vol_ng_rt", vol_ng_rt_tok),
+        ("vol_ng_null", vol_ng_null_tok),
+    ] {
+        let (st, vs) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/sites?mode=operational&public_visible=false",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{lbl}: {vs}");
+        assert_eq!(
+            vs["data"].as_array().unwrap().len(),
+            0,
+            "{lbl} must not see private sites: {vs}"
+        );
+    }
+
+    // Volunteer with grant on site_a sees public + site_a, NOT private site_b
+    let (st, vsa) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vsa_ids = id_set(vsa["data"].as_array().unwrap(), "id");
+    assert!(vsa_ids.contains(&site_a.to_string()));
+    assert!(
+        !vsa_ids.contains(&site_b.to_string()),
+        "site_a grant must not open site_b"
+    );
+
+    // Guest sees ONLY public site; resident gets 403 on private /api/v1/sites
+    let (st, pub_sites) = send_req(&app, Method::GET, "/api/v1/public/sites", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let pub_ids = id_set(pub_sites["data"].as_array().unwrap(), "id");
+    assert!(pub_ids.contains(&site_pub.to_string()));
+    assert!(!pub_ids.contains(&site_a.to_string()));
+    assert!(!pub_ids.contains(&site_b.to_string()));
+    let (st, _) = send_req(&app, Method::GET, "/api/v1/sites", Some(res_tok), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // === 2. list_operations ===
+    let (st, desa_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let d_op_ids = id_set(desa_ops["data"].as_array().unwrap(), "id");
+    assert!(d_op_ids.contains(&op1.to_string()) && d_op_ids.contains(&op2.to_string()));
+
+    let (st, rt_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_op_ids = id_set(rt_ops["data"].as_array().unwrap(), "id");
+    assert!(rt_op_ids.contains(&op1.to_string()));
+    assert!(
+        !rt_op_ids.contains(&op2.to_string()),
+        "RT01 must not see RT03-only op2"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok] {
+        let (st, v_ops) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/operations?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v_ops["data"].as_array().unwrap().len(), 0);
+    }
+
+    let (st, vsa_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vsa_op_ids = id_set(vsa_ops["data"].as_array().unwrap(), "id");
+    assert!(vsa_op_ids.contains(&op1.to_string()));
+    assert!(!vsa_op_ids.contains(&op2.to_string()));
+
+    // === 3. get_site_occupancy ===
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_b}/occupancy?mode=operational"),
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_b}/occupancy?mode=operational"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 must not read site_b occupancy"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_b}/occupancy?mode=operational"),
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // === 4. list_visitors (WITHOUT optional site_id/operation_id query filters!) ===
+    let (st, d_vis) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let d_vids = id_set(d_vis["data"].as_array().unwrap(), "id");
+    assert!(d_vids.contains(&vis_a.to_string()) && d_vids.contains(&vis_b.to_string()));
+
+    let (st, rt_vis) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_vids = id_set(rt_vis["data"].as_array().unwrap(), "id");
+    assert!(rt_vids.contains(&vis_a.to_string()));
+    assert!(
+        !rt_vids.contains(&vis_b.to_string()),
+        "RT01 must not see RT03 visitor"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/visitors?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    let (st, vsa_vis) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol site_a visitors: {vsa_vis}");
+    let vsa_vids = id_set(vsa_vis["data"].as_array().unwrap(), "id");
+    assert!(vsa_vids.contains(&vis_a.to_string()));
+    assert!(
+        !vsa_vids.contains(&vis_b.to_string()),
+        "site_a grant must not open site_b visitor"
+    );
+
+    // === 5. get_operational_map ===
+    let (st, d_map) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op1}"),
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dm_sids = id_set(d_map["data"]["sites"].as_array().unwrap(), "site_id");
+    assert!(dm_sids.contains(&site_a.to_string()) && dm_sids.contains(&site_b.to_string()));
+
+    let (st, rt_map) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op1}"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rtm_sids = id_set(rt_map["data"]["sites"].as_array().unwrap(), "site_id");
+    assert!(rtm_sids.contains(&site_a.to_string()));
+    assert!(
+        !rtm_sids.contains(&site_b.to_string()),
+        "RT01 map must not include private site_b"
+    );
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op2}"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 must not view map for RT03-only op2"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/map/operational?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "unscoped user must be forbidden on operational map"
+        );
+    }
+
+    let (st, vsa_map) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op1}"),
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vsa_map: {vsa_map}");
+    let vsam_sids = id_set(vsa_map["data"]["sites"].as_array().unwrap(), "site_id");
+    assert!(vsam_sids.contains(&site_a.to_string()));
+    assert!(!vsam_sids.contains(&site_b.to_string()));
+
+    // === 6. bootstrap snapshot ===
+    let (st, rt_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rtb_sids = id_set(
+        rt_boot["data"]["snapshot"]["sites"].as_array().unwrap(),
+        "id",
+    );
+    let rtb_oids = id_set(
+        rt_boot["data"]["snapshot"]["operations"]
+            .as_array()
+            .unwrap(),
+        "id",
+    );
+    let rtb_vids = id_set(
+        rt_boot["data"]["snapshot"]["visitors"].as_array().unwrap(),
+        "id",
+    );
+    assert!(rtb_sids.contains(&site_a.to_string()) && !rtb_sids.contains(&site_b.to_string()));
+    assert!(rtb_oids.contains(&op1.to_string()) && !rtb_oids.contains(&op2.to_string()));
+    assert!(rtb_vids.contains(&vis_a.to_string()) && !rtb_vids.contains(&vis_b.to_string()));
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok] {
+        let (st, vb) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/bootstrap?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let vb_sids = id_set(vb["data"]["snapshot"]["sites"].as_array().unwrap(), "id");
+        assert!(vb_sids.contains(&site_pub.to_string()));
+        assert!(!vb_sids.contains(&site_a.to_string()) && !vb_sids.contains(&site_b.to_string()));
+        assert_eq!(
+            vb["data"]["snapshot"]["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            vb["data"]["snapshot"]["visitors"].as_array().unwrap().len(),
+            0
+        );
+    }
+
+    let (st, vsa_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vsab_sids = id_set(
+        vsa_boot["data"]["snapshot"]["sites"].as_array().unwrap(),
+        "id",
+    );
+    let vsab_oids = id_set(
+        vsa_boot["data"]["snapshot"]["operations"]
+            .as_array()
+            .unwrap(),
+        "id",
+    );
+    let vsab_vids = id_set(
+        vsa_boot["data"]["snapshot"]["visitors"].as_array().unwrap(),
+        "id",
+    );
+    assert!(vsab_sids.contains(&site_a.to_string()) && !vsab_sids.contains(&site_b.to_string()));
+    assert!(vsab_oids.contains(&op1.to_string()) && !vsab_oids.contains(&op2.to_string()));
+    assert!(vsab_vids.contains(&vis_a.to_string()) && !vsab_vids.contains(&vis_b.to_string()));
+
+    let (st, res_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(res_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rb_sids = id_set(
+        res_boot["data"]["snapshot"]["sites"].as_array().unwrap(),
+        "id",
+    );
+    assert!(rb_sids.contains(&site_pub.to_string()));
+    assert!(!rb_sids.contains(&site_a.to_string()) && !rb_sids.contains(&site_b.to_string()));
 
     temp.cleanup().await;
 }

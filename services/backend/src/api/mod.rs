@@ -14,6 +14,7 @@ pub mod recovery;
 pub mod road_reports;
 pub mod roster;
 pub mod routing;
+pub mod scope;
 pub mod sites;
 pub mod sync;
 pub mod sync_pull;

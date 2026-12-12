@@ -481,7 +481,7 @@ async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
             "expected_version": 3,
             "action": "SUBMIT_VERIFICATION",
             "reason": "Alat bantu mobilitas telah diantar",
-            "evidence_ref": "ba-serah-terima-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         })),
     )
     .await;
@@ -497,7 +497,7 @@ async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
             "expected_version": 4,
             "action": "RESOLVE",
             "reason": "Coba tutup sendiri",
-            "evidence_ref": "ba-serah-terima-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         })),
     )
     .await;
@@ -513,7 +513,7 @@ async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
             "expected_version": 2,
             "action": "RESOLVE",
             "reason": "Verifikasi koordinator",
-            "evidence_ref": "ba-serah-terima-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         })),
     )
     .await;
@@ -530,7 +530,7 @@ async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
             "expected_version": 4,
             "action": "RESOLVE",
             "reason": "Terverifikasi koordinator dengan berita acara",
-            "evidence_ref": "ba-serah-terima-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         })),
     )
     .await;
@@ -1114,10 +1114,15 @@ async fn recovery_cases_list_isolates_residents_and_carryover_validates_help_rel
     assert_eq!(st, StatusCode::OK);
     assert_eq!(site_rec_list["data"]["items"].as_array().unwrap().len(), 0);
 
-    // Recovery action rejects PII / single-word / prefix+phone evidence_ref
+    // Recovery action rejects free text, prefixed names/slugs, phone numbers, nil/uppercase UUIDs
     let c1_id = c1["data"]["case_id"].as_str().unwrap();
     for bad_ev in [
         "Siti",
+        "ev-siti-01",
+        "ref-budi-02",
+        "ref-siti-aminah",
+        "ba-budi-santoso-01",
+        "ba-serah-terima-01",
         "081234567890",
         "Budi Santoso",
         "ref-081234567890",
@@ -1125,6 +1130,8 @@ async fn recovery_cases_list_isolates_residents_and_carryover_validates_help_rel
         "doc:0812-3456-7890",
         "ref_6281234567890",
         "ev-08123456",
+        "00000000-0000-0000-0000-000000000000",
+        "550E8400-E29B-41D4-A716-446655440000",
     ] {
         let (st, _) = send_req(
             &app,
@@ -1444,7 +1451,7 @@ async fn recovery_manage_grant_consistency_and_phase_first_write_race() {
             "expected_version": 1,
             "action": "RESOLVE",
             "reason": "Selesai oleh pemegang grant manage_recovery",
-            "evidence_ref": "ba-serah-terima-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         })),
     )
     .await;
@@ -1460,7 +1467,7 @@ async fn recovery_manage_grant_consistency_and_phase_first_write_race() {
             "expected_version": 1,
             "action": "RESOLVE",
             "reason": "Coba RT 03 di luar scope",
-            "evidence_ref": "ba-serah-terima-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         })),
     )
     .await;

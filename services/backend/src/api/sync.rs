@@ -2199,105 +2199,24 @@ async fn handle_whereabouts_reported(
     ))
 }
 
+/// Validates that `evidence_ref` is strictly a canonical lowercase RFC-4122 UUID v4
+/// (system/app-generated opaque identifier carrying zero free-text or PII).
 pub fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
-    if !(4..=64).contains(&raw.len()) || !raw.is_ascii() {
-        return false;
-    }
-
-    // 1. Canonical lowercase RFC-4122 UUID (system-issued random ID), optionally `<kind>:<uuid>`.
-    let uuid_candidate = match raw.split_once(':') {
-        Some((prefix, rest))
-            if (2..=8).contains(&prefix.len())
-                && prefix.bytes().all(|b| b.is_ascii_lowercase()) =>
-        {
-            rest
-        }
-        _ => raw,
-    };
-    if uuid_candidate.len() == 36
-        && uuid_candidate
+    if raw.len() != 36
+        || !raw
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-        && Uuid::parse_str(uuid_candidate).is_ok()
-    {
-        return true;
-    }
-
-    // 2. Content-addressed digest `sha256:<64 lowercase hex>`.
-    if let Some(hex) = raw.strip_prefix("sha256:") {
-        return hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    }
-
-    // 3. Strict lowercase system-issued opaque code grammar:
-    //    `<allowed_prefix>(:-|_|:<seg>)+` with 2..=5 segments, lowercase ASCII [a-z0-9] only,
-    //    no PII keywords, and tight digit constraints so phone/contact numbers cannot bypass
-    //    behind a prefix (`ref-081234567890`, `doc-081234567890`, `doc:0812-3456-7890`, etc.).
-    if !raw
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b':'))
     {
         return false;
     }
-
-    let segments: Vec<&str> = raw.split(['-', '_', ':']).collect();
-    if !(2..=5).contains(&segments.len()) || segments.iter().any(|s| s.is_empty()) {
-        return false;
+    match Uuid::parse_str(raw) {
+        Ok(u) => {
+            u.get_version_num() == 4
+                && u.get_variant() == uuid::Variant::RFC4122
+                && u.hyphenated().to_string() == raw
+        }
+        Err(_) => false,
     }
-
-    const ALLOWED_PREFIXES: &[&str] = &[
-        "ev", "ba", "ref", "doc", "obs", "stay", "case", "checkin", "keluar", "posko", "sync",
-        "sig", "qr",
-    ];
-    if !ALLOWED_PREFIXES.contains(&segments[0]) {
-        return false;
-    }
-
-    const DISALLOWED_PII_TAGS: &[&str] = &[
-        "tel", "telp", "phone", "hp", "wa", "whatsapp", "nik", "ktp", "kk", "nama", "name",
-        "email", "alamat",
-    ];
-
-    let mut pure_digit_segments = 0usize;
-    for (idx, seg) in segments.iter().enumerate().skip(1) {
-        if DISALLOWED_PII_TAGS.contains(seg) {
-            return false;
-        }
-        let digit_count = seg.bytes().filter(|b| b.is_ascii_digit()).count();
-        let mut max_digit_run = 0usize;
-        let mut cur_run = 0usize;
-        for b in seg.bytes() {
-            if b.is_ascii_digit() {
-                cur_run += 1;
-                max_digit_run = max_digit_run.max(cur_run);
-            } else {
-                cur_run = 0;
-            }
-        }
-        // Any run of >=5 digits looks like a contact/phone/NIK sequence.
-        if max_digit_run >= 5 {
-            return false;
-        }
-
-        let is_all_digits = digit_count == seg.len();
-        if is_all_digits {
-            pure_digit_segments += 1;
-            // Allow at most one trailing short numeric index (`-01`, `-001`, up to 4 digits).
-            if pure_digit_segments > 1 || idx != segments.len() - 1 || seg.len() > 4 {
-                return false;
-            }
-        } else if digit_count >= 5 {
-            // Only pure lowercase hex system tokens (8..=32 chars with >=2 hex letters) may have 5+ scattered digits.
-            let hex_alpha_count = seg.bytes().filter(|b| matches!(b, b'a'..=b'f')).count();
-            let is_hex_token = (8..=32).contains(&seg.len())
-                && seg.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                && hex_alpha_count >= 2;
-            if !is_hex_token {
-                return false;
-            }
-        }
-    }
-
-    true
 }
 
 async fn handle_whereabouts_verified(
@@ -3086,7 +3005,7 @@ async fn handle_contingency_observed(
 
     let authorized = if member.role == "resident" {
         false
-    } else if member.role == "coordinator" {
+    } else if member.is_desa_coordinator() {
         true
     } else {
         member

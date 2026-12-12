@@ -13,6 +13,7 @@ use crate::{
         cycles::{append_scoped_change_tx, format_utc, parse_cycle_mode, ScopedChangeLogEntry},
         envelope::{wrap_response, ApiEnvelope},
         public::{DataEnvelope, EnvelopeMeta},
+        scope::can_read_site,
     },
     app_state::AppState,
     error::AppError,
@@ -86,6 +87,7 @@ pub struct SiteOccupancyDto {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct ListSitesQuery {
+    pub mode: Option<String>,
     pub kind: Option<String>,
     pub state: Option<String>,
     pub public_visible: Option<bool>,
@@ -228,27 +230,7 @@ async fn has_site_read_authority(
     mode: &str,
     site_id: Uuid,
 ) -> Result<bool, AppError> {
-    if member.role == "coordinator" {
-        return Ok(true);
-    }
-    if member.role == "volunteer" {
-        for cap in ["manage_sites", "verify_whereabouts", "manage_operation"] {
-            if member
-                .has_scoped_capability(
-                    &state.db,
-                    cap,
-                    Some(mode),
-                    member.area_id,
-                    Some(site_id),
-                    None,
-                )
-                .await?
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    can_read_site(&state.db, member, mode, site_id, true).await
 }
 
 async fn load_site_row(
@@ -342,6 +324,7 @@ pub async fn list_sites(
         ));
     }
 
+    let mode = parse_cycle_mode(query.mode.as_deref())?;
     if let Some(k) = query.kind.as_deref() {
         if !VALID_SITE_KINDS.contains(&k) {
             return Err(AppError::InvalidInput(
@@ -357,7 +340,7 @@ pub async fn list_sites(
         }
     }
 
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
     let rows = sqlx::query_as::<_, SiteJoinRow>(
         r#"
         SELECT s.id, s.community_id, s.kind, s.label, s.latitude, s.longitude,
@@ -371,27 +354,42 @@ pub async fn list_sites(
           AND ($3::TEXT IS NULL OR s.state = $3)
           AND ($4::BOOL IS NULL OR s.public_visible = $4)
         ORDER BY s.label ASC, s.id ASC
-        LIMIT $5
         "#,
     )
     .bind(member.community_id)
     .bind(&query.kind)
     .bind(&query.state)
     .bind(query.public_visible)
-    .bind(limit)
     .fetch_all(&state.db)
     .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    let mut out = Vec::with_capacity(rows.len().min(limit));
     for row in rows {
+        if !can_read_site(&state.db, &member, mode, row.id, false).await? {
+            continue;
+        }
+        // Separate active shelter stay count strictly by `mode` (operational vs drill).
         let active_stays: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM shelter_stays WHERE community_id = $1 AND site_id = $2 AND checked_out_at IS NULL",
+            r#"
+            SELECT COUNT(*)::BIGINT
+            FROM shelter_stays ss
+            JOIN operations op
+              ON op.community_id = ss.community_id AND op.id = ss.operation_id
+            WHERE ss.community_id = $1
+              AND ss.site_id = $2
+              AND ss.checked_out_at IS NULL
+              AND op.mode = $3
+            "#,
         )
         .bind(member.community_id)
         .bind(row.id)
+        .bind(mode)
         .fetch_one(&state.db)
         .await?;
         out.push(row.to_dto(active_stays));
+        if out.len() >= limit {
+            break;
+        }
     }
 
     Ok((
@@ -719,9 +717,18 @@ pub async fn patch_site(
     .execute(&mut *tx)
     .await?;
 
-    // Note: closing an occupied site never auto-relocates active shelter_stays; preserve warning count.
+    // Note: closing an occupied site never auto-relocates active shelter_stays; preserve operational warning count only.
     let active_stays: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM shelter_stays WHERE community_id = $1 AND site_id = $2 AND checked_out_at IS NULL",
+        r#"
+        SELECT COUNT(*)::BIGINT
+        FROM shelter_stays ss
+        JOIN operations op
+          ON op.community_id = ss.community_id AND op.id = ss.operation_id
+        WHERE ss.community_id = $1
+          AND ss.site_id = $2
+          AND ss.checked_out_at IS NULL
+          AND op.mode = 'operational'
+        "#,
     )
     .bind(member.community_id)
     .bind(site_id)
