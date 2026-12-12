@@ -158,7 +158,9 @@ pub struct EvaluationMetricsDto {
     pub reported_unverified: i64,
     pub unknown: i64,
     pub conflicts: i64,
-    pub unlisted_visitors_unmatched: i64,
+    /// `None` when the caller is area-scoped: unlisted visitors have no authoritative area
+    /// attribution, so an RT-scoped view must not report an operation-wide count.
+    pub unlisted_visitors_unmatched: Option<i64>,
     pub unmet_needs_open: i64,
     pub help_requests_open: i64,
     pub recovery_cases_open: i64,
@@ -1492,22 +1494,14 @@ pub async fn transition_lifecycle_phase(
         })?;
 
     let mut tx = state.db.begin().await?;
-    let authorized = member.is_desa_coordinator()
-        || member
-            .has_scoped_capability_exec(
-                &mut *tx,
-                "manage_operation",
-                Some(mode),
-                None,
-                None,
-                req.operation_id,
-            )
-            .await?;
+    // `community_phases` is keyed by (community_id, mode): it is a community-wide lifecycle
+    // state, not an operation record. An operation-scoped `manage_operation` grant must never
+    // mutate it, so only the desa coordinator (community-wide authority) may transition it.
+    let authorized = member.is_desa_coordinator();
     if !authorized {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
-            "Hanya koordinator desa / pemegang otoritas operasi yang dapat mengganti fase bencana."
-                .to_string(),
+            "Hanya koordinator desa yang dapat mengganti fase bencana komunitas.".to_string(),
         ));
     }
 
@@ -1770,13 +1764,22 @@ async fn compute_evaluation_metrics_tx(
     .fetch_one(&mut *conn)
     .await?;
 
-    let unlisted_visitors_unmatched: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM visitors WHERE community_id = $1 AND operation_id = $2 AND status = 'UNMATCHED'",
-    )
-    .bind(community_id)
-    .bind(op_id)
-    .fetch_one(&mut *conn)
-    .await?;
+    let unlisted_visitors_unmatched: Option<i64> = if area_scope.is_some() {
+        // Visitors carry a site, not an area. Without an authoritative area attribution a
+        // scoped (RT) view cannot claim a community-wide count, so report it as unavailable
+        // instead of leaking an operation-wide aggregate.
+        None
+    } else {
+        Some(
+            sqlx::query_scalar(
+                "SELECT COUNT(*)::BIGINT FROM visitors WHERE community_id = $1 AND operation_id = $2 AND status = 'UNMATCHED'",
+            )
+            .bind(community_id)
+            .bind(op_id)
+            .fetch_one(&mut *conn)
+            .await?,
+        )
+    };
 
     let unmet_needs_open: i64 = sqlx::query_scalar(
         r#"
@@ -1801,16 +1804,24 @@ async fn compute_evaluation_metrics_tx(
     let help_requests_open: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*)::BIGINT
-        FROM help_requests
-        WHERE community_id = $1
-          AND mode = $2
-          AND operation_id = $3
-          AND status = 'OPEN'
+        FROM help_requests hr
+        LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+        LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+        LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+        WHERE hr.community_id = $1
+          AND hr.mode = $2
+          AND hr.operation_id = $3
+          AND hr.status = 'OPEN'
+          AND (
+              $4::UUID IS NULL
+              OR COALESCE(h.area_id, h_res.area_id) = $4
+          )
         "#,
     )
     .bind(community_id)
     .bind(mode)
     .bind(op_id)
+    .bind(area_scope)
     .fetch_one(&mut *conn)
     .await?;
 
@@ -1935,6 +1946,14 @@ pub async fn get_operation_evaluation(
     let area_scope = if member.is_desa_coordinator() {
         None
     } else if member.role == "coordinator" {
+        // RT coordinator: the operation must actually contain an active target in their area,
+        // otherwise the operation is out of scope and no aggregate may be disclosed.
+        if !crate::api::scope::can_read_operation(&state.db, &member, &mode, op_id).await? {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Operasi ini di luar wilayah kewenangan Anda.".to_string(),
+            ));
+        }
         member.area_id
     } else {
         let can_read = member
@@ -1978,12 +1997,23 @@ pub async fn get_operation_evaluation(
     )
     .await?;
 
-    let latest_snap: Option<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT snapshot_version, notes FROM operation_evaluations WHERE operation_id = $1 ORDER BY snapshot_version DESC LIMIT 1",
-    )
-    .bind(op_id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    // Snapshot notes are authored for the whole operation, so an area-scoped (RT) caller must
+    // not receive them: they may describe targets outside that RT.
+    let latest_snap: Option<(i64, Option<String>)> = if area_scope.is_some() {
+        sqlx::query_as(
+            "SELECT snapshot_version, NULL::TEXT FROM operation_evaluations WHERE operation_id = $1 ORDER BY snapshot_version DESC LIMIT 1",
+        )
+        .bind(op_id)
+        .fetch_optional(&mut *conn)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT snapshot_version, notes FROM operation_evaluations WHERE operation_id = $1 ORDER BY snapshot_version DESC LIMIT 1",
+        )
+        .bind(op_id)
+        .fetch_optional(&mut *conn)
+        .await?
+    };
 
     Ok((
         StatusCode::OK,

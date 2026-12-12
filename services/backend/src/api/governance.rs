@@ -1180,6 +1180,82 @@ pub struct AckHandoverRequest {
     pub reason: Option<String>,
 }
 
+/// The membership and target being checked for handover authority.
+struct HandoverAuthorityQuery<'a> {
+    community_id: Uuid,
+    membership_id: Uuid,
+    role: &'a str,
+    area_id: Option<Uuid>,
+    mode: &'a str,
+    operation_id: Option<Uuid>,
+    site_id: Option<Uuid>,
+}
+
+/// Returns true when the queried membership currently holds authority over the handover target.
+///
+/// Handover is a delegation of an operation/site shift, so the incoming officer must be able
+/// to read that target themselves. Otherwise `incoming_actor_id` would be a permanent bypass
+/// around operation/site scope for `list_handovers` and `ack_handover`.
+async fn handover_target_authority<'e, E>(
+    exec: E,
+    q: HandoverAuthorityQuery<'_>,
+) -> Result<bool, AppError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let HandoverAuthorityQuery {
+        community_id,
+        membership_id,
+        role,
+        area_id,
+        mode,
+        operation_id,
+        site_id,
+    } = q;
+    if role == "coordinator" && area_id.is_none() {
+        return Ok(true);
+    }
+    if role == "resident" {
+        return Ok(false);
+    }
+    let allowed: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM staff_grants g
+            WHERE g.community_id = $1
+              AND g.membership_id = $2
+              AND g.mode = $3
+              AND g.revoked_at IS NULL
+              AND (g.expires_at IS NULL OR g.expires_at > NOW())
+              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+              AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+              AND (g.area_id IS NULL OR g.area_id = $4)
+              AND (g.operation_id IS NULL OR ($5::UUID IS NOT NULL AND g.operation_id = $5))
+              AND (g.site_id IS NULL OR ($6::UUID IS NOT NULL AND g.site_id = $6))
+        )
+        OR (
+            $5::UUID IS NOT NULL
+            AND EXISTS(
+                SELECT 1 FROM tasks t
+                WHERE t.community_id = $1
+                  AND t.operation_id = $5
+                  AND t.assignee_membership_id = $2
+                  AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+            )
+        )
+        "#,
+    )
+    .bind(community_id)
+    .bind(membership_id)
+    .bind(mode)
+    .bind(area_id)
+    .bind(operation_id)
+    .bind(site_id)
+    .fetch_one(exec)
+    .await?;
+    Ok(allowed)
+}
+
 pub async fn list_handovers(
     State(state): State<AppState>,
     member: ActiveMember,
@@ -1231,7 +1307,35 @@ pub async fn list_handovers(
           AND (
               $4::bool
               OR h.outgoing_actor_id = $5
-              OR h.incoming_actor_id = $5
+              OR (
+                  h.incoming_actor_id = $5
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          JOIN operations o ON o.community_id = g.community_id AND o.id = h.operation_id
+                          WHERE g.community_id = h.community_id
+                            AND g.membership_id = $8
+                            AND g.mode = o.mode
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                            AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+                            AND (g.area_id IS NULL OR g.area_id = $9)
+                            AND (g.operation_id IS NULL OR g.operation_id = h.operation_id)
+                            AND (g.site_id IS NULL OR g.site_id = h.site_id)
+                      )
+                      OR (
+                          h.operation_id IS NOT NULL
+                          AND EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = h.community_id
+                                AND t.operation_id = h.operation_id
+                                AND t.assignee_membership_id = $8
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                          )
+                      )
+                  )
+              )
               OR (
                   $6::uuid IS NOT NULL
                   AND EXISTS (
@@ -1254,6 +1358,8 @@ pub async fn list_handovers(
     .bind(member.account_id)
     .bind(rt_area_id)
     .bind(limit)
+    .bind(member.membership_id)
+    .bind(member.area_id)
     .fetch_all(&state.db)
     .await?;
 
@@ -1295,9 +1401,9 @@ pub async fn create_handover(
 
     let mut tx = state.db.begin().await?;
 
-    let incoming: Option<(Uuid, String)> = sqlx::query_as(
+    let incoming: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
         r#"
-        SELECT id, role
+        SELECT id, role, area_id
         FROM memberships
         WHERE community_id = $1
           AND account_id = $2
@@ -1310,7 +1416,7 @@ pub async fn create_handover(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((incoming_membership_id, incoming_role)) = incoming else {
+    let Some((incoming_membership_id, incoming_role, incoming_area_id)) = incoming else {
         return Err(AppError::InvalidInput(
             "Penerima handover bukan anggota aktif komunitas ini.".to_string(),
         ));
@@ -1346,6 +1452,33 @@ pub async fn create_handover(
         .await?;
         if !site_exists {
             return Err(AppError::NotFound);
+        }
+        // A site only belongs to a handover when it is actually part of the operation
+        // (registered operation site or a real stay). A site from the same community but a
+        // different operation must not be attachable to this shift handover.
+        if let Some(op_id) = req.operation_id {
+            let site_in_op: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM operation_sites os
+                    WHERE os.community_id = $1 AND os.operation_id = $2 AND os.site_id = $3
+                )
+                OR EXISTS(
+                    SELECT 1 FROM shelter_stays ss
+                    WHERE ss.community_id = $1 AND ss.operation_id = $2 AND ss.site_id = $3
+                )
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(op_id)
+            .bind(site_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !site_in_op {
+                return Err(AppError::InvalidInput(
+                    "site_id tidak terhubung dengan operation_id yang dipilih.".to_string(),
+                ));
+            }
         }
     }
 
@@ -1393,6 +1526,28 @@ pub async fn create_handover(
                 "Tidak berwenang membuat handover untuk operasi atau posko ini.".to_string(),
             ));
         }
+    }
+
+    // The incoming officer must already hold authority over the handed-over target. Otherwise
+    // `incoming_actor_id` would become a permanent read/ack bypass around operation/site scope.
+    let incoming_authorized = handover_target_authority(
+        &mut *tx,
+        HandoverAuthorityQuery {
+            community_id: member.community_id,
+            membership_id: incoming_membership_id,
+            role: &incoming_role,
+            area_id: incoming_area_id,
+            mode: &mode,
+            operation_id: req.operation_id,
+            site_id: req.site_id,
+        },
+    )
+    .await?;
+    if !incoming_authorized {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Penerima handover tidak memiliki otoritas pada operasi atau posko ini.".to_string(),
+        ));
     }
 
     for &case_id in &req.unresolved_case_ids {
@@ -1638,6 +1793,37 @@ pub async fn ack_handover(
         ));
     }
 
+    // Authority can be revoked between handover creation and ack, so re-check it here instead
+    // of trusting the stored `incoming_actor_id`.
+    let mode = if let Some(op_id) = row.operation_id {
+        sqlx::query_scalar::<_, String>("SELECT mode FROM operations WHERE id = $1")
+            .bind(op_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| "operational".to_string())
+    } else {
+        "operational".to_string()
+    };
+    let still_authorized = handover_target_authority(
+        &mut *tx,
+        HandoverAuthorityQuery {
+            community_id: member.community_id,
+            membership_id: member.membership_id,
+            role: &member.role,
+            area_id: member.area_id,
+            mode: &mode,
+            operation_id: row.operation_id,
+            site_id: row.site_id,
+        },
+    )
+    .await?;
+    if !still_authorized {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Otoritas penerima pada operasi atau posko ini sudah tidak berlaku.".to_string(),
+        ));
+    }
+
     if row.status == "ACKNOWLEDGED" {
         return Err(AppError::Conflict(
             "HANDOVER_ALREADY_ACKNOWLEDGED",
@@ -1662,16 +1848,6 @@ pub async fn ack_handover(
     .bind(next_status)
     .fetch_one(&mut *tx)
     .await?;
-
-    let mode = if let Some(op_id) = updated.operation_id {
-        sqlx::query_scalar::<_, String>("SELECT mode FROM operations WHERE id = $1")
-            .bind(op_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or_else(|| "operational".to_string())
-    } else {
-        "operational".to_string()
-    };
 
     let reason = req
         .reason

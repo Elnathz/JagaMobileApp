@@ -1533,3 +1533,355 @@ async fn recovery_manage_grant_consistency_and_phase_first_write_race() {
 
     temp.cleanup().await;
 }
+
+/// RT evaluation must stay inside the RT area, and a community-wide lifecycle phase must never be
+/// mutable by an operation-scoped `manage_operation` grant.
+#[tokio::test]
+async fn rt_evaluation_stays_in_area_and_operation_grant_cannot_move_community_phase() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let rt03_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res1_id = Uuid::new_v4();
+    let res3_id = Uuid::new_v4();
+    let op_id = Uuid::new_v4();
+    let site_a = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Desa Evaluasi RT', TRUE)",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for mode in ["operational", "drill"] {
+        sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, $2)")
+            .bind(community_id)
+            .bind(mode)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (aid, label) in [(rt01_id, "RT 01"), (rt03_id, "RT 03")] {
+        sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', $3, TRUE)")
+            .bind(aid)
+            .bind(community_id)
+            .bind(label)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (hid, aid, code) in [
+        (hh01_id, rt01_id, "RT01-001"),
+        (hh03_id, rt03_id, "RT03-001"),
+    ] {
+        sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, $4, TRUE)")
+            .bind(hid)
+            .bind(community_id)
+            .bind(aid)
+            .bind(code)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (rid, hid, name) in [
+        (res1_id, hh01_id, "Warga Eval RT01"),
+        (res3_id, hh03_id, "Warga Eval RT03"),
+    ] {
+        sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ADULT', TRUE)")
+            .bind(rid)
+            .bind(community_id)
+            .bind(hid)
+            .bind(name)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-eval-rt', 'fixture', 'Gunung Evaluasi')")
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut ids = std::collections::HashMap::new();
+    for (uname, role, area) in [
+        ("desa_eval", "coordinator", None),
+        ("rt01_eval", "coordinator", Some(rt01_id)),
+        ("vol_op_eval", "volunteer", None),
+    ] {
+        let acc_id = Uuid::new_v4();
+        let mem_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc_id)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, $4, $5, NULL, TRUE)")
+            .bind(mem_id)
+            .bind(acc_id)
+            .bind(community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        ids.insert(uname, (acc_id, mem_id));
+    }
+
+    sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, 'operational', $3, 'SK-EVAL-RT', 'BPBD', NOW(), 'OPEN', $4)")
+        .bind(op_id)
+        .bind(community_id)
+        .bind(volcano_id)
+        .bind(ids["desa_eval"].0)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (rid, hid, aid) in [(res1_id, hh01_id, rt01_id), (res3_id, hh03_id, rt03_id)] {
+        sqlx::query(
+            "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+        )
+        .bind(community_id)
+        .bind(op_id)
+        .bind(rid)
+        .bind(hid)
+        .bind(aid)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'UNKNOWN')",
+        )
+        .bind(community_id)
+        .bind(op_id)
+        .bind(rid)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko Eval', 'open', 30, TRUE, 'test')")
+        .bind(site_a)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // One OPEN help request per RT, plus unmatched visitors that carry only a site (no area).
+    for (hid, rid, cat) in [
+        (hh01_id, res1_id, "mobility"),
+        (hh03_id, res3_id, "transport"),
+    ] {
+        sqlx::query(
+            "INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, $6, 'OPEN', $7, $8)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(hid)
+        .bind(rid)
+        .bind(op_id)
+        .bind(cat)
+        .bind(ids["desa_eval"].0)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    for code in ["eval-vis-1", "eval-vis-2", "eval-vis-3"] {
+        sqlx::query(
+            "INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Eval', $5, $6, NOW(), 'UNMATCHED')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(op_id)
+        .bind(site_a)
+        .bind(code)
+        .bind(ids["desa_eval"].0)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Operation-wide snapshot with notes authored for the whole operation.
+    sqlx::query(
+        "INSERT INTO operation_evaluations (id, community_id, operation_id, mode, snapshot_version, as_of, aggregate_metrics, small_cell_suppressed, notes, reviewer_id) VALUES ($1, $2, $3, 'operational', 1, NOW(), '{}'::jsonb, FALSE, 'Catatan mencakup RT 01 dan RT 03', $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(op_id)
+    .bind(ids["desa_eval"].0)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let mut tokens = std::collections::HashMap::new();
+    for uname in ["desa_eval", "rt01_eval", "vol_op_eval"] {
+        let (st, login) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "login {uname}: {login}");
+        tokens.insert(
+            uname,
+            login["data"]["access_token"].as_str().unwrap().to_string(),
+        );
+    }
+
+    // 1. Desa coordinator sees the whole operation.
+    let (st, eval_desa) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/evaluation"),
+        Some(&tokens["desa_eval"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "desa eval: {eval_desa}");
+    assert_eq!(eval_desa["data"]["metrics"]["initial_targets_count"], 2);
+    assert_eq!(eval_desa["data"]["metrics"]["help_requests_open"], 2);
+    assert_eq!(
+        eval_desa["data"]["metrics"]["unlisted_visitors_unmatched"],
+        3
+    );
+    assert_eq!(
+        eval_desa["data"]["notes"], "Catatan mencakup RT 01 dan RT 03",
+        "desa coordinator keeps operation-wide notes"
+    );
+
+    // 2. RT 01 coordinator: metrics, aggregates and notes stay inside RT 01.
+    let (st, eval_rt) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/evaluation"),
+        Some(&tokens["rt01_eval"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rt eval: {eval_rt}");
+    assert_eq!(
+        eval_rt["data"]["metrics"]["initial_targets_count"], 1,
+        "only RT 01 targets: {eval_rt}"
+    );
+    assert_eq!(
+        eval_rt["data"]["metrics"]["help_requests_open"], 1,
+        "only RT 01 help requests: {eval_rt}"
+    );
+    assert!(
+        eval_rt["data"]["metrics"]["unlisted_visitors_unmatched"].is_null(),
+        "visitors have no authoritative area, so an RT view must not report a global count: {eval_rt}"
+    );
+    assert!(
+        eval_rt["data"]["notes"].is_null(),
+        "operation-wide snapshot notes must not leak to an RT view: {eval_rt}"
+    );
+    let cells = eval_rt["data"]["metrics"]["area_breakdown"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0]["area_label"], "RT 01");
+
+    // 3. RT 03 coordinator is out of scope for an operation with no RT 03 target.
+    let op_no_rt03 = Uuid::new_v4();
+    sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, 'operational', $3, 'SK-EVAL-RT2', 'BPBD', NOW(), 'DRAFT', $4)")
+        .bind(op_no_rt03)
+        .bind(community_id)
+        .bind(volcano_id)
+        .bind(ids["desa_eval"].0)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+    )
+    .bind(community_id)
+    .bind(op_no_rt03)
+    .bind(res3_id)
+    .bind(hh03_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, out_of_scope) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_no_rt03}/evaluation"),
+        Some(&tokens["rt01_eval"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "operation without an RT 01 target is out of scope: {out_of_scope}"
+    );
+
+    // 4. Operation-scoped manage_operation grant must not mutate the community-wide phase.
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_operation', $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(ids["vol_op_eval"].1)
+    .bind(op_id)
+    .bind(ids["desa_eval"].0)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let phase_body = json!({
+        "mode": "operational",
+        "expected_version": 0,
+        "phase": "RESPONSE",
+        "authority_ref": "SK-VOL-01",
+        "authority_source": "BPBD",
+        "authority_issued_at": "2026-12-12T10:00:00Z",
+        "operation_id": op_id,
+        "reason": "Coba ubah fase lewat grant operasi"
+    });
+    let (st, vol_phase) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/lifecycle/phase",
+        Some(&tokens["vol_op_eval"]),
+        Some(phase_body.clone()),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "operation-scoped grant must not move the community phase: {vol_phase}"
+    );
+    let phase_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM community_phases WHERE community_id = $1")
+            .bind(community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    assert_eq!(phase_rows, 0, "rejected transition must not write a row");
+
+    // Desa coordinator still can.
+    let (st, desa_phase) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/lifecycle/phase",
+        Some(&tokens["desa_eval"]),
+        Some(phase_body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "desa phase: {desa_phase}");
+    assert_eq!(desa_phase["data"]["phase"], "RESPONSE");
+
+    temp.cleanup().await;
+}

@@ -129,6 +129,7 @@ async fn hydrate_projection(
     mode: &str,
     entity_kind: &str,
     entity_id: Uuid,
+    scope_operation_id: Option<Uuid>,
     include_override_reason: bool,
 ) -> Result<Option<serde_json::Value>, AppError> {
     let community_id = member.community_id;
@@ -496,28 +497,35 @@ async fn hydrate_projection(
             .await?
         }
         "person_operation_state" => {
-            sqlx::query_scalar(
-                r#"
-                SELECT jsonb_build_object(
-                    'operation_id', operation_id,
-                    'resident_id', resident_id,
-                    'status', status,
-                    'version', version,
-                    'conflict', conflict,
-                    'last_verified_observation_id', last_verified_observation_id,
-                    'latest_report_observation_id', latest_report_observation_id,
-                    'as_of', as_of
-                )
-                FROM person_operation_state
-                WHERE community_id = $1 AND resident_id = $2
-                ORDER BY as_of DESC
-                LIMIT 1
-                "#,
-            )
-            .bind(community_id)
-            .bind(entity_id)
-            .fetch_optional(&state.db)
-            .await?
+            // `person_operation_state` is keyed per (operation, resident). The change row
+            // carries the operation it belongs to; never fall back to another operation's
+            // newer state for the same resident.
+            match scope_operation_id {
+                Some(op_id) => {
+                    sqlx::query_scalar(
+                        r#"
+                        SELECT jsonb_build_object(
+                            'operation_id', operation_id,
+                            'resident_id', resident_id,
+                            'status', status,
+                            'version', version,
+                            'conflict', conflict,
+                            'last_verified_observation_id', last_verified_observation_id,
+                            'latest_report_observation_id', latest_report_observation_id,
+                            'as_of', as_of
+                        )
+                        FROM person_operation_state
+                        WHERE community_id = $1 AND resident_id = $2 AND operation_id = $3
+                        "#,
+                    )
+                    .bind(community_id)
+                    .bind(entity_id)
+                    .bind(op_id)
+                    .fetch_optional(&state.db)
+                    .await?
+                }
+                None => None,
+            }
         }
         "visitor" => {
             sqlx::query_scalar(
@@ -984,6 +992,7 @@ pub async fn pull_sync_projections(
                 &mode,
                 &row.entity_kind,
                 row.entity_id,
+                row.scope_operation_id,
                 member.is_desa_coordinator() || member.is_rt_coordinator(),
             )
             .await?
