@@ -429,7 +429,7 @@ pub async fn create_road_report(
             drop(tx);
             let raced = sqlx::query_as::<_, RoadReportRow>(
                 r#"
-                SELECT id, graph_id, mode, graph_version, segment_id, request_hash, category,
+                SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
                        direction, profile, observed_at, received_at, state, version, note,
                        verify_idempotency_key, verify_request_hash, verify_response_snapshot
                 FROM road_reports
