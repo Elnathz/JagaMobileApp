@@ -3,8 +3,14 @@ use std::{fmt, net::SocketAddr};
 use uuid::Uuid;
 
 pub const MIN_POLL_INTERVAL_SECONDS: u64 = 3;
-/// Remains false in M1 until the official live MAGMA adapter is wired and G01/G06 verified.
-pub const LIVE_ADAPTER_WIRED: bool = false;
+pub const MAX_QUOTA_PER_MINUTE: i64 = 60;
+pub const MAX_QUOTA_PER_DAY: i64 = 5_000;
+pub const APPROVED_MAGMA_BASE_URL: &str = "https://vsi.esdm.go.id/data";
+pub const APPROVED_MAGMA_AUTH_PATH: &str = "/api/login/stakeholder";
+pub const APPROVED_MAGMA_VOLCANOES_PATH: &str = "/api/v2/volcano/list";
+pub const APPROVED_MAGMA_REPORTS_PATH: &str = "/api/v2/volcano/var";
+/// Enabled once the official PVMBG MAGMA Open API v2 live adapter is wired and G01 verified.
+pub const LIVE_ADAPTER_WIRED: bool = true;
 
 pub const DEFAULT_FIXTURE_LEASE_KEY_ID: &str = "10000000-0000-4000-8000-000000000099";
 pub const DEFAULT_FIXTURE_LEASE_SEED: [u8; 32] = [0x22; 32];
@@ -185,22 +191,40 @@ where
         ));
     }
 
-    let base_url = require_non_placeholder(lookup, "MAGMA_BASE_URL")?;
-    if !base_url.starts_with("https://") {
+    let raw_base_url = require_non_placeholder(lookup, "MAGMA_BASE_URL")?;
+    if !raw_base_url.starts_with("https://") {
         return Err(ConfigError::InvalidValue(
             "MAGMA_BASE_URL",
             "must start with https://".to_string(),
         ));
     }
+    let base_url = raw_base_url.trim_end_matches('/').to_string();
+    if base_url != APPROVED_MAGMA_BASE_URL {
+        return Err(ConfigError::InvalidValue(
+            "MAGMA_BASE_URL",
+            format!("must match approved MAGMA base URL ({APPROVED_MAGMA_BASE_URL})"),
+        ));
+    }
 
     let app_id = require_non_placeholder(lookup, "MAGMA_APP_ID")?;
     let secret_key = require_non_placeholder(lookup, "MAGMA_SECRET_KEY")?;
-    let auth_path = require_api_path(lookup, "MAGMA_AUTH_PATH")?;
-    let volcanoes_path = require_api_path(lookup, "MAGMA_VOLCANOES_PATH")?;
-    let reports_path = require_api_path(lookup, "MAGMA_REPORTS_PATH")?;
+    let auth_path = require_approved_api_path(lookup, "MAGMA_AUTH_PATH", APPROVED_MAGMA_AUTH_PATH)?;
+    let volcanoes_path = require_approved_api_path(
+        lookup,
+        "MAGMA_VOLCANOES_PATH",
+        APPROVED_MAGMA_VOLCANOES_PATH,
+    )?;
+    let reports_path =
+        require_approved_api_path(lookup, "MAGMA_REPORTS_PATH", APPROVED_MAGMA_REPORTS_PATH)?;
 
-    let quota_per_minute = require_positive_i64(lookup, "MAGMA_QUOTA_PER_MINUTE", 1)?;
-    let quota_per_day = require_positive_i64(lookup, "MAGMA_QUOTA_PER_DAY", quota_per_minute)?;
+    let quota_per_minute =
+        require_bounded_i64(lookup, "MAGMA_QUOTA_PER_MINUTE", 1, MAX_QUOTA_PER_MINUTE)?;
+    let quota_per_day = require_bounded_i64(
+        lookup,
+        "MAGMA_QUOTA_PER_DAY",
+        quota_per_minute,
+        MAX_QUOTA_PER_DAY,
+    )?;
     let cache_ttl_seconds = require_positive_i64(
         lookup,
         "MAGMA_CACHE_TTL_SECONDS",
@@ -231,7 +255,11 @@ where
     Ok(val)
 }
 
-fn require_api_path<F>(lookup: &F, key: &'static str) -> Result<String, ConfigError>
+fn require_approved_api_path<F>(
+    lookup: &F,
+    key: &'static str,
+    approved: &'static str,
+) -> Result<String, ConfigError>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -242,7 +270,32 @@ where
             "must be a valid path starting with '/'".to_string(),
         ));
     }
+    if val != approved {
+        return Err(ConfigError::InvalidValue(
+            key,
+            format!("must match approved MAGMA endpoint path ({approved})"),
+        ));
+    }
     Ok(val)
+}
+
+fn require_bounded_i64<F>(
+    lookup: &F,
+    key: &'static str,
+    min_value: i64,
+    max_value: i64,
+) -> Result<i64, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let parsed = require_positive_i64(lookup, key, min_value)?;
+    if parsed > max_value {
+        return Err(ConfigError::InvalidValue(
+            key,
+            format!("must be <= {max_value} (official MAGMA quota ceiling)"),
+        ));
+    }
+    Ok(parsed)
 }
 
 fn require_positive_i64<F>(
