@@ -47,6 +47,7 @@ where
 ///   OR an active scoped `staff_grants` where ALL non-null dimensions (`site_id`, `operation_id`, `area_id`) match.
 /// - Volunteer:
 ///   - `staff_grants`: ALL non-null dimensions (`site_id`, `operation_id`, `area_id`, `mode`) are combined with AND.
+///     A grant with every scope dimension NULL is invalid and never matches.
 ///   - `tasks`: an active assigned task whose subject is staying at `site_id` grants site metadata visibility
 ///     ONLY when `require_private_authority == false` (never site-wide aggregate/occupancy authority).
 pub async fn can_read_site_in_op<'e, E>(
