@@ -71,6 +71,7 @@ class HttpJagaRepository implements JagaRepository {
   final AuthSessionClient _sessionClient;
   late final RealtimeController _realtime;
   bool _restoreAttempted = false;
+  int _realtimeSessionIdentity = 0;
   Future<AppResult<SyncRunResult>>? _syncInFlight;
 
   final _sessionCtrl = StreamController<SessionState>.broadcast();
@@ -169,7 +170,10 @@ class HttpJagaRepository implements JagaRepository {
         // A restored session has a token, so the wake stream may start; the
         // server re-checks scope on every request and stream, so a stale key
         // fails closed (401/403) rather than leaking data.
-        _realtime.setAuthenticated(true);
+        _realtime.setAuthenticated(
+          true,
+          sessionIdentity: ++_realtimeSessionIdentity,
+        );
       }
     }
     yield _session;
@@ -300,7 +304,10 @@ class HttpJagaRepository implements JagaRepository {
         );
         _restoreAttempted = true;
         _emitSession(state);
-        _realtime.setAuthenticated(true);
+        _realtime.setAuthenticated(
+          true,
+          sessionIdentity: ++_realtimeSessionIdentity,
+        );
         return state;
       case AppError<StoredSession>(failure: final failure):
         throw failure;
@@ -310,9 +317,9 @@ class HttpJagaRepository implements JagaRepository {
   @override
   Future<AppResult<void>> logout({bool discardPendingConfirmed = false}) =>
       guardIo(() async {
+        _realtime.setAuthenticated(false);
         await _sessionClient.logout();
         _restoreAttempted = true;
-        _realtime.setAuthenticated(false);
         _emitSession(SessionState.guest(dataMode: _session.dataMode));
       });
 

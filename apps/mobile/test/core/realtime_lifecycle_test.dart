@@ -11,11 +11,22 @@ class _FakeTransport implements SseTransport {
   final List<StreamController<SseFrame>> controllers =
       <StreamController<SseFrame>>[];
 
+  final List<String> tokens = <String>[];
+  Completer<void>? cancelGate;
+  int activeCount = 0;
+
   int get connectCount => controllers.length;
 
   @override
   Stream<SseFrame> connect({required String accessToken}) {
-    final controller = StreamController<SseFrame>();
+    tokens.add(accessToken);
+    final controller = StreamController<SseFrame>(
+      onListen: () => activeCount++,
+      onCancel: () async {
+        await cancelGate?.future;
+        activeCount--;
+      },
+    );
     controllers.add(controller);
     return controller.stream;
   }
@@ -54,6 +65,8 @@ void main() {
   late int lockedCalls;
   late int pullCount;
   Completer<void>? pullGate;
+  late Future<String?> Function() tokenReader;
+  late Future<String> Function() refreshReader;
   late RealtimeController controller;
 
   setUp(() {
@@ -64,10 +77,12 @@ void main() {
     lockedCalls = 0;
     pullCount = 0;
     pullGate = null;
+    tokenReader = () async => 'token-123';
+    refreshReader = () async => 'token-456';
     controller = RealtimeController(
       transport: transport,
-      readAccessToken: () async => 'token-123',
-      refreshAfterUnauthorized: () async => 'token-456',
+      readAccessToken: () => tokenReader(),
+      refreshAfterUnauthorized: () => refreshReader(),
       onPull: () {
         pullCount++;
         return pullGate?.future ?? Future<void>.value();
@@ -223,6 +238,83 @@ void main() {
     await settle();
     expect(controller.isConnected, isFalse);
   });
+
+  test(
+    'a delayed token read cannot connect after logout and a new login',
+    () async {
+      final staleToken = Completer<String?>();
+      var readCount = 0;
+      tokenReader = () {
+        readCount++;
+        return readCount == 1 ? staleToken.future : Future.value('token-new');
+      };
+
+      controller.setAuthenticated(true, sessionIdentity: 'session-old');
+      await settle();
+      controller.setAuthenticated(false);
+      controller.setAuthenticated(true, sessionIdentity: 'session-new');
+      await settle();
+
+      expect(transport.tokens, <String>['token-new']);
+      staleToken.complete('token-old');
+      await settle();
+
+      expect(transport.tokens, <String>['token-new']);
+      expect(transport.activeCount, 1);
+    },
+  );
+
+  test(
+    'a failed refresh from an old session cannot lock the new session',
+    () async {
+      final staleRefresh = Completer<String>();
+      tokenReader = () async => 'token-session';
+      refreshReader = () => staleRefresh.future;
+
+      controller.setAuthenticated(true, sessionIdentity: 'session-old');
+      await settle();
+      transport.fail(AppFailure.unauthorized());
+      await settle();
+
+      controller.setAuthenticated(false);
+      controller.setAuthenticated(true, sessionIdentity: 'session-new');
+      await settle();
+      expect(transport.connectCount, 2);
+
+      staleRefresh.completeError(AppFailure.unauthorized());
+      await settle();
+
+      expect(lockedCalls, 0);
+      transport.emit(const SseFrame(heartbeat: true));
+      await settle();
+      expect(controller.isConnected, isTrue);
+    },
+  );
+
+  test(
+    'resume waits for old stream cancellation and uses the new session token',
+    () async {
+      var tokenNumber = 0;
+      tokenReader = () async => 'token-${++tokenNumber}';
+      transport.cancelGate = Completer<void>();
+      controller.setAuthenticated(true, sessionIdentity: 'session-one');
+      await settle();
+      expect(transport.activeCount, 1);
+
+      controller.setForeground(false);
+      controller.setForeground(true);
+      await settle();
+
+      expect(transport.connectCount, 1);
+      expect(transport.activeCount, 1);
+      transport.cancelGate!.complete();
+      await settle();
+
+      expect(transport.connectCount, 2);
+      expect(transport.tokens, <String>['token-1', 'token-2']);
+      expect(transport.activeCount, 1);
+    },
+  );
 
   test('idle watchdog reconnects when no frame arrives', () async {
     controller.setAuthenticated(true);

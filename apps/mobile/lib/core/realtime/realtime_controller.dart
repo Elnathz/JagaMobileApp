@@ -82,45 +82,82 @@ class RealtimeController {
   Timer? _idleTimer;
   Timer? _fallbackTimer;
   Future<void>? _pullInFlight;
+  Future<void> _cancelInFlight = Future<void>.value();
+  bool _cancellationFailed = false;
 
   bool _foreground = true;
   bool _authenticated = false;
   bool _running = false;
   bool _connected = false;
   bool _disposed = false;
+  bool _locked = false;
   bool _refreshedThisCycle = false;
+  bool _hasSessionIdentity = false;
+  Object? _sessionIdentity;
+  int _lifecycleGeneration = 0;
+  int _connectionSequence = 0;
+  int? _activeConnection;
   int _attempt = 0;
 
   bool get isConnected => _connected;
 
+  bool _isCurrent(int generation) =>
+      !_disposed &&
+      _running &&
+      _authenticated &&
+      _foreground &&
+      !_locked &&
+      generation == _lifecycleGeneration;
+
   /// Foreground/background switch. The wake stream only runs in the foreground.
   void setForeground(bool isForeground) {
+    if (_foreground == isForeground) return;
     _foreground = isForeground;
-    if (!isForeground) {
-      _stopLoop();
-      return;
-    }
-    if (_authenticated) unawaited(_startLoop());
+    _invalidateLifecycle();
+    if (isForeground && _authenticated) unawaited(_startLoop());
   }
 
-  /// Login/logout switch. Must be false once the session is cleared so a stale
-  /// stream token cannot be reused.
-  void setAuthenticated(bool isAuthenticated) {
+  /// Login/logout switch. A repository-provided identity distinguishes two
+  /// authenticated sessions even when logout and login overlap async work.
+  void setAuthenticated(bool isAuthenticated, {Object? sessionIdentity}) {
+    final identityChanged =
+        isAuthenticated &&
+        sessionIdentity != null &&
+        (!_hasSessionIdentity || _sessionIdentity != sessionIdentity);
+    if (_authenticated == isAuthenticated && !identityChanged) return;
+
     _authenticated = isAuthenticated;
-    if (!isAuthenticated) {
-      _stopLoop();
-      return;
+    if (isAuthenticated) {
+      if (sessionIdentity != null) {
+        _sessionIdentity = sessionIdentity;
+        _hasSessionIdentity = true;
+      }
+      _locked = false;
+    } else {
+      _sessionIdentity = null;
+      _hasSessionIdentity = false;
+      _locked = false;
     }
-    if (_foreground) unawaited(_startLoop());
+
+    _invalidateLifecycle();
+    if (isAuthenticated && _foreground) unawaited(_startLoop());
+  }
+
+  void _invalidateLifecycle() {
+    _lifecycleGeneration++;
+    _stopLoop();
   }
 
   Future<void> _startLoop() async {
-    if (_disposed || _running || !_authenticated || !_foreground) return;
+    if (_disposed || _running || !_authenticated || !_foreground || _locked) {
+      return;
+    }
     _running = true;
     _attempt = 0;
     _refreshedThisCycle = false;
-    _scheduleFallbackPoll();
-    await _connect();
+    final generation = _lifecycleGeneration;
+    _scheduleFallbackPoll(generation);
+    await _connect(generation);
   }
 
   void _stopLoop() {
@@ -132,50 +169,69 @@ class RealtimeController {
     _teardownStream();
   }
 
-  Future<void> _connect() async {
-    if (_disposed || !_running || !_authenticated || !_foreground) return;
-    if (_subscription != null) return;
+  Future<void> _connect(int generation) async {
+    if (!_isCurrent(generation) || _activeConnection != null) return;
+    try {
+      await _cancelInFlight;
+    } catch (_) {
+      // An uncertain cancellation is fail-closed: do not open a second stream.
+      return;
+    }
+    if (_cancellationFailed ||
+        !_isCurrent(generation) ||
+        _activeConnection != null) {
+      return;
+    }
+
     final String? token;
     try {
       token = await _readAccessToken();
     } on AppFailure {
-      _scheduleReconnect();
+      if (_isCurrent(generation)) _scheduleReconnect(generation: generation);
       return;
     }
-    if (_disposed || !_running || !_authenticated || !_foreground) return;
+    if (!_isCurrent(generation)) return;
     if (token == null || token.isEmpty) {
       // Session not usable yet; retry rather than pretend to be connected.
-      _scheduleReconnect();
+      _scheduleReconnect(generation: generation);
       return;
     }
+
     final Stream<SseFrame> stream;
     try {
       stream = _transport.connect(accessToken: token);
     } on AppFailure catch (failure) {
-      _handleFailure(failure);
+      _handleFailure(failure, generation, null);
       return;
     }
+
+    final connection = ++_connectionSequence;
+    _activeConnection = connection;
     _subscription = stream.listen(
-      _onFrame,
-      onError: (Object error, StackTrace _) =>
-          _handleFailure(error is AppFailure ? error : AppFailure.unexpected()),
-      onDone: _handleDone,
+      (frame) => _onFrame(frame, generation, connection),
+      onError: (Object error, StackTrace _) => _handleFailure(
+        error is AppFailure ? error : AppFailure.unexpected(),
+        generation,
+        connection,
+      ),
+      onDone: () => _handleDone(generation, connection),
       cancelOnError: true,
     );
     // Arm the watchdog, but do NOT announce "connected" yet: the transport
     // request is async, so a slow or failing server must not look healthy
     // before its first signal. Connected is announced on the first frame.
-    _resetIdleTimer();
+    _resetIdleTimer(generation, connection);
   }
 
-  void _onFrame(SseFrame frame) {
+  void _onFrame(SseFrame frame, int generation, int connection) {
+    if (!_isCurrent(generation) || _activeConnection != connection) return;
     // Any server signal (including a comment heartbeat) proves the stream is
     // healthy: announce connected, clear the backoff and allow one fresh refresh
     // for the next 401 cycle.
     _attempt = 0;
     _refreshedThisCycle = false;
     if (!_connected) _setConnected(true);
-    _resetIdleTimer();
+    _resetIdleTimer(generation, connection);
     // A bare heartbeat refreshes liveness only; it must not wake listeners.
     if (frame.heartbeat) return;
     final hint = RealtimeHint.fromFrame(frame);
@@ -184,73 +240,93 @@ class RealtimeController {
     unawaited(_pullSingleFlight());
   }
 
-  void _handleDone() {
-    _teardownStream();
-    _scheduleReconnect();
+  void _handleDone(int generation, int connection) {
+    if (!_isCurrent(generation) || _activeConnection != connection) return;
+    _teardownStream(connection);
+    _scheduleReconnect(generation: generation);
   }
 
-  void _handleFailure(AppFailure failure) {
-    _teardownStream();
+  void _handleFailure(AppFailure failure, int generation, int? connection) {
+    if (!_isCurrent(generation)) return;
+    if (connection != null && _activeConnection != connection) return;
+    _teardownStream(connection);
     if (failure.kind == AppFailureKind.forbidden) {
       // 403: scope revoked or refused. Lock and stop; do not retry.
-      _lockAndStop();
+      _lockAndStop(generation);
     } else if (failure.kind == AppFailureKind.unauthorized) {
       // 401: one refresh attempt, then reconnect.
-      unawaited(_recoverUnauthorized());
+      unawaited(_recoverUnauthorized(generation));
     } else {
       // Transient transport failure (offline/timeout/429/5xx/malformed):
       // bounded jittered backoff.
-      _scheduleReconnect();
+      _scheduleReconnect(generation: generation);
     }
   }
 
-  Future<void> _recoverUnauthorized() async {
+  Future<void> _recoverUnauthorized(int generation) async {
+    if (!_isCurrent(generation)) return;
     if (_refreshedThisCycle) {
       // Already refreshed once this cycle and still unauthorized: lock.
-      _lockAndStop();
+      _lockAndStop(generation);
       return;
     }
     _refreshedThisCycle = true;
     try {
       await _refreshAfterUnauthorized();
     } on AppFailure {
-      _lockAndStop();
+      if (_isCurrent(generation)) _lockAndStop(generation);
       return;
     } catch (_) {
-      _lockAndStop();
+      if (_isCurrent(generation)) _lockAndStop(generation);
       return;
     }
-    _scheduleReconnect(delay: Duration.zero);
+    if (_isCurrent(generation)) {
+      _scheduleReconnect(delay: Duration.zero, generation: generation);
+    }
   }
 
-  void _lockAndStop() {
-    _stopLoop();
+  void _lockAndStop(int generation) {
+    if (!_isCurrent(generation)) return;
+    _locked = true;
+    _invalidateLifecycle();
     _onLocked?.call();
   }
 
-  void _teardownStream() {
-    _subscription?.cancel();
+  void _teardownStream([int? connection]) {
+    if (connection != null && _activeConnection != connection) return;
+    _activeConnection = null;
+    final subscription = _subscription;
     _subscription = null;
     _idleTimer?.cancel();
     _idleTimer = null;
+    if (subscription != null) {
+      _cancelInFlight = _cancelInFlight.then((_) async {
+        try {
+          await subscription.cancel();
+        } catch (_) {
+          _cancellationFailed = true;
+        }
+      });
+    }
     _setConnected(false);
   }
 
-  void _resetIdleTimer() {
+  void _resetIdleTimer(int generation, int connection) {
     _idleTimer?.cancel();
     _idleTimer = Timer(_heartbeatTimeout, () {
       // No frame (heartbeat counts) inside the window: treat the stream as dead.
-      _teardownStream();
-      _scheduleReconnect();
+      if (!_isCurrent(generation) || _activeConnection != connection) return;
+      _teardownStream(connection);
+      _scheduleReconnect(generation: generation);
     });
   }
 
-  void _scheduleReconnect({Duration? delay}) {
-    if (_disposed || !_running) return;
+  void _scheduleReconnect({Duration? delay, required int generation}) {
+    if (!_isCurrent(generation)) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(delay ?? _nextBackoff(), () {
       _reconnectTimer = null;
-      unawaited(_connect());
+      if (_isCurrent(generation)) unawaited(_connect(generation));
     });
   }
 
@@ -264,17 +340,18 @@ class RealtimeController {
     return Duration(milliseconds: (base.inMilliseconds * factor).round());
   }
 
-  void _scheduleFallbackPoll() {
+  void _scheduleFallbackPoll(int generation) {
     _fallbackTimer?.cancel();
-    if (_disposed || !_running || _connected) return;
+    if (!_isCurrent(generation) || _connected) return;
     final span = (_fallbackPollMax - _fallbackPollMin).inMilliseconds;
     final waitMs =
         _fallbackPollMin.inMilliseconds +
         (span * _jitter().clamp(0.0, 1.0)).round();
     _fallbackTimer = Timer(Duration(milliseconds: waitMs), () {
       _fallbackTimer = null;
-      if (!_connected && _running) unawaited(_pullSingleFlight());
-      _scheduleFallbackPoll();
+      if (!_isCurrent(generation)) return;
+      if (!_connected) unawaited(_pullSingleFlight());
+      _scheduleFallbackPoll(generation);
     });
   }
 
@@ -295,16 +372,16 @@ class RealtimeController {
     if (connected) {
       _fallbackTimer?.cancel();
       _fallbackTimer = null;
-    } else {
-      _scheduleFallbackPoll();
+    } else if (_running) {
+      _scheduleFallbackPoll(_lifecycleGeneration);
     }
     _onConnectionChanged?.call(connected);
   }
 
   Future<void> dispose() async {
     _disposed = true;
+    _lifecycleGeneration++;
     _stopLoop();
-    await _subscription?.cancel();
-    _subscription = null;
+    await _cancelInFlight;
   }
 }

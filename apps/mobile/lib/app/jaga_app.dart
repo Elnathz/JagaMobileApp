@@ -70,6 +70,9 @@ class _JagaAppState extends ConsumerState<JagaApp> with WidgetsBindingObserver {
     );
     _hasPlayedOpening = widget.skipSplash;
     WidgetsBinding.instance.addObserver(this);
+    _repository.setForeground(
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    );
   }
 
   @override

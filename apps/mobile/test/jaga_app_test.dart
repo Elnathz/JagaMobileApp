@@ -118,6 +118,10 @@ void main() {
       addTearDown(repo.dispose);
       await tester.pumpWidget(_wrapApp(repo));
       await tester.pumpAndSettle();
+      expect(
+        repo.foregroundCalls.first,
+        tester.binding.lifecycleState == AppLifecycleState.resumed,
+      );
 
       await _emitLifecycle(tester, 'AppLifecycleState.paused');
       await tester.pump();
