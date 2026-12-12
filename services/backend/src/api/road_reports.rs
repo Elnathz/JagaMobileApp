@@ -107,6 +107,7 @@ struct RoadReportRow {
     mode: String,
     graph_version: i64,
     segment_id: Uuid,
+    reporter_account_id: Uuid,
     request_hash: Vec<u8>,
     category: String,
     direction: Option<String>,
@@ -326,7 +327,7 @@ pub async fn create_road_report(
     // 1. Check idempotency key for this reporter + community
     let existing = sqlx::query_as::<_, RoadReportRow>(
         r#"
-        SELECT id, graph_id, mode, graph_version, segment_id, request_hash, category,
+        SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
                direction, profile, observed_at, received_at, state, version, note,
                verify_idempotency_key, verify_request_hash, verify_response_snapshot
         FROM road_reports
@@ -398,7 +399,7 @@ pub async fn create_road_report(
             category, direction, profile, observed_at, state, version, note
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING', 1, $15)
-        RETURNING id, graph_id, mode, graph_version, segment_id, request_hash, category,
+        RETURNING id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
                   direction, profile, observed_at, received_at, state, version, note,
                   verify_idempotency_key, verify_request_hash, verify_response_snapshot
         "#,
@@ -529,7 +530,7 @@ pub async fn list_road_reports(
 
     let rows = sqlx::query_as::<_, RoadReportRow>(
         r#"
-        SELECT id, graph_id, mode, graph_version, segment_id, request_hash, category,
+        SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
                direction, profile, observed_at, received_at, state, version, note,
                verify_idempotency_key, verify_request_hash, verify_response_snapshot
         FROM road_reports
@@ -634,7 +635,7 @@ pub async fn verify_road_report(
     // Lock report row FOR UPDATE
     let report = sqlx::query_as::<_, RoadReportRow>(
         r#"
-        SELECT id, graph_id, mode, graph_version, segment_id, request_hash, category,
+        SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
                direction, profile, observed_at, received_at, state, version, note,
                verify_idempotency_key, verify_request_hash, verify_response_snapshot
         FROM road_reports
@@ -653,6 +654,14 @@ pub async fn verify_road_report(
             "FORBIDDEN",
             "Hanya koordinator atau petugas dengan grant verify_road_report yang dapat memverifikasi laporan jalan."
                 .to_string(),
+        ));
+    }
+
+    // P0 rule (ROUTING_LIFECYCLE_CONTRACT.md §4): reporters must never approve/verify their own report.
+    if report.reporter_account_id == member.account_id {
+        return Err(AppError::Forbidden(
+            "SELF_APPROVAL_FORBIDDEN",
+            "Pelapor tidak diizinkan memverifikasi atau menyetujui laporannya sendiri.".to_string(),
         ));
     }
 

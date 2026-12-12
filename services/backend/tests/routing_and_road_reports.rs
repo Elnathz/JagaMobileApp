@@ -2040,3 +2040,351 @@ async fn concurrent_verify_on_same_report_allows_only_one_and_bumps_revision_onc
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn multi_tier_dijkstra_prefers_shorter_path_on_shared_suffix_and_ties_deterministically() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    let (community_id, coord_acc_id, op_graph_id): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        r#"
+        SELECT g.community_id, a.id, g.id
+        FROM routing_graphs g
+        JOIN memberships m ON m.community_id = g.community_id
+        JOIN accounts a ON a.id = m.account_id AND a.username_norm = 'coord_v06'
+        WHERE g.mode = 'operational' AND g.published = TRUE
+        LIMIT 1
+        "#,
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    // Build @Elnathz counterexample:
+    //   Start(node_s) --[seg_sx_clean, tier 0, 1000m]--> X
+    //   Start(node_s) --[seg_sx_limited, tier 1, 100m]--> X
+    //   X --[seg_xd_limited, tier 1, 100m]--> Dest(node_dest)
+    // Both paths to Dest have max_tier == 1 (LIMITED); optimal path MUST be 100 + 100 = 200m.
+    let node_s = Uuid::new_v4();
+    let node_x = Uuid::new_v4();
+    let node_dest = Uuid::new_v4();
+    let dest_site_id = Uuid::new_v4();
+    let seg_sx_clean = Uuid::new_v4();
+    let seg_sx_limited = Uuid::new_v4();
+    let seg_xd_limited = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, latitude, longitude, coords_verified, state, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko Counterexample', -7.620, 110.430, TRUE, 'open', TRUE, 'SIMULASI')",
+    )
+    .bind(dest_site_id)
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    for (nid, label, kind, site_opt) in [
+        (node_s, "Start Counterexample", "ASSEMBLY", None),
+        (node_x, "Junction X", "JUNCTION", None),
+        (
+            node_dest,
+            "Dest Counterexample",
+            "SHELTER",
+            Some(dest_site_id),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO road_nodes (id, graph_id, label, kind, lat, lon, site_id, manual_start_allowed) VALUES ($1, $2, $3, $4, -7.620, 110.430, $5, TRUE)",
+        )
+        .bind(nid)
+        .bind(op_graph_id)
+        .bind(label)
+        .bind(kind)
+        .bind(site_opt)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    for (sid, from, to, len) in [
+        (seg_sx_clean, node_s, node_x, 1000i64),
+        (seg_sx_limited, node_s, node_x, 100i64),
+        (seg_xd_limited, node_x, node_dest, 100i64),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO road_segments (id, graph_id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref)
+            VALUES ($1, $2, $3, $4, '[{"lat":-7.620,"lon":110.430},{"lat":-7.621,"lon":110.431}]'::jsonb, $5, 'ONE_WAY', ARRAY['WALK','MOTORCYCLE','CAR','EMERGENCY'], 'SIMULASI')
+            "#,
+        )
+        .bind(sid)
+        .bind(op_graph_id)
+        .bind(from)
+        .bind(to)
+        .bind(len)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    for seg_id in [seg_sx_limited, seg_xd_limited] {
+        sqlx::query(
+            r#"
+            INSERT INTO road_restrictions (id, community_id, graph_id, mode, segment_id, state, reason, actor_id, active)
+            VALUES ($1, $2, $3, 'operational', $4, 'LIMITED', 'Bahu jalan sempit', $5, TRUE)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(op_graph_id)
+        .bind(seg_id)
+        .bind(coord_acc_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let (st, res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": node_s,
+            "destination_site_id": dest_site_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res["data"]["status"], "AVAILABLE", "route res: {res}");
+    assert_eq!(
+        res["data"]["distance_m"], 200,
+        "must pick shorter (tier 1, 200m) instead of (tier 1, 1100m): {res}"
+    );
+    let edge_ids = res["data"]["edge_ids"].as_array().unwrap();
+    assert_eq!(
+        edge_ids,
+        &vec![json!(seg_sx_limited), json!(seg_xd_limited)],
+        "must use seg_sx_limited -> seg_xd_limited"
+    );
+
+    // Deterministic tie-breaking when two paths share identical (max_tier, total_distance_m)
+    let seg_sx_tie = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO road_segments (id, graph_id, from_node_id, to_node_id, geometry, length_m, direction, travel_profiles, source_ref)
+        VALUES ($1, $2, $3, $4, '[{"lat":-7.620,"lon":110.430},{"lat":-7.621,"lon":110.431}]'::jsonb, 100, 'ONE_WAY', ARRAY['WALK','MOTORCYCLE','CAR','EMERGENCY'], 'SIMULASI')
+        "#,
+    )
+    .bind(seg_sx_tie)
+    .bind(op_graph_id)
+    .bind(node_s)
+    .bind(node_x)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO road_restrictions (id, community_id, graph_id, mode, segment_id, state, reason, actor_id, active)
+        VALUES ($1, $2, $3, 'operational', $4, 'LIMITED', 'Tie test', $5, TRUE)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(op_graph_id)
+    .bind(seg_sx_tie)
+    .bind(coord_acc_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (_, run1) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": node_s,
+            "destination_site_id": dest_site_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    let (_, run2) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": node_s,
+            "destination_site_id": dest_site_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(run1["data"]["edge_ids"], run2["data"]["edge_ids"]);
+    let expected_first = seg_sx_limited.min(seg_sx_tie);
+    assert_eq!(run1["data"]["edge_ids"][0], json!(expected_first));
+
+    let _ = fix.site_a_id;
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn reporter_cannot_self_approve_own_road_report_but_distinct_reviewer_succeeds() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    let (community_id, coord_acc_id, vol_mem_id): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        r#"
+        SELECT m_vol.community_id, a_coord.id, m_vol.id
+        FROM memberships m_vol
+        JOIN accounts a_vol ON a_vol.id = m_vol.account_id AND a_vol.username_norm = 'vol_v06'
+        JOIN memberships m_coord ON m_coord.community_id = m_vol.community_id
+        JOIN accounts a_coord ON a_coord.id = m_coord.account_id AND a_coord.username_norm = 'coord_v06'
+        "#,
+    )
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        r#"
+        INSERT INTO staff_grants (
+            id, community_id, membership_id, capability, mode, granted_by
+        ) VALUES ($1, $2, $3, 'verify_road_report', 'operational', $4)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(community_id)
+    .bind(vol_mem_id)
+    .bind(coord_acc_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // 1. Coordinator creates a report and attempts to verify their own report -> 403 SELF_APPROVAL_FORBIDDEN
+    let (st, coord_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.coord_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T09:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let coord_rep_id = coord_rep["data"]["report_id"].as_str().unwrap();
+
+    let (st, self_verify_coord) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{coord_rep_id}/verify"),
+        Some(&fix.coord_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Coba verifikasi laporan sendiri"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "coord self-verify: {self_verify_coord}"
+    );
+    assert_eq!(
+        self_verify_coord["error"]["code"],
+        "SELF_APPROVAL_FORBIDDEN"
+    );
+
+    // 2. Granted volunteer creates a report and attempts to verify their own report -> 403 SELF_APPROVAL_FORBIDDEN
+    let (st, vol_rep) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.vol_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_bd,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T09:05:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let vol_rep_id = vol_rep["data"]["report_id"].as_str().unwrap();
+
+    let (st, self_verify_vol) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{vol_rep_id}/verify"),
+        Some(&fix.vol_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Relawan coba verifikasi laporan sendiri"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "vol self-verify: {self_verify_vol}"
+    );
+    assert_eq!(self_verify_vol["error"]["code"], "SELF_APPROVAL_FORBIDDEN");
+
+    // 3. Distinct authorized reviewer (coordinator) CAN verify the volunteer's report -> 200 OK
+    let (st, distinct_verify) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{vol_rep_id}/verify"),
+        Some(&fix.coord_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "decision": "CLOSED",
+            "expected_version": 1,
+            "expected_routing_revision": 1,
+            "reason": "Verifikasi independen koordinator desa"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "distinct reviewer verify: {distinct_verify}"
+    );
+    assert_eq!(distinct_verify["data"]["report_state"], "VERIFIED");
+    assert_eq!(distinct_verify["data"]["routing_revision"], 2);
+
+    temp.cleanup().await;
+}

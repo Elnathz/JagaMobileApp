@@ -847,37 +847,58 @@ pub async fn calculate_public_route(
         }
     }
 
-    // Deterministic Dijkstra minimizing (max_tier, total_distance_m)
-    let mut dist: HashMap<Uuid, (u8, i64)> = HashMap::new();
-    let mut prev: HashMap<Uuid, (Uuid, DirectedEdge)> = HashMap::new();
+    // Deterministic multi-label Dijkstra over `(node_id, max_tier)` minimizing `(max_tier, total_distance_m)`.
+    // Using `(node_id, tier)` states prevents pruning a higher-tier shorter prefix that becomes optimal
+    // when sharing a higher-tier suffix.
+    for edges in adj.values_mut() {
+        edges.sort_by_key(|e| (e.tier, e.length_m, e.segment_id));
+    }
+    let mut dist: HashMap<(Uuid, u8), i64> = HashMap::new();
+    let mut prev: HashMap<(Uuid, u8), ((Uuid, u8), DirectedEdge)> = HashMap::new();
     let mut heap: BinaryHeap<Reverse<(u8, i64, Uuid)>> = BinaryHeap::new();
+    let mut goal_cost: Option<(u8, i64)> = None;
 
-    dist.insert(req.start_node_id, (0, 0));
+    dist.insert((req.start_node_id, 0), 0);
     heap.push(Reverse((0, 0, req.start_node_id)));
 
     while let Some(Reverse((cur_tier, cur_dist, node))) = heap.pop() {
-        if node == dest_row.node_id {
-            break;
+        if let Some(best_goal) = goal_cost {
+            if (cur_tier, cur_dist) > best_goal {
+                break;
+            }
         }
-        if let Some(&best) = dist.get(&node) {
-            if (cur_tier, cur_dist) > best {
+        if let Some(&best_d) = dist.get(&(node, cur_tier)) {
+            if cur_dist > best_d {
                 continue;
             }
         }
+        if node == dest_row.node_id {
+            goal_cost = Some(match goal_cost {
+                Some(g) if g <= (cur_tier, cur_dist) => g,
+                _ => (cur_tier, cur_dist),
+            });
+            continue;
+        }
         if let Some(edges) = adj.get(&node) {
             for edge in edges {
-                let next_cost = (
-                    cur_tier.max(edge.tier),
-                    cur_dist.saturating_add(edge.length_m),
-                );
-                let is_better = match dist.get(&edge.to_node) {
+                let next_tier = cur_tier.max(edge.tier);
+                let next_dist = cur_dist.saturating_add(edge.length_m);
+                let next_state = (edge.to_node, next_tier);
+                let is_better = match dist.get(&next_state) {
                     None => true,
-                    Some(&best) => next_cost < best,
+                    Some(&best_d) if next_dist < best_d => true,
+                    Some(&best_d) if next_dist == best_d => match prev.get(&next_state) {
+                        Some(((p_node, _), p_edge)) => {
+                            (node, edge.segment_id) < (*p_node, p_edge.segment_id)
+                        }
+                        None => false,
+                    },
+                    _ => false,
                 };
                 if is_better {
-                    dist.insert(edge.to_node, next_cost);
-                    prev.insert(edge.to_node, (node, edge.clone()));
-                    heap.push(Reverse((next_cost.0, next_cost.1, edge.to_node)));
+                    dist.insert(next_state, next_dist);
+                    prev.insert(next_state, ((node, cur_tier), edge.clone()));
+                    heap.push(Reverse((next_tier, next_dist, edge.to_node)));
                 }
             }
         }
@@ -907,7 +928,7 @@ pub async fn calculate_public_route(
         ));
     }
 
-    let Some(&(final_tier, total_distance_m)) = dist.get(&dest_row.node_id) else {
+    let Some((final_tier, total_distance_m)) = goal_cost else {
         let data = empty_route_result(
             "NO_ROUTE",
             "Rute tidak tersedia: tidak ada koridor terbuka yang memenuhi ketentuan dan profil perjalanan saat ini.",
@@ -924,15 +945,15 @@ pub async fn calculate_public_route(
         ));
     };
 
-    // Reconstruct path from start_node_id -> dest_row.node_id
+    // Reconstruct path from (start_node_id, 0) -> (dest_row.node_id, final_tier)
     let mut used_edges = Vec::new();
-    let mut cursor = dest_row.node_id;
-    while cursor != req.start_node_id {
-        let Some((parent, edge)) = prev.get(&cursor) else {
+    let mut cursor_state = (dest_row.node_id, final_tier);
+    while cursor_state != (req.start_node_id, 0) {
+        let Some((parent_state, edge)) = prev.get(&cursor_state) else {
             break;
         };
         used_edges.push(edge.clone());
-        cursor = *parent;
+        cursor_state = *parent_state;
     }
     used_edges.reverse();
 
@@ -955,6 +976,9 @@ pub async fn calculate_public_route(
         }
     }
 
+    // Paths touching UNKNOWN / expired OPEN_REVIEWED segments (tier >= 2) are never emitted as
+    // `AVAILABLE` navigable routes; `status = "REVIEW_REQUIRED"` and `valid_until = None` signal
+    // that field-officer verification is required before the corridor is usable.
     let (status, reason, valid_until) = if final_tier >= 2 || valid_until.is_some_and(|d| d <= now)
     {
         (
