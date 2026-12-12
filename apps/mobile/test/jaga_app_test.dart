@@ -64,6 +64,8 @@ class _WireCapturingRepository extends FakeJagaRepository {
   final List<AckCommand> capturedAcks = <AckCommand>[];
   final List<TaskOutcomeCommand> capturedOutcomes = <TaskOutcomeCommand>[];
   final List<AdminCommand> capturedAdminCommands = <AdminCommand>[];
+  final List<WhereaboutsVerifyCommand> capturedWhereabouts =
+      <WhereaboutsVerifyCommand>[];
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
@@ -79,6 +81,14 @@ class _WireCapturingRepository extends FakeJagaRepository {
   ) {
     capturedOutcomes.add(command);
     return super.enqueueTaskOutcome(command);
+  }
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsVerification(
+    WhereaboutsVerifyCommand command,
+  ) {
+    capturedWhereabouts.add(command);
+    return super.enqueueWhereaboutsVerification(command);
   }
 
   @override
@@ -1836,7 +1846,7 @@ void main() {
     testWidgets(
       'WBS 2.15: Operation authority gate rejects empty ref and rapid check-in/checkout records per person',
       (tester) async {
-        final repo = FakeJagaRepository();
+        final repo = _WireCapturingRepository();
         addTearDown(repo.dispose);
 
         await tester.pumpWidget(_wrapApp(repo));
@@ -1918,9 +1928,17 @@ void main() {
         final shelterBtn = find.byKey(
           const ValueKey('op-verify-shelter-$budiId'),
         );
+        final assemblyBtn = find.byKey(
+          const ValueKey('op-verify-assembly-$budiId'),
+        );
         await tester.scrollUntilVisible(shelterBtn, 200, scrollable: opScroll);
         await tester.ensureVisible(shelterBtn);
         await tester.pumpAndSettle();
+
+        // Default selected site is shelter (Posko 301), so Titik kumpul is disabled
+        expect(tester.widget<OutlinedButton>(assemblyBtn).onPressed, isNull);
+        expect(tester.widget<OutlinedButton>(shelterBtn).onPressed, isNotNull);
+
         await tester.tap(shelterBtn);
         await tester.pumpAndSettle();
 
@@ -1936,6 +1954,52 @@ void main() {
           findsOneWidget,
         );
         expect(find.textContaining('SIMULASI'), findsNothing);
+        expect(repo.capturedWhereabouts.last.methodCode, 'officer_physical');
+        expect(repo.capturedWhereabouts.last.verifiedKind, 'VERIFIED_SHELTER');
+
+        final sync1 = await repo.syncNow();
+        await tester.pumpAndSettle();
+        expect(sync1.dataOrNull?.pushedRejected, 0);
+        expect(sync1.dataOrNull?.pushedAccepted, 1);
+
+        // Select assembly site (302) -> Titik kumpul enabled, Check-in Posko disabled
+        const assemblySiteId = '10000000-0000-4000-8000-000000000302';
+        final assemblyChip = find.byKey(
+          const ValueKey('op-site-$assemblySiteId'),
+        );
+        await tester.scrollUntilVisible(
+          assemblyChip,
+          -200,
+          scrollable: opScroll,
+        );
+        await tester.ensureVisible(assemblyChip);
+        await tester.pumpAndSettle();
+        await tester.tap(assemblyChip);
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(assemblyBtn, 200, scrollable: opScroll);
+        await tester.ensureVisible(assemblyBtn);
+        await tester.pumpAndSettle();
+        expect(tester.widget<OutlinedButton>(shelterBtn).onPressed, isNull);
+        expect(tester.widget<OutlinedButton>(assemblyBtn).onPressed, isNotNull);
+
+        await tester.tap(assemblyBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('operation-checkin-receipt')),
+            matching: find.textContaining('Titik kumpul'),
+          ),
+          findsOneWidget,
+        );
+        expect(repo.capturedWhereabouts.last.methodCode, 'officer_physical');
+        expect(repo.capturedWhereabouts.last.verifiedKind, 'VERIFIED_ASSEMBLY');
+        expect(repo.capturedWhereabouts.last.siteId, assemblySiteId);
+
+        final sync2 = await repo.syncNow();
+        await tester.pumpAndSettle();
+        expect(sync2.dataOrNull?.pushedRejected, 0);
+        expect(sync2.dataOrNull?.pushedAccepted, 1);
 
         final checkoutBtn = find.byKey(
           const ValueKey('op-verify-departed-$budiId'),
@@ -1951,6 +2015,28 @@ void main() {
           ),
           findsOneWidget,
         );
+        expect(repo.capturedWhereabouts.last.methodCode, 'officer_physical');
+        expect(repo.capturedWhereabouts.last.verifiedKind, 'VERIFIED_DEPARTED');
+
+        final sync3 = await repo.syncNow();
+        expect(sync3.dataOrNull?.pushedRejected, 0);
+        expect(sync3.dataOrNull?.pushedAccepted, 1);
+
+        // Controller boundary rejects mismatched SiteKind before enqueueing
+        final controller = AppController(repository: repo);
+        addTearDown(controller.dispose);
+        await tester.pumpAndSettle();
+        final budi = controller.scopedResidents.firstWhere(
+          (r) => r.id == budiId,
+        );
+        final mismatchReceipt = await controller.verifyResidentWhereabouts(
+          resident: budi,
+          verifiedKind: 'VERIFIED_ASSEMBLY',
+          siteId: '10000000-0000-4000-8000-000000000301',
+        );
+        expect(mismatchReceipt, isNull);
+        expect(controller.lastError, isNotNull);
+        expect(repo.capturedWhereabouts.length, 3);
       },
     );
 

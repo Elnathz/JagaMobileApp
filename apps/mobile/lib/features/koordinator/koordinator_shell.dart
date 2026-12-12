@@ -266,132 +266,136 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
             return SafeArea(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Kelola siklus', style: tt.headlineSmall),
-                    const SizedBox(height: 8),
-                    Text(
-                      viewed == null
-                          ? 'Belum ada siklus informasi aktif.'
-                          : '${viewed.snapshotHouseholdCount} keluarga dalam daftar siklus aktif.',
-                      style: tt.bodyMedium,
-                    ),
-                    Text(
-                      controller.isFixtureMode
-                          ? 'Perubahan di sini tidak dikirim ke server.'
-                          : 'Pengelolaan siklus memerlukan koneksi internet.',
-                      style: tt.bodySmall,
-                    ),
-                    if (!available && !controller.isBusy)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Text(
-                          'Data berubah atau akses tidak tersedia. Tutup dan buka kembali bagian ini.',
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Kelola siklus', style: tt.headlineSmall),
+                      const SizedBox(height: 8),
+                      Text(
+                        viewed == null
+                            ? 'Belum ada siklus informasi aktif.'
+                            : '${viewed.snapshotHouseholdCount} keluarga dalam daftar siklus aktif.',
+                        style: tt.bodyMedium,
+                      ),
+                      Text(
+                        controller.isFixtureMode
+                            ? 'Perubahan di sini tidak dikirim ke server.'
+                            : 'Pengelolaan siklus memerlukan koneksi internet.',
+                        style: tt.bodySmall,
+                      ),
+                      if (!available && !controller.isBusy)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            'Data berubah atau akses tidak tersedia. Tutup dan buka kembali bagian ini.',
+                          ),
                         ),
-                      ),
-                    if (_cycleError != null)
-                      _InlineNoticeBanner(
-                        key: const ValueKey('coordinator-cycle-error'),
-                        message: _cycleError!,
-                        color: c.dangerText,
-                        background: c.dangerTint,
-                      ),
-                    if (_cycleFeedback != null)
-                      _InlineNoticeBanner(
-                        key: const ValueKey('coordinator-cycle-receipt'),
-                        message: _cycleFeedback!,
-                        color: c.successText,
-                        background: c.successTint,
-                      ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        if (viewed == null)
-                          FilledButton(
-                            key: const ValueKey('cycle-open-button'),
-                            onPressed: available && viewedReportId != null
-                                ? () => run(_handleOpenCycle)
-                                : null,
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 48),
+                      if (_cycleError != null)
+                        _InlineNoticeBanner(
+                          key: const ValueKey('coordinator-cycle-error'),
+                          message: _cycleError!,
+                          color: c.dangerText,
+                          background: c.dangerTint,
+                        ),
+                      if (_cycleFeedback != null)
+                        _InlineNoticeBanner(
+                          key: const ValueKey('coordinator-cycle-receipt'),
+                          message: _cycleFeedback!,
+                          color: c.successText,
+                          background: c.successTint,
+                        ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (viewed == null)
+                            FilledButton(
+                              key: const ValueKey('cycle-open-button'),
+                              onPressed: available && viewedReportId != null
+                                  ? () => run(_handleOpenCycle)
+                                  : null,
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 48),
+                              ),
+                              child: const Text('Buka siklus baru'),
+                            )
+                          else ...[
+                            OutlinedButton(
+                              key: const ValueKey('cycle-supersede-button'),
+                              onPressed: available
+                                  ? () =>
+                                        run(() => _handleSupersedeCycle(viewed))
+                                  : null,
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                              ),
+                              child: const Text('Perbarui siklus'),
                             ),
-                            child: const Text('Buka siklus baru'),
-                          )
-                        else ...[
-                          OutlinedButton(
-                            key: const ValueKey('cycle-supersede-button'),
-                            onPressed: available
-                                ? () => run(() => _handleSupersedeCycle(viewed))
-                                : null,
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                            ),
-                            child: const Text('Perbarui siklus'),
-                          ),
-                          OutlinedButton(
-                            key: const ValueKey('cycle-close-button'),
-                            onPressed: !available
-                                ? null
-                                : () async {
-                                    final confirm = await showDialog<bool>(
-                                      context: sheetContext,
-                                      animationStyle: _summaryMotion(
-                                        sheetContext,
-                                      ),
-                                      builder: (dialogContext) => AlertDialog(
-                                        scrollable: true,
-                                        title: const Text(
-                                          'Tutup siklus informasi?',
+                            OutlinedButton(
+                              key: const ValueKey('cycle-close-button'),
+                              onPressed: !available
+                                  ? null
+                                  : () async {
+                                      final confirm = await showDialog<bool>(
+                                        context: sheetContext,
+                                        animationStyle: _summaryMotion(
+                                          sheetContext,
                                         ),
-                                        content: const Text(
-                                          'Konfirmasi baru tidak lagi diterima untuk siklus ini. Catatan yang sudah diterima tetap tersimpan.',
+                                        builder: (dialogContext) => AlertDialog(
+                                          scrollable: true,
+                                          title: const Text(
+                                            'Tutup siklus informasi?',
+                                          ),
+                                          content: const Text(
+                                            'Konfirmasi baru tidak lagi diterima untuk siklus ini. Catatan yang sudah diterima tetap tersimpan.',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.of(
+                                                dialogContext,
+                                              ).pop(false),
+                                              style: TextButton.styleFrom(
+                                                minimumSize: const Size(48, 48),
+                                              ),
+                                              child: const Text('Batal'),
+                                            ),
+                                            FilledButton(
+                                              key: const ValueKey(
+                                                'cycle-close-confirm',
+                                              ),
+                                              onPressed: () => Navigator.of(
+                                                dialogContext,
+                                              ).pop(true),
+                                              style: FilledButton.styleFrom(
+                                                minimumSize: const Size(48, 48),
+                                              ),
+                                              child: const Text(
+                                                'Ya, tutup siklus',
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                        actions: [
-                                          TextButton(
-                                            onPressed: () => Navigator.of(
-                                              dialogContext,
-                                            ).pop(false),
-                                            style: TextButton.styleFrom(
-                                              minimumSize: const Size(48, 48),
-                                            ),
-                                            child: const Text('Batal'),
-                                          ),
-                                          FilledButton(
-                                            key: const ValueKey(
-                                              'cycle-close-confirm',
-                                            ),
-                                            onPressed: () => Navigator.of(
-                                              dialogContext,
-                                            ).pop(true),
-                                            style: FilledButton.styleFrom(
-                                              minimumSize: const Size(48, 48),
-                                            ),
-                                            child: const Text(
-                                              'Ya, tutup siklus',
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                    if (confirm == true) {
-                                      await run(
-                                        () => _handleCloseCycle(viewed),
                                       );
-                                    }
-                                  },
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(48, 48),
+                                      if (confirm == true) {
+                                        await run(
+                                          () => _handleCloseCycle(viewed),
+                                        );
+                                      }
+                                    },
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                              ),
+                              child: const Text('Tutup siklus'),
                             ),
-                            child: const Text('Tutup siklus'),
-                          ),
+                          ],
                         ],
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -839,6 +843,7 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
     final result = await showModalBottomSheet<AdminResult?>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: context.jaga.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -1255,6 +1260,7 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
     final result = await showModalBottomSheet<AdminResult?>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: context.jaga.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -1275,12 +1281,44 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
     });
   }
 
+  String _siteKindLabel(SiteKind kind) {
+    return switch (kind) {
+      SiteKind.shelter => 'Posko pengungsian',
+      SiteKind.assembly => 'Titik kumpul',
+      SiteKind.health => 'Pos kesehatan',
+      SiteKind.coordination => 'Pos koordinasi',
+    };
+  }
+
   Future<void> _verifyPerson({
     required ResidentView person,
     required String verifiedKind,
     required String actionLabel,
     String? siteId,
   }) async {
+    final selectedSite = siteId == null
+        ? null
+        : widget.controller.publicSites
+              .where((s) => s.id == siteId)
+              .firstOrNull;
+    if (verifiedKind == 'VERIFIED_SHELTER' &&
+        selectedSite?.kind != SiteKind.shelter) {
+      setState(() {
+        _checkInError =
+            'Pilih lokasi posko pengungsian sebelum mencatat Check-in Posko.';
+        _checkInFeedback = null;
+      });
+      return;
+    }
+    if (verifiedKind == 'VERIFIED_ASSEMBLY' &&
+        selectedSite?.kind != SiteKind.assembly) {
+      setState(() {
+        _checkInError =
+            'Pilih lokasi titik kumpul sebelum mencatat Titik kumpul.';
+        _checkInFeedback = null;
+      });
+      return;
+    }
     final receipt = await widget.controller.verifyResidentWhereabouts(
       resident: person,
       verifiedKind: verifiedKind,
@@ -1310,6 +1348,11 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
     final sites = controller.publicSites;
     final effectiveSiteId =
         _selectedSiteId ?? (sites.isNotEmpty ? sites.first.id : null);
+    final selectedSite = effectiveSiteId == null
+        ? null
+        : sites.where((s) => s.id == effectiveSiteId).firstOrNull;
+    final canCheckInShelter = selectedSite?.kind == SiteKind.shelter;
+    final canCheckInAssembly = selectedSite?.kind == SiteKind.assembly;
 
     final query = _residentSearchCtrl.text.trim().toLowerCase();
     final checkInCandidates = controller.scopedResidents.where((r) {
@@ -1451,6 +1494,14 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                           ),
                       ],
                     ),
+                    if (selectedSite != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Lokasi aktif: ${selectedSite.name} · ${_siteKindLabel(selectedSite.kind)}. Tombol Check-in Posko aktif untuk posko; Titik kumpul aktif untuk titik kumpul.',
+                        key: const ValueKey('op-selected-site-hint'),
+                        style: tt.bodySmall,
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 12),
                   TextField(
@@ -1517,7 +1568,8 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                                   key: ValueKey(
                                     'op-verify-shelter-${person.id}',
                                   ),
-                                  onPressed: controller.isBusy
+                                  onPressed:
+                                      controller.isBusy || !canCheckInShelter
                                       ? null
                                       : () => _verifyPerson(
                                           person: person,
@@ -1531,7 +1583,8 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                                   key: ValueKey(
                                     'op-verify-assembly-${person.id}',
                                   ),
-                                  onPressed: controller.isBusy
+                                  onPressed:
+                                      controller.isBusy || !canCheckInAssembly
                                       ? null
                                       : () => _verifyPerson(
                                           person: person,

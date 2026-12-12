@@ -714,6 +714,13 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return 0;
     }
+    final selectedSite = _sites.where((s) => s.id == siteId).firstOrNull;
+    if (selectedSite?.kind != SiteKind.shelter) {
+      _lastError =
+          'Lokasi yang dipilih bukan posko pengungsian untuk Check-in Posko.';
+      notifyListeners();
+      return 0;
+    }
     _isBusy = true;
     _lastError = null;
     notifyListeners();
@@ -733,7 +740,7 @@ class AppController extends ChangeNotifier {
             residentId: resident.id,
             expectedVersion: resident.version,
             verifiedKind: 'VERIFIED_SHELTER',
-            methodCode: 'in_person',
+            methodCode: 'officer_physical',
             siteId: siteId,
             mode: activeAppMode,
           ),
@@ -975,13 +982,30 @@ class AppController extends ChangeNotifier {
     required ResidentView resident,
     required String verifiedKind,
     String? siteId,
-    String methodCode = 'in_person',
+    String methodCode = 'officer_physical',
     String? evidenceRef,
   }) async {
     final op = _activeOperation;
     if (op == null) {
       _lastError =
           'Belum ada operasi evakuasi aktif untuk pencatatan individu.';
+      notifyListeners();
+      return null;
+    }
+    final selectedSite = siteId == null
+        ? null
+        : _sites.where((s) => s.id == siteId).firstOrNull;
+    if (verifiedKind == 'VERIFIED_SHELTER' &&
+        selectedSite?.kind != SiteKind.shelter) {
+      _lastError =
+          'Lokasi yang dipilih bukan posko pengungsian untuk Check-in Posko.';
+      notifyListeners();
+      return null;
+    }
+    if (verifiedKind == 'VERIFIED_ASSEMBLY' &&
+        selectedSite?.kind != SiteKind.assembly) {
+      _lastError =
+          'Lokasi yang dipilih bukan titik kumpul untuk pencatatan Titik kumpul.';
       notifyListeners();
       return null;
     }
