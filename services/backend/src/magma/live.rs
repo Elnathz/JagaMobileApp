@@ -450,8 +450,11 @@ impl LiveMagmaClient {
         }
         let failed_window_start = failed_window_start.unwrap_or(now);
 
-        // Claim the attempt atomically before releasing the lock. The successful-login
-        // timestamp is only written after a confirmed `200` with a valid `expired_at`.
+        // Claim the attempt slot conservatively & durably BEFORE sending the HTTP request.
+        // We increment `failed_login_count` and persist `next_login_attempt_at` upfront so
+        // ambiguous outcomes (transport timeout, connection reset, malformed JSON, or process crash)
+        // still consume the 10/hour failure budget and enforce retry backoff. Only a confirmed
+        // `200` with valid `expired_at` resets the budget and sets `last_successful_login_at`.
         sqlx::query(
             r#"
             UPDATE upstream_token_state
@@ -466,7 +469,7 @@ impl LiveMagmaClient {
         .bind(&self.credential_fp)
         .bind(now)
         .bind(failed_window_start)
-        .bind(failed_login_count)
+        .bind(failed_login_count + 1)
         .bind(now + time::Duration::seconds(LOGIN_FAILURE_BACKOFF_SECONDS))
         .execute(&mut *tx)
         .await?;
@@ -474,7 +477,7 @@ impl LiveMagmaClient {
 
         // Execute login strictly server-side; never log query string or credentials.
         let auth_url = self.endpoint_url(&self.cfg.auth_path);
-        let resp = self
+        let resp = match self
             .http
             .post(&auth_url)
             .query(&[
@@ -483,10 +486,17 @@ impl LiveMagmaClient {
             ])
             .send()
             .await
-            .map_err(|e| {
+        {
+            Ok(resp) => resp,
+            Err(e) => {
                 let sanitized = e.without_url();
-                LiveSyncError::UpstreamHttp(format!("login request transport failed: {sanitized}"))
-            })?;
+                self.record_login_failure(pool, now, "transport_error", false, None)
+                    .await?;
+                return Err(LiveSyncError::UpstreamHttp(format!(
+                    "login request transport failed: {sanitized}"
+                )));
+            }
+        };
 
         let status = resp.status();
         if status.is_redirection() {
@@ -532,10 +542,14 @@ impl LiveMagmaClient {
             )));
         }
 
-        let body: MagmaLoginResponse = resp
-            .json()
-            .await
-            .map_err(|e| LiveSyncError::UpstreamParse(format!("login body: {e}")))?;
+        let body: MagmaLoginResponse = match resp.json().await {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.record_login_failure(pool, now, "invalid_login_json", false, None)
+                    .await?;
+                return Err(LiveSyncError::UpstreamParse(format!("login body: {e}")));
+            }
+        };
 
         let token = body.token.trim().to_string();
         if token.is_empty() {
@@ -564,19 +578,35 @@ impl LiveMagmaClient {
                 .await?;
             return Err(LiveSyncError::AuthRejected(401));
         }
-        let expired_rfc3339 = expired_at
+        let expired_rfc3339 = match expired_at
             .replace_nanosecond(0)
             .unwrap_or(expired_at)
             .format(&Rfc3339)
-            .map_err(|e| LiveSyncError::UpstreamParse(format!("expired_at format: {e}")))?;
+        {
+            Ok(formatted) => formatted,
+            Err(e) => {
+                self.record_login_failure(pool, now, "invalid_expired_at", false, None)
+                    .await?;
+                return Err(LiveSyncError::UpstreamParse(format!(
+                    "expired_at format: {e}"
+                )));
+            }
+        };
 
-        let encrypted = encrypt_token_payload(
+        let encrypted = match encrypt_token_payload(
             &self.token_aead_key,
             &StoredTokenPayload {
                 token: token.clone(),
                 expired_at: expired_rfc3339,
             },
-        )?;
+        ) {
+            Ok(enc) => enc,
+            Err(err) => {
+                self.record_login_failure(pool, now, "token_encrypt_error", false, None)
+                    .await?;
+                return Err(err);
+            }
+        };
 
         self.record_login_success(pool, now, &encrypted).await?;
 
@@ -613,12 +643,13 @@ impl LiveMagmaClient {
         Ok(())
     }
 
-    // Any non-success consumes one slot of the 10/hour failure budget and records
-    // the earliest permitted next attempt (backoff or upstream Retry-After).
+    // Records the non-success outcome label, optional credential disable, and optional
+    // longer Retry-After; `failed_login_count` and default backoff were already persisted
+    // conservatively when the attempt slot was claimed before the HTTP call.
     async fn record_login_failure(
         &self,
         pool: &PgPool,
-        at: OffsetDateTime,
+        _at: OffsetDateTime,
         result: &str,
         disabled: bool,
         next_attempt_at: Option<OffsetDateTime>,
@@ -628,16 +659,13 @@ impl LiveMagmaClient {
             UPDATE upstream_token_state
             SET last_login_result = $2,
                 disabled = $3,
-                failed_login_count = failed_login_count + 1,
-                failed_login_window_start = COALESCE(failed_login_window_start, $4),
-                next_login_attempt_at = COALESCE($5, next_login_attempt_at)
+                next_login_attempt_at = COALESCE($4, next_login_attempt_at)
             WHERE credential_fingerprint = $1
             "#,
         )
         .bind(&self.credential_fp)
         .bind(result)
         .bind(disabled)
-        .bind(at)
         .bind(next_attempt_at)
         .execute(pool)
         .await?;

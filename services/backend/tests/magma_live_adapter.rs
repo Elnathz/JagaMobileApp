@@ -10,6 +10,7 @@ use axum::{
     body::{to_bytes, Body},
     extract::{Query, State},
     http::{HeaderMap, HeaderValue, Request, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -132,10 +133,7 @@ struct LoginQuery {
     secret_key: String,
 }
 
-async fn mock_login(
-    State(st): State<MockMagmaState>,
-    Query(q): Query<LoginQuery>,
-) -> (StatusCode, HeaderMap, Json<Value>) {
+async fn mock_login(State(st): State<MockMagmaState>, Query(q): Query<LoginQuery>) -> Response {
     st.login_calls.fetch_add(1, Ordering::SeqCst);
     let mut headers = HeaderMap::new();
     match st.login_status.load(Ordering::SeqCst) {
@@ -146,17 +144,20 @@ async fn mock_login(
                 headers,
                 Json(json!({ "message": "Redirect" })),
             )
+                .into_response()
         }
         401 => (
             StatusCode::UNAUTHORIZED,
             headers,
             Json(json!({ "message": "Invalid app_id or secret_key" })),
-        ),
+        )
+            .into_response(),
         403 => (
             StatusCode::FORBIDDEN,
             headers,
             Json(json!({ "message": "Account disabled" })),
-        ),
+        )
+            .into_response(),
         429 => {
             headers.insert("retry-after", HeaderValue::from_static("3600"));
             (
@@ -164,12 +165,15 @@ async fn mock_login(
                 headers,
                 Json(json!({ "message": "Too many login attempts" })),
             )
+                .into_response()
         }
         500 => (
             StatusCode::INTERNAL_SERVER_ERROR,
             headers,
             Json(json!({ "message": "Upstream failure" })),
-        ),
+        )
+            .into_response(),
+        2001 => (StatusCode::OK, headers, "not-valid-json").into_response(),
         _ => {
             assert_eq!(q.app_id, "test-app-id");
             assert_eq!(q.secret_key, "test-secret-key");
@@ -181,7 +185,7 @@ async fn mock_login(
             if let Some(exp) = st.login_expired_at.lock().unwrap().clone() {
                 body["expired_at"] = json!(exp);
             }
-            (StatusCode::OK, headers, Json(body))
+            (StatusCode::OK, headers, Json(body)).into_response()
         }
     }
 }
@@ -1000,4 +1004,93 @@ async fn login_rejects_missing_invalid_or_expired_expiry_fail_closed() {
 
     server_handle.abort();
     db.cleanup().await;
+}
+
+#[tokio::test]
+async fn transport_failure_and_malformed_json_consume_budget_and_cap_at_ten_per_hour() {
+    // 1. Transport error (closed local port) consumes failure budget + records transport_error + enforces 10/hour cap
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let db1 = TempDb::create().await;
+    let client1 = LiveMagmaClient::new(
+        mock_live_config(format!("http://127.0.0.1:{closed_port}"), 60, 5000),
+        [0x91; 32],
+    )
+    .expect("build client");
+    let t0 = datetime!(2026-12-11 08:00:00 UTC);
+
+    for i in 0..10 {
+        let err = client1
+            .sync_once_at(&db1.pool, t0 + TimeDuration::seconds((i as i64) * 65))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, LiveSyncError::UpstreamHttp(_)),
+            "attempt {i} expected transport UpstreamHttp, got {err:?}"
+        );
+    }
+    let (count1, res1): (i64, Option<String>) = sqlx::query_as(
+        "SELECT failed_login_count, last_login_result FROM upstream_token_state LIMIT 1",
+    )
+    .fetch_one(&db1.pool)
+    .await
+    .unwrap();
+    assert_eq!(count1, 10);
+    assert_eq!(res1.as_deref(), Some("transport_error"));
+
+    // 11th attempt within the same hour must fail locally before touching upstream
+    let eleventh_err = client1
+        .sync_once_at(&db1.pool, t0 + TimeDuration::seconds(10 * 65))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        eleventh_err,
+        LiveSyncError::LoginFailureBudgetExhausted
+    ));
+    db1.cleanup().await;
+
+    // 2. Malformed JSON body on login 200 consumes failure budget + records invalid_login_json + caps at 10 upstream calls
+    let db2 = TempDb::create().await;
+    let mock_state = MockMagmaState::new();
+    mock_state.login_status.store(2001, Ordering::SeqCst);
+    let (base_url, server_handle) = spawn_mock_magma(mock_state.clone()).await;
+
+    let client2 = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x92; 32])
+        .expect("build client2");
+
+    for i in 0..10 {
+        let err = client2
+            .sync_once_at(&db2.pool, t0 + TimeDuration::seconds((i as i64) * 65))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, LiveSyncError::UpstreamParse(_)),
+            "attempt {i} expected UpstreamParse, got {err:?}"
+        );
+    }
+    let (count2, res2): (i64, Option<String>) = sqlx::query_as(
+        "SELECT failed_login_count, last_login_result FROM upstream_token_state LIMIT 1",
+    )
+    .fetch_one(&db2.pool)
+    .await
+    .unwrap();
+    assert_eq!(count2, 10);
+    assert_eq!(res2.as_deref(), Some("invalid_login_json"));
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 10);
+
+    // 11th attempt must be rejected locally without hitting mock_login
+    let eleventh_err2 = client2
+        .sync_once_at(&db2.pool, t0 + TimeDuration::seconds(10 * 65))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        eleventh_err2,
+        LiveSyncError::LoginFailureBudgetExhausted
+    ));
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 10);
+
+    server_handle.abort();
+    db2.cleanup().await;
 }
