@@ -11,6 +11,7 @@ export 'maps/geo_math.dart';
 export 'maps/geolocator_position_source.dart';
 export 'maps/location_service.dart';
 export 'maps/position_source.dart';
+export 'maps/routing_api.dart';
 export 'models/models.dart';
 export 'network/api_client.dart';
 export 'network/auth_api.dart';
