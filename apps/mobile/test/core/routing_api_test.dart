@@ -312,6 +312,68 @@ void main() {
       },
     );
 
+    test('rejects nontrivial routes without edges or path geometry', () async {
+      final invalidRoutes = [
+        _route(
+          edgeIds: const [],
+          geometry: [_point(), _point(lat: -7.51, lon: 110.41)],
+          distanceMeters: 500,
+        ),
+        _route(geometry: const [], distanceMeters: 500),
+      ];
+
+      for (final routeData in invalidRoutes) {
+        final harness = _api([_snapshot(), routeData]);
+        final snapshot = await harness.api.fetchSnapshot(
+          community: 'sim-desa',
+          mode: AppMode.operational,
+          expectedDataMode: DataMode.fixture,
+        );
+
+        await expectLater(
+          harness.api.calculateRoute(
+            community: 'sim-desa',
+            snapshot: snapshot,
+            startNodeId: _nodeId,
+            destinationSiteId: _siteId,
+            profile: TravelProfile.walk,
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      }
+    });
+
+    test(
+      'zero-distance geometry must identify the selected start node',
+      () async {
+        final harness = _api([
+          _snapshot(destinationNodeId: _nodeId),
+          _route(
+            edgeIds: const [],
+            geometry: [_point(lat: -7.51, lon: 110.41)],
+            distanceMeters: 0,
+            validUntil: null,
+          ),
+        ]);
+        final snapshot = await harness.api.fetchSnapshot(
+          community: 'sim-desa',
+          mode: AppMode.operational,
+          expectedDataMode: DataMode.fixture,
+        );
+
+        await expectLater(
+          harness.api.calculateRoute(
+            community: 'sim-desa',
+            snapshot: snapshot,
+            startNodeId: _nodeId,
+            destinationSiteId: _siteId,
+            profile: TravelProfile.walk,
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      },
+    );
+
     test(
       'does not display a route from an old revision or after expiry',
       () async {
