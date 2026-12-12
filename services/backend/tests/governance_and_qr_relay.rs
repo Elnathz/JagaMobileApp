@@ -1410,3 +1410,235 @@ async fn bootstrap_counts_use_canonical_help_statuses_and_authority_scoping() {
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn bootstrap_snapshot_scopes_area_volunteer_by_grant_and_task_only() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03', TRUE)",
+    )
+    .bind(rt03_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-001', TRUE)",
+    )
+    .bind(hh03_id)
+    .bind(fix.community_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga Rahasia RT03', 'ADULT', TRUE)",
+    )
+    .bind(res_rt03)
+    .bind(fix.community_id)
+    .bind(hh03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let hr_rt01 = Uuid::new_v4();
+    let hr_rt01_other = Uuid::new_v4();
+    let hr_rt03 = Uuid::new_v4();
+    for (hr_id, res_id) in [
+        (hr_rt01, fix.res_rt01),
+        (hr_rt01_other, fix.res_rt01),
+        (hr_rt03, res_rt03),
+    ] {
+        sqlx::query(
+            "INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'escort', 'OPEN', $5, $6)",
+        )
+        .bind(hr_id)
+        .bind(fix.community_id)
+        .bind(res_id)
+        .bind(fix.op_id)
+        .bind(fix.coord.account_id)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let vol_task_mem = Uuid::new_v4();
+    let vol_grant_mem = Uuid::new_v4();
+    for (uname, mem_id) in [
+        ("vol_area_task", vol_task_mem),
+        ("vol_area_grant", vol_grant_mem),
+    ] {
+        let acc_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc_id)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'volunteer', $4, TRUE)",
+        )
+        .bind(mem_id)
+        .bind(acc_id)
+        .bind(fix.community_id)
+        .bind(rt01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Seed another volunteer's task in RT01 (must NOT be visible to vol_area_task)
+    let task_other = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO tasks (id, community_id, mode, kind, request_id, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'ASSISTANCE', $3, 'resident', $4, $5, $6, 'ASSIGNED', $7)",
+    )
+    .bind(task_other)
+    .bind(fix.community_id)
+    .bind(hr_rt01_other)
+    .bind(fix.res_rt01)
+    .bind(fix.op_id)
+    .bind(vol_grant_mem)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let vol_task_dev = login_and_provision(&app, "vol_area_task", pw, 151).await;
+
+    // 1. Area-scoped volunteer WITHOUT grants or tasks sees NO private residents, help_requests, or tasks
+    let (st, boot_empty) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&vol_task_dev.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol empty boot: {boot_empty}");
+    assert_eq!(
+        boot_empty["data"]["snapshot"]["residents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        boot_empty["data"]["snapshot"]["help_requests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        boot_empty["data"]["snapshot"]["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(boot_empty["data"]["counts"]["open_help_requests"], 0);
+
+    // 2. Assign a task for hr_rt01/res_rt01 to vol_area_task -> sees ONLY that resident, help_request, and task
+    let task_assigned = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO tasks (id, community_id, mode, kind, request_id, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'ASSISTANCE', $3, 'resident', $4, $5, $6, 'ASSIGNED', $7)",
+    )
+    .bind(task_assigned)
+    .bind(fix.community_id)
+    .bind(hr_rt01)
+    .bind(fix.res_rt01)
+    .bind(fix.op_id)
+    .bind(vol_task_mem)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, boot_task) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&vol_task_dev.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol task boot: {boot_task}");
+    let task_residents = boot_task["data"]["snapshot"]["residents"]
+        .as_array()
+        .unwrap();
+    assert_eq!(task_residents.len(), 1);
+    assert_eq!(task_residents[0]["id"], fix.res_rt01.to_string());
+    let task_hrs = boot_task["data"]["snapshot"]["help_requests"]
+        .as_array()
+        .unwrap();
+    assert_eq!(task_hrs.len(), 1);
+    assert_eq!(task_hrs[0]["id"], hr_rt01.to_string());
+    let task_rows = boot_task["data"]["snapshot"]["tasks"].as_array().unwrap();
+    assert_eq!(task_rows.len(), 1);
+    assert_eq!(task_rows[0]["id"], task_assigned.to_string());
+    assert_eq!(boot_task["data"]["counts"]["open_help_requests"], 1);
+
+    // 3. Area-scoped volunteer WITH RT01 verify_whereabouts grant sees ONLY RT01 residents/help_requests and 0 unassigned tasks
+    let (st, g_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_grant_mem,
+            "capability": "verify_whereabouts",
+            "area_id": rt01_id,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "issue rt01 grant: {g_resp}");
+
+    let vol_grant_dev = login_and_provision(&app, "vol_area_grant", pw, 152).await;
+    let (st, boot_grant) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&vol_grant_dev.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol grant boot: {boot_grant}");
+    let grant_residents = boot_grant["data"]["snapshot"]["residents"]
+        .as_array()
+        .unwrap();
+    assert!(!grant_residents.is_empty());
+    assert!(grant_residents
+        .iter()
+        .all(|r| r["area_id"] == rt01_id.to_string()));
+    assert!(!boot_grant.to_string().contains("Warga Rahasia RT03"));
+    let grant_hrs = boot_grant["data"]["snapshot"]["help_requests"]
+        .as_array()
+        .unwrap();
+    assert_eq!(grant_hrs.len(), 2);
+    assert!(grant_hrs.iter().all(|hr| hr["id"] != hr_rt03.to_string()));
+    let grant_tasks = boot_grant["data"]["snapshot"]["tasks"].as_array().unwrap();
+    assert_eq!(grant_tasks.len(), 1);
+    assert_eq!(grant_tasks[0]["id"], task_other.to_string());
+
+    temp.cleanup().await;
+}

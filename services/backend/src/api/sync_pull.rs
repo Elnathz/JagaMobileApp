@@ -1240,8 +1240,7 @@ pub async fn get_bootstrap(
               OR (
                   $4::BOOL
                   AND (
-                      ($5::UUID IS NOT NULL AND h.area_id = $5)
-                      OR EXISTS (
+                      EXISTS (
                           SELECT 1 FROM staff_grants g
                           WHERE g.community_id = r.community_id
                             AND g.membership_id = $6
@@ -1249,7 +1248,20 @@ pub async fn get_bootstrap(
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_sites', 'manage_operation')
+                            AND ($5::UUID IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    JOIN operations o ON o.community_id = ss.community_id AND o.id = ss.operation_id
+                                    WHERE ss.community_id = r.community_id
+                                      AND o.mode = $7
+                                      AND ss.resident_id = r.id
+                                      AND ss.site_id = g.site_id
+                                      AND (g.operation_id IS NULL OR ss.operation_id = g.operation_id)
+                                )
+                            )
                       )
                       OR EXISTS (
                           SELECT 1 FROM tasks t
@@ -1408,7 +1420,7 @@ pub async fn get_bootstrap(
         .bind(member.community_id)
         .bind(&mode)
         .bind(is_desa_coord)
-        .bind(if is_rt_coord || is_volunteer { member.area_id } else { None })
+        .bind(rt_area_id)
         .bind(member.membership_id)
         .fetch_all(&mut *tx)
         .await?
