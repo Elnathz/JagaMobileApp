@@ -5,6 +5,14 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/core/core.dart';
 
+class _TestMonotonicClock {
+  Duration elapsed = Duration.zero;
+
+  Duration read() => elapsed;
+
+  void advance(Duration duration) => elapsed += duration;
+}
+
 class _RoutingAdapter implements HttpClientAdapter {
   _RoutingAdapter(this._responses, {List<String>? serverTimes})
     : _serverTimes = List<String>.of(serverTimes ?? const []);
@@ -147,12 +155,16 @@ Map<String, Object?> _route({
 ({RoutingApi api, _RoutingAdapter adapter}) _api(
   List<Object?> responses, {
   List<String>? serverTimes,
+  _TestMonotonicClock? clock,
 }) {
   final adapter = _RoutingAdapter(responses, serverTimes: serverTimes);
   final dio = Dio(
     BaseOptions(baseUrl: 'https://jaga.test', responseType: ResponseType.json),
   )..httpClientAdapter = adapter;
-  return (api: RoutingApi(ApiClient(dio)), adapter: adapter);
+  return (
+    api: RoutingApi(ApiClient(dio), monotonicElapsed: clock?.read),
+    adapter: adapter,
+  );
 }
 
 void main() {
@@ -235,13 +247,7 @@ void main() {
 
       expect(route.status, RouteStatus.available);
       expect(route.serverTimeUtc, DateTime.utc(2026, 12, 12, 9, 5));
-      expect(
-        route.canDisplayPolylineFor(
-          currentSnapshot: snapshot,
-          serverNowUtc: route.serverTimeUtc,
-        ),
-        isTrue,
-      );
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isTrue);
       expect(route.isSafetyGuarantee, isFalse);
       expect(route.matchesSnapshot(snapshot), isTrue);
       expect(harness.adapter.requests[1].data, {
@@ -277,20 +283,16 @@ void main() {
 
         expect(route.validUntilUtc, DateTime.utc(2026, 12, 12, 9, 15));
         expect(route.serverTimeUtc, DateTime.utc(2026, 12, 12, 9, 16));
-        expect(
-          route.canDisplayPolylineFor(
-            currentSnapshot: snapshot,
-            serverNowUtc: route.serverTimeUtc,
-          ),
-          isFalse,
-        );
+        expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isFalse);
       },
     );
 
-    test('uses server time when device clocks are ahead or behind', () async {
+    test('advances route expiry using monotonic elapsed time', () async {
+      final clock = _TestMonotonicClock();
       final harness = _api(
         [_snapshot(), _route()],
         serverTimes: ['2026-12-12T09:00:00Z', '2026-12-12T09:05:00Z'],
+        clock: clock,
       );
       final snapshot = await harness.api.fetchSnapshot(
         community: 'sim-desa',
@@ -305,30 +307,54 @@ void main() {
         profile: TravelProfile.walk,
       );
 
-      expect(
-        route.canDisplayPolylineFor(
-          currentSnapshot: snapshot,
-          serverNowUtc: route.serverTimeUtc,
-        ),
-        isTrue,
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isTrue);
+      clock.advance(const Duration(minutes: 9, seconds: 59));
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isTrue);
+      clock.advance(const Duration(seconds: 1));
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isFalse);
+    });
+
+    test('fails closed if the monotonic clock regresses', () async {
+      final clock = _TestMonotonicClock();
+      final harness = _api([_snapshot(), _route()], clock: clock);
+      clock.advance(const Duration(seconds: 1));
+      final snapshot = await harness.api.fetchSnapshot(
+        community: 'sim-desa',
+        mode: AppMode.operational,
+        expectedDataMode: DataMode.fixture,
+      );
+      final route = await harness.api.calculateRoute(
+        community: 'sim-desa',
+        snapshot: snapshot,
+        startNodeId: _nodeId,
+        destinationSiteId: _siteId,
+        profile: TravelProfile.walk,
       );
 
-      final deviceClockBehind = DateTime.utc(2026, 12, 12, 8, 55);
-      final deviceClockAhead = DateTime.utc(2026, 12, 12, 9, 16);
-      expect(
-        route.canDisplayPolylineFor(
-          currentSnapshot: snapshot,
-          serverNowUtc: deviceClockBehind,
-        ),
-        isFalse,
+      clock.advance(const Duration(seconds: 1));
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isTrue);
+      clock.elapsed = Duration.zero;
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isFalse);
+    });
+
+    test('allows an AVAILABLE path when valid_until is null', () async {
+      final harness = _api([_snapshot(), _route(validUntil: null)]);
+      final snapshot = await harness.api.fetchSnapshot(
+        community: 'sim-desa',
+        mode: AppMode.operational,
+        expectedDataMode: DataMode.fixture,
       );
-      expect(
-        route.canDisplayPolylineFor(
-          currentSnapshot: snapshot,
-          serverNowUtc: deviceClockAhead,
-        ),
-        isFalse,
+      final route = await harness.api.calculateRoute(
+        community: 'sim-desa',
+        snapshot: snapshot,
+        startNodeId: _nodeId,
+        destinationSiteId: _siteId,
+        profile: TravelProfile.walk,
       );
+
+      expect(route.validUntilUtc, isNull);
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isTrue);
+      expect(route.matchesSnapshot(snapshot), isTrue);
     });
 
     test(
@@ -362,13 +388,7 @@ void main() {
         expect(route.geometry, hasLength(1));
         expect(route.distanceMeters, 0);
         expect(route.validUntilUtc, isNull);
-        expect(
-          route.canDisplayPolylineFor(
-            currentSnapshot: snapshot,
-            serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
-          ),
-          isFalse,
-        );
+        expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isFalse);
       },
     );
 
@@ -468,7 +488,8 @@ void main() {
     test(
       'does not display a route from an old revision or after expiry',
       () async {
-        final harness = _api([_snapshot(), _route()]);
+        final clock = _TestMonotonicClock();
+        final harness = _api([_snapshot(), _route()], clock: clock);
         final snapshot = await harness.api.fetchSnapshot(
           community: 'sim-desa',
           mode: AppMode.operational,
@@ -489,19 +510,11 @@ void main() {
             );
 
         expect(
-          route.canDisplayPolylineFor(
-            currentSnapshot: newerSnapshot,
-            serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
-          ),
+          route.canDisplayPolylineFor(currentSnapshot: newerSnapshot),
           isFalse,
         );
-        expect(
-          route.canDisplayPolylineFor(
-            currentSnapshot: snapshot,
-            serverNowUtc: DateTime.utc(2026, 12, 12, 9, 15),
-          ),
-          isFalse,
-        );
+        clock.advance(const Duration(minutes: 15));
+        expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isFalse);
       },
     );
 
@@ -522,13 +535,7 @@ void main() {
       );
 
       expect(route.status, RouteStatus.noRoute);
-      expect(
-        route.canDisplayPolylineFor(
-          currentSnapshot: snapshot,
-          serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
-        ),
-        isFalse,
-      );
+      expect(route.canDisplayPolylineFor(currentSnapshot: snapshot), isFalse);
       expect(route.geometry, isEmpty);
       expect(route.distanceMeters, isNull);
     });

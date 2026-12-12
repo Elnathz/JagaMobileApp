@@ -9,9 +9,22 @@ import 'geo_math.dart';
 /// to select an explicitly permitted graph node; coordinates are never snapped
 /// to a road or connected to the graph by this client.
 class RoutingApi {
-  const RoutingApi(this._client);
+  RoutingApi(this._client, {Duration Function()? monotonicElapsed})
+    : _monotonicElapsed = monotonicElapsed ?? _startMonotonicStopwatch();
 
   final ApiClient _client;
+  final Duration Function() _monotonicElapsed;
+
+  static Duration Function() _startMonotonicStopwatch() {
+    final stopwatch = Stopwatch()..start();
+    return () => stopwatch.elapsed;
+  }
+
+  _TrustedServerClock _serverClockAt(DateTime serverTimeUtc) =>
+      _TrustedServerClock(
+        serverTimeUtc: serverTimeUtc,
+        monotonicElapsed: _monotonicElapsed,
+      );
 
   Future<RoadSnapshot> fetchSnapshot({
     required String community,
@@ -110,6 +123,7 @@ class RoutingApi {
       _asMap(envelope.data, envelope.requestId),
       community: community,
       serverTimeUtc: envelope.serverTimeUtc,
+      trustedClock: _serverClockAt(envelope.serverTimeUtc),
       requestId: envelope.requestId,
     );
     if (result.mode != snapshot.mode || result.dataMode != snapshot.dataMode) {
@@ -437,7 +451,7 @@ class RoutePoint {
 }
 
 class RouteResult {
-  const RouteResult({
+  RouteResult._({
     required this.community,
     required this.status,
     required this.reason,
@@ -452,7 +466,8 @@ class RouteResult {
     required this.sourceRef,
     required this.mode,
     required this.dataMode,
-  });
+    required _TrustedServerClock trustedClock,
+  }) : _trustedClock = trustedClock;
 
   final String community;
   final RouteStatus status;
@@ -470,26 +485,26 @@ class RouteResult {
   final String sourceRef;
   final AppMode mode;
   final DataMode dataMode;
+  final _TrustedServerClock _trustedClock;
 
   /// This contract explicitly forbids a safety guarantee.
   bool get isSafetyGuarantee => false;
 
-  /// [serverNowUtc] must come from a trusted server-time anchor, never the
-  /// device wall clock. It cannot predate the server time returned with this
-  /// result or the current snapshot.
-  bool canDisplayPolylineFor({
-    required RoadSnapshot currentSnapshot,
-    required DateTime serverNowUtc,
-  }) =>
-      status == RouteStatus.available &&
-      edgeIds.isNotEmpty &&
-      geometry.length >= 2 &&
-      validUntilUtc != null &&
-      !serverNowUtc.isBefore(serverTimeUtc) &&
-      !serverNowUtc.isBefore(currentSnapshot.serverTimeUtc) &&
-      !serverNowUtc.isBefore(computedAtUtc) &&
-      serverNowUtc.isBefore(validUntilUtc!) &&
-      matchesSnapshot(currentSnapshot);
+  /// Uses server time advanced by a monotonic clock, never the device wall
+  /// clock. [currentSnapshot] must be the latest snapshot fetched by the caller.
+  bool canDisplayPolylineFor({required RoadSnapshot currentSnapshot}) {
+    final serverNowUtc = _trustedClock.nowUtc;
+    return serverNowUtc != null &&
+        status == RouteStatus.available &&
+        edgeIds.isNotEmpty &&
+        geometry.length >= 2 &&
+        !serverNowUtc.isBefore(serverTimeUtc) &&
+        !serverNowUtc.isBefore(currentSnapshot.serverTimeUtc) &&
+        !serverNowUtc.isBefore(currentSnapshot.asOfUtc) &&
+        !serverNowUtc.isBefore(computedAtUtc) &&
+        (validUntilUtc == null || serverNowUtc.isBefore(validUntilUtc!)) &&
+        matchesSnapshot(currentSnapshot);
+  }
 
   bool matchesSnapshot(RoadSnapshot snapshot) =>
       community == snapshot.community &&
@@ -502,6 +517,7 @@ class RouteResult {
     Map<String, dynamic> json, {
     required String community,
     required DateTime serverTimeUtc,
+    required _TrustedServerClock trustedClock,
     required String? requestId,
   }) {
     if (_requiredBool(json, 'is_safety_guarantee', requestId)) {
@@ -527,7 +543,7 @@ class RouteResult {
         (distance == null || (!hasPathGeometry && !isZeroDistanceShape))) {
       throw AppFailure.malformedPayload(requestId: requestId);
     }
-    return RouteResult(
+    return RouteResult._(
       community: community,
       status: status,
       reason: _optionalString(json, 'reason', requestId),
@@ -545,7 +561,26 @@ class RouteResult {
         _requiredString(json, 'data_mode', requestId),
         requestId,
       ),
+      trustedClock: trustedClock,
     );
+  }
+}
+
+class _TrustedServerClock {
+  _TrustedServerClock({
+    required this.serverTimeUtc,
+    required Duration Function() monotonicElapsed,
+  }) : _monotonicElapsed = monotonicElapsed,
+       _elapsedAtAnchor = monotonicElapsed();
+
+  final DateTime serverTimeUtc;
+  final Duration Function() _monotonicElapsed;
+  final Duration _elapsedAtAnchor;
+
+  DateTime? get nowUtc {
+    final elapsed = _monotonicElapsed() - _elapsedAtAnchor;
+    if (elapsed.isNegative) return null;
+    return serverTimeUtc.add(elapsed);
   }
 }
 
