@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/jaga_tokens.dart';
@@ -660,7 +658,12 @@ class JagaVolcanoCard extends StatelessWidget {
                     child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text('Lihat detail laporan'),
+                        Flexible(
+                          child: Text(
+                            'Lihat detail laporan',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                         SizedBox(width: 8),
                         Icon(Icons.arrow_forward, size: 18),
                       ],
@@ -731,57 +734,62 @@ class JagaFloatingNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
-        child: RepaintBoundary(
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(30),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(
-                    0xFF0F172A,
-                  ).withValues(alpha: isDark ? 0.35 : 0.10),
-                  blurRadius: 28,
-                  offset: const Offset(0, 10),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(30),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.card.withValues(alpha: isDark ? 0.88 : 0.82),
-                    borderRadius: BorderRadius.circular(30),
-                    border: Border.all(
-                      color: c.borderHairline.withValues(alpha: 0.75),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < items.length; i++)
-                        Expanded(
-                          child: _NavButton(
-                            item: items[i],
-                            selected: i == currentIndex,
-                            onTap: () => onTap(i),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(11.5) / 11.5;
+    final isNarrow = width < 360;
+    final useTwoRows = items.length > 2 && width < 400 && textScale >= 1.5;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.card,
+        border: Border(top: BorderSide(color: c.borderHairline)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 6 : 12,
+            vertical: useTwoRows ? 4 : 6,
           ),
+          child: useTwoRows
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = (items.length / 2).ceil();
+                    const spacing = 4.0;
+                    final tileWidth =
+                        (constraints.maxWidth - (spacing * (cols - 1))) / cols;
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: 4,
+                      children: [
+                        for (var i = 0; i < items.length; i++)
+                          SizedBox(
+                            width: tileWidth,
+                            child: _NavButton(
+                              item: items[i],
+                              selected: i == currentIndex,
+                              isNarrow: isNarrow,
+                              compact: true,
+                              onTap: () => onTap(i),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                )
+              : Row(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(
+                        child: _NavButton(
+                          item: items[i],
+                          selected: i == currentIndex,
+                          isNarrow: isNarrow,
+                          compact: false,
+                          onTap: () => onTap(i),
+                        ),
+                      ),
+                  ],
+                ),
         ),
       ),
     );
@@ -792,11 +800,15 @@ class _NavButton extends StatelessWidget {
   const _NavButton({
     required this.item,
     required this.selected,
+    required this.isNarrow,
+    required this.compact,
     required this.onTap,
   });
 
   final JagaNavItem item;
   final bool selected;
+  final bool isNarrow;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -814,25 +826,30 @@ class _NavButton extends StatelessWidget {
           child: AnimatedContainer(
             duration: JagaMotionScope.duration(context, 160),
             curve: Curves.easeOutCubic,
-            constraints: const BoxConstraints(minHeight: 48, minWidth: 68),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 4 : 8,
+              vertical: compact ? 4 : 6,
+            ),
             decoration: BoxDecoration(
               color: selected ? c.brandTint : Colors.transparent,
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(compact ? 14 : 18),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   selected ? item.activeIcon : item.icon,
-                  size: 21,
+                  size: compact ? 19 : 21,
                   color: selected ? c.primary : c.textMuted,
                 ),
                 const SizedBox(height: 2),
                 Text(
                   item.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  softWrap: true,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
@@ -850,12 +867,27 @@ class _NavButton extends StatelessWidget {
 
 Color priorityColor(BuildContext context, PriorityBand band) {
   final c = context.jaga;
+  final isDark = Theme.of(context).brightness == Brightness.dark;
   return switch (band) {
     PriorityBand.urgentReview => c.dangerText,
-    PriorityBand.assistancePriority => c.warningText,
-    PriorityBand.unassessed => c.neutralText,
+    PriorityBand.assistancePriority =>
+      isDark ? const Color(0xFFFDBA74) : const Color(0xFFC2410C),
+    PriorityBand.unassessed => c.warningText,
     PriorityBand.followUp => c.infoText,
     PriorityBand.routine => c.successText,
+  };
+}
+
+Color priorityTint(BuildContext context, PriorityBand band) {
+  final c = context.jaga;
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return switch (band) {
+    PriorityBand.urgentReview => c.dangerTint,
+    PriorityBand.assistancePriority =>
+      isDark ? const Color(0xFF431407) : const Color(0xFFFFF7ED),
+    PriorityBand.unassessed => c.warningTint,
+    PriorityBand.followUp => c.infoTint,
+    PriorityBand.routine => c.successTint,
   };
 }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -63,6 +64,7 @@ class AppController extends ChangeNotifier {
   bool _isBusy = false;
   bool _inGuestView = false;
   bool _passwordChangedLocally = false;
+  int _adminSeq = 0;
   String? _lastError;
   SyncRunResult? _lastSyncResult;
 
@@ -101,6 +103,7 @@ class AppController extends ChangeNotifier {
   );
   List<InboxItemView> _inbox = const <InboxItemView>[];
   final List<EventLocalReceipt> _recentReceipts = <EventLocalReceipt>[];
+  final Map<String, String> _pendingAdminKeys = <String, String>{};
 
   ThemeMode get themeMode => _themeMode;
   bool get reducedMotion => _reducedMotion;
@@ -193,6 +196,13 @@ class AppController extends ChangeNotifier {
   bool get canVerifyWhereabouts =>
       !isPrivateScopeLocked &&
       _session.capabilities.contains('verify_whereabouts');
+
+  bool get canManageOperation =>
+      !isPrivateScopeLocked &&
+      _session.capabilities.contains('manage_operation');
+
+  bool get canManageRoster =>
+      !isPrivateScopeLocked && _session.capabilities.contains('manage_roster');
 
   String get roleDisplayName => switch (_session.role) {
     UserRole.guest => 'Akses Publik',
@@ -304,6 +314,7 @@ class AppController extends ChangeNotifier {
           _isDrillMode = false;
           _passwordChangedLocally = false;
           _recentReceipts.clear();
+          _pendingAdminKeys.clear();
           _lastSyncResult = null;
           return true;
         case AppError<SessionState>(failure: final failure):
@@ -384,6 +395,7 @@ class AppController extends ChangeNotifier {
           _isDrillMode = false;
           _passwordChangedLocally = false;
           _recentReceipts.clear();
+          _pendingAdminKeys.clear();
           _lastSyncResult = null;
           return true;
         case AppError<void>(failure: final failure):
@@ -714,6 +726,13 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return 0;
     }
+    final selectedSite = _sites.where((s) => s.id == siteId).firstOrNull;
+    if (selectedSite?.kind != SiteKind.shelter) {
+      _lastError =
+          'Lokasi yang dipilih bukan posko pengungsian untuk Check-in Posko.';
+      notifyListeners();
+      return 0;
+    }
     _isBusy = true;
     _lastError = null;
     notifyListeners();
@@ -733,7 +752,7 @@ class AppController extends ChangeNotifier {
             residentId: resident.id,
             expectedVersion: resident.version,
             verifiedKind: 'VERIFIED_SHELTER',
-            methodCode: 'in_person',
+            methodCode: 'officer_physical',
             siteId: siteId,
             mode: activeAppMode,
           ),
@@ -794,6 +813,285 @@ class AppController extends ChangeNotifier {
     } catch (_) {
       _lastError = 'Status baca pesan gagal diperbarui.';
       return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  String _nextAdminKey(String action) {
+    _adminSeq++;
+    return '$action-${DateTime.now().toUtc().microsecondsSinceEpoch}-$_adminSeq';
+  }
+
+  /// Executes an online-only admin command with logical idempotency-key reuse:
+  /// - Retries of the same [logicalKey] after retryable/uncertain failures
+  ///   (offline, timeout, 5xx, lost response) reuse the exact same key.
+  /// - Once the server succeeds or rejects permanently (`!failure.isRetryable`),
+  ///   the pending key is cleared so a future distinct action receives a new key.
+  /// - Reuse is limited to this controller and sign-in. A process restart or
+  ///   sign-out loses the pending key; read authoritative state and reconcile
+  ///   uncertain commands before enabling live retries across that boundary.
+  Future<AdminResult?> _runAdmin({
+    required String action,
+    required String logicalKey,
+    required Map<String, dynamic> payload,
+    int? expectedVersion,
+    required String fallbackError,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    final idempotencyKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _nextAdminKey(action),
+    );
+    try {
+      final result = await repository.executeAdmin(
+        AdminCommand(
+          action: action,
+          idempotencyKey: idempotencyKey,
+          payload: payload,
+          expectedVersion: expectedVersion,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<AdminResult>(data: final adminResult):
+          _pendingAdminKeys.remove(logicalKey);
+          return adminResult;
+        case AppError<AdminResult>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      // Uncertain transport/runtime error: keep key for safe idempotent retry.
+      _lastError = fallbackError;
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 2.11: Opens a new information cycle online via `executeAdmin`.
+  Future<AdminResult?> openCycle({required String reportVersionId}) {
+    return _runAdmin(
+      action: 'OPEN_CYCLE',
+      logicalKey: 'OPEN_CYCLE:${activeAppMode.wireName}:$reportVersionId',
+      payload: <String, dynamic>{
+        'report_version_id': reportVersionId,
+        'mode': activeAppMode.wireName,
+      },
+      fallbackError: 'Gagal membuka siklus informasi baru.',
+    );
+  }
+
+  /// WBS 2.11: Supersedes an open cycle with a newer report version online.
+  Future<AdminResult?> supersedeCycle({
+    required CycleView cycle,
+    required String reportVersionId,
+  }) {
+    return _runAdmin(
+      action: 'SUPERSEDE_CYCLE',
+      logicalKey:
+          'SUPERSEDE_CYCLE:${cycle.id}:v${cycle.version}:$reportVersionId:${activeAppMode.wireName}',
+      expectedVersion: cycle.version,
+      payload: <String, dynamic>{
+        'cycle_id': cycle.id,
+        'report_version_id': reportVersionId,
+        'mode': activeAppMode.wireName,
+      },
+      fallbackError: 'Gagal memperbarui siklus informasi.',
+    );
+  }
+
+  /// WBS 2.11: Closes an open cycle online via `executeAdmin`.
+  Future<AdminResult?> closeCycle({required CycleView cycle, String? reason}) {
+    final payload = <String, dynamic>{
+      'cycle_id': cycle.id,
+      'reason': reason?.trim(),
+      'mode': activeAppMode.wireName,
+    };
+    return _runAdmin(
+      action: 'CLOSE_CYCLE',
+      logicalKey: jsonEncode(['CLOSE_CYCLE', cycle.version, payload]),
+      expectedVersion: cycle.version,
+      payload: payload,
+      fallbackError: 'Gagal menutup siklus informasi.',
+    );
+  }
+
+  /// WBS 2.14: Updates individual operational profile / priority override online.
+  /// Priority overrides MUST carry an explicit reason and expiry duration.
+  Future<AdminResult?> manageRosterEntry({
+    required ResidentView resident,
+    required String ageBand,
+    required List<String> needCodes,
+    PriorityBand? overrideBand,
+    String? overrideReason,
+    int? overrideExpiryHours,
+  }) async {
+    if (overrideBand != null) {
+      final cleanReason = overrideReason?.trim() ?? '';
+      if (cleanReason.isEmpty ||
+          overrideExpiryHours == null ||
+          overrideExpiryHours <= 0) {
+        _lastError =
+            'Override prioritas wajib mencantumkan alasan dan masa berlaku yang valid.';
+        notifyListeners();
+        return null;
+      }
+    }
+    final sortedNeeds = List<String>.from(needCodes)..sort();
+    return _runAdmin(
+      action: 'MANAGE_ROSTER',
+      logicalKey:
+          'MANAGE_ROSTER:${resident.id}:v${resident.version}:$ageBand:${sortedNeeds.join(",")}:${overrideBand?.name ?? ""}:${overrideReason?.trim() ?? ""}:${overrideExpiryHours ?? ""}',
+      expectedVersion: resident.version,
+      payload: <String, dynamic>{
+        'resident_id': resident.id,
+        'age_band': ageBand,
+        'need_codes': sortedNeeds,
+        if (overrideBand != null) ...<String, dynamic>{
+          'priority_override_band': overrideBand.name,
+          'priority_override_reason': overrideReason!.trim(),
+          'priority_override_expiry_hours': overrideExpiryHours,
+        },
+      },
+      fallbackError: 'Gagal memperbarui profil operasional warga.',
+    );
+  }
+
+  /// WBS 2.15: Opens an evacuation operation online with explicit authority reference.
+  /// Never triggered automatically by MAGMA status changes.
+  Future<AdminResult?> openOperation({
+    required String authorityRef,
+    required String authoritySource,
+    String? volcanoId,
+  }) async {
+    final cleanRef = authorityRef.trim();
+    final cleanSource = authoritySource.trim();
+    if (cleanRef.isEmpty || cleanSource.isEmpty) {
+      _lastError =
+          'Referensi dan sumber arahan pihak berwenang wajib diisi sebelum membuka operasi.';
+      notifyListeners();
+      return null;
+    }
+    final resolvedVolcanoId = volcanoId ?? _latestReport?.volcanoId;
+    return _runAdmin(
+      action: 'OPEN_OPERATION',
+      logicalKey:
+          'OPEN_OPERATION:${activeAppMode.wireName}:${resolvedVolcanoId ?? ""}:$cleanRef:$cleanSource',
+      payload: <String, dynamic>{
+        'authority_ref': cleanRef,
+        'authority_source': cleanSource,
+        'volcano_id': resolvedVolcanoId,
+        'mode': activeAppMode.wireName,
+      },
+      fallbackError: 'Gagal membuka operasi evakuasi.',
+    );
+  }
+
+  /// WBS 2.15: Closes an evacuation operation online with explicit authority reference.
+  Future<AdminResult?> closeOperation({
+    required OperationView operation,
+    required String authorityRef,
+    required String authoritySource,
+  }) async {
+    final cleanRef = authorityRef.trim();
+    final cleanSource = authoritySource.trim();
+    if (cleanRef.isEmpty || cleanSource.isEmpty) {
+      _lastError =
+          'Referensi dan sumber arahan pihak berwenang wajib diisi sebelum menutup operasi.';
+      notifyListeners();
+      return null;
+    }
+    return _runAdmin(
+      action: 'CLOSE_OPERATION',
+      logicalKey:
+          'CLOSE_OPERATION:${operation.id}:v${operation.version}:${activeAppMode.wireName}:$cleanRef:$cleanSource',
+      expectedVersion: operation.version,
+      payload: <String, dynamic>{
+        'operation_id': operation.id,
+        'authority_ref': cleanRef,
+        'authority_source': cleanSource,
+        'mode': activeAppMode.wireName,
+      },
+      fallbackError: 'Gagal menutup operasi evakuasi.',
+    );
+  }
+
+  /// WBS 2.15: Records a single-person whereabouts verification or checkout via JAGA2.
+  Future<EventLocalReceipt?> verifyResidentWhereabouts({
+    required ResidentView resident,
+    required String verifiedKind,
+    String? siteId,
+    String methodCode = 'officer_physical',
+    String? evidenceRef,
+  }) async {
+    final op = _activeOperation;
+    if (op == null) {
+      _lastError =
+          'Belum ada operasi evakuasi aktif untuk pencatatan individu.';
+      notifyListeners();
+      return null;
+    }
+    final selectedSite = siteId == null
+        ? null
+        : _sites.where((s) => s.id == siteId).firstOrNull;
+    if (verifiedKind == 'VERIFIED_SHELTER' &&
+        selectedSite?.kind != SiteKind.shelter) {
+      _lastError =
+          'Lokasi yang dipilih bukan posko pengungsian untuk Check-in Posko.';
+      notifyListeners();
+      return null;
+    }
+    if (verifiedKind == 'VERIFIED_ASSEMBLY' &&
+        selectedSite?.kind != SiteKind.assembly) {
+      _lastError =
+          'Lokasi yang dipilih bukan titik kumpul untuk pencatatan Titik kumpul.';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueWhereaboutsVerification(
+        WhereaboutsVerifyCommand(
+          operationId: op.id,
+          residentId: resident.id,
+          expectedVersion: resident.version,
+          verifiedKind: verifiedKind,
+          methodCode: methodCode,
+          siteId: siteId,
+          evidenceRef: evidenceRef,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _recentReceipts.insert(0, receipt);
+          return receipt;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Catatan verifikasi keberadaan gagal disimpan di perangkat.';
+      return null;
     } finally {
       _isBusy = false;
       notifyListeners();

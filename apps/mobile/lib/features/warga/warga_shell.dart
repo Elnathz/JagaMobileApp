@@ -36,7 +36,7 @@ class _WargaShellState extends State<WargaShell> {
     ];
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
       body: JagaAnimatedSwitcher(
         durationMs: 170,
         child: KeyedSubtree(
@@ -115,6 +115,7 @@ class _WargaHomeTab extends StatelessWidget {
 
     showModalBottomSheet<void>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: c.card,
       shape: const RoundedRectangleBorder(
@@ -162,7 +163,9 @@ class _WargaHomeTab extends StatelessWidget {
                         if (ownHousehold != null)
                           ChoiceChip(
                             label: Text(
-                              displayHouseholdCode(ownHousehold.localCode),
+                              'Seluruh ${displayHouseholdCode(ownHousehold.localCode)}',
+                              softWrap: true,
+                              maxLines: 4,
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -183,7 +186,7 @@ class _WargaHomeTab extends StatelessWidget {
                       children: [
                         for (final entry in categories)
                           ChoiceChip(
-                            label: Text(entry.$2),
+                            label: Text(entry.$2, softWrap: true, maxLines: 4),
                             selected: selectedCategory == entry.$1,
                             onSelected: (_) => setModalState(
                               () => selectedCategory = entry.$1,
@@ -247,7 +250,7 @@ class _WargaHomeTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
@@ -493,7 +496,7 @@ class _FamilyTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),

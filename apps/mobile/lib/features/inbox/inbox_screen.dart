@@ -11,7 +11,7 @@ import '../shared_screens/sync_and_profile_screens.dart';
 
 enum _InboxFilter { all, unread }
 
-enum _TargetType { report, task, operation, map, syncCenter }
+enum _TargetType { report, task, helpRequest, operation, map, syncCenter }
 
 class _ResolvedInboxTarget {
   const _ResolvedInboxTarget({
@@ -19,6 +19,7 @@ class _ResolvedInboxTarget {
     required this.buttonLabel,
     this.report,
     this.task,
+    this.helpRequest,
     this.operation,
   });
 
@@ -26,6 +27,7 @@ class _ResolvedInboxTarget {
   final String buttonLabel;
   final ReportVersionView? report;
   final TaskView? task;
+  final HelpRequestView? helpRequest;
   final OperationView? operation;
 }
 
@@ -129,8 +131,10 @@ class _InboxScreenState extends State<InboxScreen> {
     return out;
   }
 
-  String _kindLabel(String kind) {
-    return switch (kind.toLowerCase()) {
+  String _kindLabel(InboxItemView item) {
+    final refKind = (item.refEntityKind ?? '').toLowerCase();
+    if (refKind == 'help_request') return 'Permintaan bantuan';
+    return switch (item.kind.toLowerCase()) {
       'report_version' => 'Pembaruan laporan',
       'info_cycle' || 'cycle' || 'cycle_change' => 'Siklus informasi',
       'operation' => 'Operasi evakuasi',
@@ -141,48 +145,63 @@ class _InboxScreenState extends State<InboxScreen> {
     };
   }
 
+  bool _hasRefId(String? refEntityId) =>
+      refEntityId != null && refEntityId.trim().isNotEmpty;
+
   ReportVersionView? _findReport(
     AppController controller,
     String? refEntityId,
   ) {
+    if (!_hasRefId(refEntityId)) return null;
     final candidates = <ReportVersionView>[
       ...controller.currentReports,
       if (controller.latestReport != null) controller.latestReport!,
     ];
-    if (refEntityId != null && refEntityId.trim().isNotEmpty) {
-      for (final report in candidates) {
-        if (report.id == refEntityId) {
-          return report;
-        }
+    for (final report in candidates) {
+      if (report.id == refEntityId) {
+        return report;
       }
-      return null;
     }
-    return candidates.isNotEmpty ? candidates.first : null;
+    return null;
   }
 
-  TaskView? _findTask(
+  ReportVersionView? _findCycleReport(
     AppController controller,
-    String? refEntityId, {
-    required bool allowFirstFallback,
-  }) {
-    final tasks = controller.scopedTasks;
-    if (refEntityId != null && refEntityId.trim().isNotEmpty) {
-      for (final task in tasks) {
-        if (task.id == refEntityId) {
-          return task;
-        }
+    String? cycleId,
+  ) {
+    if (!_hasRefId(cycleId)) return null;
+    final cycle = controller.activeCycle;
+    if (cycle == null || cycle.id != cycleId) return null;
+    return _findReport(controller, cycle.reportVersionId);
+  }
+
+  TaskView? _findTask(AppController controller, String? refEntityId) {
+    if (!_hasRefId(refEntityId)) return null;
+    for (final task in controller.scopedTasks) {
+      if (task.id == refEntityId) {
+        return task;
       }
-      return null;
     }
-    return allowFirstFallback && tasks.isNotEmpty ? tasks.first : null;
+    return null;
+  }
+
+  HelpRequestView? _findHelpRequest(
+    AppController controller,
+    String? refEntityId,
+  ) {
+    if (!_hasRefId(refEntityId)) return null;
+    for (final req in controller.scopedHelpRequests) {
+      if (req.id == refEntityId) {
+        return req;
+      }
+    }
+    return null;
   }
 
   OperationView? _findOperation(AppController controller, String? refEntityId) {
+    if (!_hasRefId(refEntityId)) return null;
     final op = controller.activeOperation;
-    if (op == null) return null;
-    if (refEntityId != null && refEntityId.trim().isNotEmpty) {
-      return op.id == refEntityId ? op : null;
-    }
+    if (op == null || op.id != refEntityId) return null;
     return op;
   }
 
@@ -194,12 +213,24 @@ class _InboxScreenState extends State<InboxScreen> {
     final kind = item.kind.toLowerCase();
 
     if (refKind == 'report_version' ||
+        (refKind.isEmpty && kind == 'report_version')) {
+      final report = _findReport(controller, item.refEntityId);
+      if (report == null) return null;
+      return _ResolvedInboxTarget(
+        type: _TargetType.report,
+        buttonLabel: 'Lihat laporan',
+        report: report,
+      );
+    }
+
+    if (refKind == 'cycle' ||
+        refKind == 'info_cycle' ||
+        refKind == 'cycle_change' ||
         (refKind.isEmpty &&
-            (kind == 'report_version' ||
-                kind == 'info_cycle' ||
+            (kind == 'info_cycle' ||
                 kind == 'cycle' ||
                 kind == 'cycle_change'))) {
-      final report = _findReport(controller, item.refEntityId);
+      final report = _findCycleReport(controller, item.refEntityId);
       if (report == null) return null;
       return _ResolvedInboxTarget(
         type: _TargetType.report,
@@ -210,16 +241,23 @@ class _InboxScreenState extends State<InboxScreen> {
 
     if (refKind == 'task' ||
         (refKind.isEmpty && (kind == 'task' || kind == 'assignment'))) {
-      final task = _findTask(
-        controller,
-        item.refEntityId,
-        allowFirstFallback: refKind.isEmpty && kind != 'review',
-      );
+      final task = _findTask(controller, item.refEntityId);
       if (task == null) return null;
       return _ResolvedInboxTarget(
         type: _TargetType.task,
         buttonLabel: 'Lihat tugas',
         task: task,
+      );
+    }
+
+    if (refKind == 'help_request' ||
+        (refKind.isEmpty && kind == 'help_request')) {
+      final helpRequest = _findHelpRequest(controller, item.refEntityId);
+      if (helpRequest == null) return null;
+      return _ResolvedInboxTarget(
+        type: _TargetType.helpRequest,
+        buttonLabel: 'Lihat bantuan',
+        helpRequest: helpRequest,
       );
     }
 
@@ -263,6 +301,8 @@ class _InboxScreenState extends State<InboxScreen> {
         );
       case _TargetType.task:
         _openTaskDetailSheet(target.task!);
+      case _TargetType.helpRequest:
+        _openHelpRequestDetailSheet(target.helpRequest!);
       case _TargetType.operation:
         _openOperationDetailSheet(target.operation!);
       case _TargetType.map:
@@ -283,6 +323,60 @@ class _InboxScreenState extends State<InboxScreen> {
           ),
         );
     }
+  }
+
+  String _helpCategoryLabel(String code) => switch (code) {
+    'mobility' => 'Bantuan mobilitas dan kendaraan',
+    'transport' => 'Kendaraan evakuasi atau jemputan',
+    'escort' => 'Pendampingan lansia, disabilitas, atau anak',
+    'information_access' => 'Akses informasi titik kumpul',
+    'other' => 'Kebutuhan pendampingan lainnya',
+    _ => 'Kebutuhan pendampingan',
+  };
+
+  void _openHelpRequestDetailSheet(HelpRequestView request) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _helpCategoryLabel(request.category),
+                  style: tt.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${subjectKindLabel(request.subjectKind)}: ${request.subjectLabel}',
+                  style: tt.bodyMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  helpRequestStatusLabel(
+                    request.status,
+                    isLocalPending: request.isLocalPending,
+                  ),
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Rincian ini hanya tampilan status. Tindak lanjut dilakukan dari halaman bantuan atau koordinator.',
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _openTaskDetailSheet(TaskView task) {
@@ -586,7 +680,7 @@ class _InboxScreenState extends State<InboxScreen> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    _kindLabel(item.kind),
+                    _kindLabel(item),
                     style: tt.bodySmall?.copyWith(
                       color: c.primary,
                       fontWeight: FontWeight.w600,

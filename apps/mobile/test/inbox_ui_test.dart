@@ -32,6 +32,8 @@ class _InboxTestRepository extends FakeJagaRepository {
       StreamController<List<ReportVersionView>>.broadcast();
   final _customTasksCtrl = StreamController<List<TaskView>>.broadcast();
   final _customOpCtrl = StreamController<OperationView?>.broadcast();
+  final _customCycleCtrl = StreamController<CycleView?>.broadcast();
+  final _customHelpCtrl = StreamController<List<HelpRequestView>>.broadcast();
 
   SyncView _customSync = const SyncView(
     isSyncing: false,
@@ -46,7 +48,10 @@ class _InboxTestRepository extends FakeJagaRepository {
   List<ReportVersionView>? _customReports;
   List<TaskView>? _customTasks;
   OperationView? _customOperation;
+  CycleView? _customCycle;
+  List<HelpRequestView>? _customHelpRequests;
   bool overrideOperation = false;
+  bool overrideCycle = false;
   bool delayMarkRead = false;
   bool failSync = false;
   Completer<void>? markReadCompleter;
@@ -84,6 +89,21 @@ class _InboxTestRepository extends FakeJagaRepository {
     _customOperation = operation;
     if (!_customOpCtrl.isClosed) {
       _customOpCtrl.add(operation);
+    }
+  }
+
+  void seedActiveCycle(CycleView? cycle) {
+    overrideCycle = true;
+    _customCycle = cycle;
+    if (!_customCycleCtrl.isClosed) {
+      _customCycleCtrl.add(cycle);
+    }
+  }
+
+  void seedHelpRequests(List<HelpRequestView> items) {
+    _customHelpRequests = items;
+    if (!_customHelpCtrl.isClosed) {
+      _customHelpCtrl.add(items);
     }
   }
 
@@ -130,6 +150,26 @@ class _InboxTestRepository extends FakeJagaRepository {
   }
 
   @override
+  Stream<CycleView?> watchActiveCycle() async* {
+    if (overrideCycle) {
+      yield _customCycle;
+      yield* _customCycleCtrl.stream;
+    } else {
+      yield* super.watchActiveCycle();
+    }
+  }
+
+  @override
+  Stream<List<HelpRequestView>> watchHelpRequests() async* {
+    if (_customHelpRequests != null) {
+      yield _customHelpRequests!;
+      yield* _customHelpCtrl.stream;
+    } else {
+      yield* super.watchHelpRequests();
+    }
+  }
+
+  @override
   Future<AppResult<SyncRunResult>> syncNow() async {
     if (failSync) {
       return const AppError<SyncRunResult>(
@@ -150,6 +190,8 @@ class _InboxTestRepository extends FakeJagaRepository {
     _customReportsCtrl.close();
     _customTasksCtrl.close();
     _customOpCtrl.close();
+    _customCycleCtrl.close();
+    _customHelpCtrl.close();
     super.dispose();
   }
 
@@ -416,6 +458,31 @@ void main() {
             issuedAtUtc: now,
           ),
         );
+        repo.seedActiveCycle(
+          CycleView(
+            id: 'cycle-55',
+            communityId: 'comm-1',
+            mode: AppMode.operational,
+            reportVersionId: 'report-v2',
+            status: 'OPEN',
+            snapshotHouseholdCount: 12,
+            confirmedHouseholdCount: 7,
+            version: 1,
+            openedAtUtc: now,
+          ),
+        );
+        repo.seedHelpRequests(const [
+          HelpRequestView(
+            id: 'help-44',
+            subjectKind: 'household',
+            subjectId: 'hh-08',
+            subjectLabel: 'Keluarga No. 08, RT 02',
+            category: 'mobility',
+            status: 'ASSIGNED',
+            isLocalPending: false,
+            version: 1,
+          ),
+        ]);
         repo.seedInbox([
           InboxItemView(
             id: 'rep-item',
@@ -436,6 +503,55 @@ void main() {
             isRead: true,
             refEntityKind: 'report_version',
             refEntityId: 'report-missing-id',
+          ),
+          InboxItemView(
+            id: 'rep-null-id',
+            kind: 'report_version',
+            title: 'Laporan tanpa ID referensi',
+            body: 'Tidak boleh jatuh ke report pertama.',
+            createdAtUtc: now,
+            isRead: true,
+            refEntityKind: 'report_version',
+            refEntityId: '',
+          ),
+          InboxItemView(
+            id: 'task-null-id',
+            kind: 'assignment',
+            title: 'Tugas tanpa ID referensi',
+            body: 'Tidak boleh jatuh ke tugas pertama.',
+            createdAtUtc: now,
+            isRead: true,
+            refEntityId: '',
+          ),
+          InboxItemView(
+            id: 'op-null-id',
+            kind: 'operation',
+            title: 'Operasi tanpa ID referensi',
+            body: 'Tidak boleh membuka operasi aktif.',
+            createdAtUtc: now,
+            isRead: true,
+            refEntityKind: 'operation',
+            refEntityId: null,
+          ),
+          InboxItemView(
+            id: 'cycle-item',
+            kind: 'cycle_change',
+            title: 'Siklus baru dibuka',
+            body: 'Buka laporan yang terkait siklus.',
+            createdAtUtc: now,
+            isRead: true,
+            refEntityKind: 'cycle',
+            refEntityId: 'cycle-55',
+          ),
+          InboxItemView(
+            id: 'help-item',
+            kind: 'assignment',
+            title: 'Permintaan bantuan ditugaskan',
+            body: 'Buka rincian permintaan bantuan.',
+            createdAtUtc: now,
+            isRead: true,
+            refEntityKind: 'help_request',
+            refEntityId: 'help-44',
           ),
           InboxItemView(
             id: 'rev-item',
@@ -481,16 +597,74 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Report with missing refEntityId offers NO misleading fallback target
+        // Report/task/operation with missing or empty/null refEntityId MUST fail closed (no CTA)
         expect(
           find.byKey(const ValueKey('inbox-open-target-rep-missing')),
           findsNothing,
         );
+        expect(
+          find.byKey(const ValueKey('inbox-open-target-rep-null-id')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('inbox-open-target-task-null-id')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('inbox-open-target-op-null-id')),
+          findsNothing,
+        );
+
+        // Backend cycle_change (refEntityKind='cycle', refEntityId=cycle.id) opens activeCycle's report
+        final cycleTarget = find.byKey(
+          const ValueKey('inbox-open-target-cycle-item'),
+        );
+        await tester.scrollUntilVisible(
+          cycleTarget,
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(cycleTarget);
+        await tester.pumpAndSettle();
+        await tester.tap(cycleTarget);
+        await tester.pumpAndSettle();
+        expect(find.byType(ReportDetailScreen), findsOneWidget);
+        expect(find.text('Laporan Versi 2 Merapi'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        // Backend assignment (refEntityKind='help_request', refEntityId=req.id) opens help request sheet
+        final helpTarget = find.byKey(
+          const ValueKey('inbox-open-target-help-item'),
+        );
+        await tester.scrollUntilVisible(
+          helpTarget,
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(helpTarget);
+        await tester.pumpAndSettle();
+        await tester.tap(helpTarget);
+        await tester.pumpAndSettle();
+        expect(find.text('Bantuan mobilitas dan kendaraan'), findsOneWidget);
+        expect(find.text('Keluarga: Keluarga No. 08, RT 02'), findsOneWidget);
+        Navigator.of(
+          tester.element(find.text('Bantuan mobilitas dan kendaraan')),
+        ).pop();
+        await tester.pumpAndSettle();
 
         // Exact matched report opens ReportDetailScreen for v2
-        await tester.tap(
-          find.byKey(const ValueKey('inbox-open-target-rep-item')),
+        final repTarget = find.byKey(
+          const ValueKey('inbox-open-target-rep-item'),
         );
+        await tester.scrollUntilVisible(
+          repTarget,
+          -180,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(repTarget);
+        await tester.pumpAndSettle();
+        await tester.tap(repTarget);
         await tester.pumpAndSettle();
         expect(find.byType(ReportDetailScreen), findsOneWidget);
         expect(find.text('Laporan Versi 2 Merapi'), findsOneWidget);

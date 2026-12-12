@@ -470,25 +470,28 @@ class _LoginScreenState extends State<LoginScreen> {
       builder: (context) {
         return Padding(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Cara Mendapatkan Akun', style: tt.titleLarge),
-              const SizedBox(height: 10),
-              Text(
-                'Akun JAGA tidak menggunakan pendaftaran mandiri untuk menjaga cakupan data wilayah. Hubungi koordinator komunitas terdaftar untuk memperoleh ID akun dan kata sandi sementara.',
-                style: tt.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Mengerti'),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Cara Mendapatkan Akun', style: tt.titleLarge),
+                const SizedBox(height: 10),
+                Text(
+                  'Akun JAGA tidak menggunakan pendaftaran mandiri untuk menjaga cakupan data wilayah. Hubungi koordinator komunitas terdaftar untuk memperoleh ID akun dan kata sandi sementara.',
+                  style: tt.bodyMedium,
                 ),
-              ),
-            ],
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Mengerti'),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },

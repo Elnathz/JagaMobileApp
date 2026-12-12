@@ -41,7 +41,7 @@ class _RelawanShellState extends State<RelawanShell> {
     ];
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
       body: JagaAnimatedSwitcher(
         durationMs: 170,
         child: KeyedSubtree(
@@ -232,7 +232,7 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
@@ -462,7 +462,7 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
     return SafeArea(
       bottom: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -713,7 +713,7 @@ class _QrOfflineTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
