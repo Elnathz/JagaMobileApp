@@ -355,10 +355,13 @@ class FakeJagaRepository implements JagaRepository {
       InboxItemView(
         id: 'report:10000000-0000-4000-8000-000000000031',
         kind: 'report_version',
-        title: 'Versi Laporan Simulasi #1',
-        body: 'Data simulasi tersedia. Membaca inbox bukan konfirmasi warga.',
+        title: 'Pembaruan laporan aktivitas gunung api',
+        body:
+            'Pembaruan catatan latihan tersedia. Membaca pesan bukan konfirmasi penerimaan informasi.',
         createdAtUtc: now,
         isRead: false,
+        refEntityKind: 'report_version',
+        refEntityId: '10000000-0000-4000-8000-000000000031',
       ),
     ];
   }
@@ -703,6 +706,9 @@ class FakeJagaRepository implements JagaRepository {
   @override
   Stream<DashboardView> watchDashboard() =>
       _seeded(_buildDashboard, _dashboardCtrl.stream);
+
+  @override
+  bool get supportsInbox => true;
 
   @override
   Stream<SyncView> watchSync() => _seeded(_buildSyncView, _syncCtrl.stream);
@@ -1559,6 +1565,8 @@ class FakeJagaRepository implements JagaRepository {
                   body: item.body,
                   createdAtUtc: item.createdAtUtc,
                   isRead: true,
+                  refEntityKind: item.refEntityKind,
+                  refEntityId: item.refEntityId,
                 )
               : item,
         )

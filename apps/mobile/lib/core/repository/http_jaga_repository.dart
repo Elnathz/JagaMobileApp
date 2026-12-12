@@ -287,6 +287,9 @@ class HttpJagaRepository implements JagaRepository {
       );
 
   @override
+  bool get supportsInbox => false;
+
+  @override
   Future<AppResult<void>> markInboxRead(String itemId) async =>
       AppError<void>(_unavailable('Inbox'));
 

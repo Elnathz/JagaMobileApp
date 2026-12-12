@@ -5,18 +5,38 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../maps/volcano_map_screen.dart';
 import '../reports/report_detail_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 enum _InboxFilter { all, unread }
 
+enum _TargetType { report, task, operation, map, syncCenter }
+
+class _ResolvedInboxTarget {
+  const _ResolvedInboxTarget({
+    required this.type,
+    required this.buttonLabel,
+    this.report,
+    this.task,
+    this.operation,
+  });
+
+  final _TargetType type;
+  final String buttonLabel;
+  final ReportVersionView? report;
+  final TaskView? task;
+  final OperationView? operation;
+}
+
 /// Durable Inbox & Foreground Realtime Status (WBS 3.08 / UI31 / FR16, FR30).
 ///
 /// Safety invariants:
+/// - Displays upstream title/body verbatim without stripping server keywords.
 /// - Marking an item as read is strictly local and never implies household
 ///   acknowledgement (`read != ack`).
-/// - Never claims realtime delivery while disconnected, offline, or in the
-///   background.
+/// - When `controller.supportsInbox == false` (stubbed HTTP repository),
+///   refresh and mark-read actions are disabled cleanly without fake success.
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key, required this.controller});
 
@@ -30,37 +50,72 @@ class _InboxScreenState extends State<InboxScreen> {
   _InboxFilter _filter = _InboxFilter.all;
   String? _feedback;
   bool _feedbackIsError = false;
+  bool _isRefreshingInbox = false;
+  String? _markingItemId;
 
   Future<void> _refreshInbox() async {
-    final run = await widget.controller.syncNow();
-    if (!mounted) return;
-    setState(() {
-      if (run != null) {
-        _feedbackIsError = false;
-        _feedback = 'Daftar pemberitahuan sudah diperbarui dari server.';
-      } else {
+    if (!widget.controller.supportsInbox) {
+      setState(() {
         _feedbackIsError = true;
         _feedback =
-            widget.controller.lastError ??
-            'Pembaruan belum bisa diambil. Data tersimpan tetap ditampilkan.';
-      }
+            'Pembaruan kotak masuk server belum tersedia pada mode ini.';
+      });
+      return;
+    }
+    setState(() {
+      _isRefreshingInbox = true;
+      _feedback = null;
     });
+    try {
+      final run = await widget.controller.syncNow();
+      if (!mounted) return;
+      setState(() {
+        if (run != null) {
+          _feedbackIsError = false;
+          _feedback = 'Daftar pemberitahuan sudah diperbarui.';
+        } else {
+          _feedbackIsError = true;
+          _feedback =
+              widget.controller.lastError ??
+              'Pembaruan belum bisa diambil. Data tersimpan tetap ditampilkan.';
+        }
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _isRefreshingInbox = false);
+      }
+    }
   }
 
   Future<void> _markRead(InboxItemView item) async {
-    final ok = await widget.controller.markInboxRead(item.id);
-    if (!mounted) return;
-    setState(() {
-      if (ok) {
-        _feedbackIsError = false;
-        _feedback = 'Ditandai sudah dibaca di HP ini (bukan konfirmasi warga).';
-      } else {
+    if (!widget.controller.supportsInbox) {
+      setState(() {
         _feedbackIsError = true;
-        _feedback =
-            widget.controller.lastError ??
-            'Status baca belum dapat diperbarui di perangkat.';
+        _feedback = 'Status baca kotak masuk belum tersedia pada mode ini.';
+      });
+      return;
+    }
+    setState(() => _markingItemId = item.id);
+    try {
+      final ok = await widget.controller.markInboxRead(item.id);
+      if (!mounted) return;
+      setState(() {
+        if (ok) {
+          _feedbackIsError = false;
+          _feedback =
+              'Ditandai sudah dibaca di HP ini (bukan konfirmasi warga).';
+        } else {
+          _feedbackIsError = true;
+          _feedback =
+              widget.controller.lastError ??
+              'Status baca belum dapat diperbarui di perangkat.';
+        }
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _markingItemId = null);
       }
-    });
+    }
   }
 
   List<InboxItemView> _deduplicate(List<InboxItemView> raw) {
@@ -77,80 +132,240 @@ class _InboxScreenState extends State<InboxScreen> {
   String _kindLabel(String kind) {
     return switch (kind.toLowerCase()) {
       'report_version' => 'Pembaruan laporan',
-      'info_cycle' || 'cycle' => 'Siklus informasi',
+      'info_cycle' || 'cycle' || 'cycle_change' => 'Siklus informasi',
       'operation' => 'Operasi evakuasi',
-      'task' => 'Tugas lapangan',
+      'task' || 'assignment' => 'Tugas lapangan',
+      'road_restriction' => 'Akses jalan',
       'review' => 'Perlu tinjau',
       _ => 'Pemberitahuan',
     };
   }
 
-  String _cleanText(String raw) {
-    var cleaned = raw.replaceAll('—', ', ');
-    cleaned = cleaned.replaceAll(
-      RegExp(r'\b(simulasi|fiktif|sintetis|contoh)\b', caseSensitive: false),
-      '',
-    );
-    return cleaned.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
-  }
-
-  String _displayTitle(InboxItemView item) {
-    final lower = item.title.toLowerCase();
-    if (item.kind.toLowerCase() == 'report_version' &&
-        (lower.contains('simulasi') || lower.contains('versi laporan'))) {
-      return 'Pembaruan laporan gunung api';
+  ReportVersionView? _findReport(
+    AppController controller,
+    String? refEntityId,
+  ) {
+    final candidates = <ReportVersionView>[
+      ...controller.currentReports,
+      if (controller.latestReport != null) controller.latestReport!,
+    ];
+    if (refEntityId != null && refEntityId.trim().isNotEmpty) {
+      for (final report in candidates) {
+        if (report.id == refEntityId) {
+          return report;
+        }
+      }
+      return null;
     }
-    final cleaned = _cleanText(item.title);
-    return cleaned.isEmpty ? _kindLabel(item.kind) : cleaned;
+    return candidates.isNotEmpty ? candidates.first : null;
   }
 
-  String _displayBody(InboxItemView item) {
-    if (item.body.toLowerCase().contains('data simulasi tersedia')) {
-      return 'Pembaruan informasi tersedia. Membaca pesan bukan konfirmasi penerimaan informasi.';
+  TaskView? _findTask(
+    AppController controller,
+    String? refEntityId, {
+    required bool allowFirstFallback,
+  }) {
+    final tasks = controller.scopedTasks;
+    if (refEntityId != null && refEntityId.trim().isNotEmpty) {
+      for (final task in tasks) {
+        if (task.id == refEntityId) {
+          return task;
+        }
+      }
+      return null;
     }
-    final cleaned = _cleanText(item.body);
-    return cleaned.isEmpty ? 'Ketuk untuk melihat rincian terbaru.' : cleaned;
+    return allowFirstFallback && tasks.isNotEmpty ? tasks.first : null;
   }
 
-  void _openTarget(InboxItemView item) {
-    final controller = widget.controller;
+  OperationView? _findOperation(AppController controller, String? refEntityId) {
+    final op = controller.activeOperation;
+    if (op == null) return null;
+    if (refEntityId != null && refEntityId.trim().isNotEmpty) {
+      return op.id == refEntityId ? op : null;
+    }
+    return op;
+  }
+
+  _ResolvedInboxTarget? _resolveTarget(
+    AppController controller,
+    InboxItemView item,
+  ) {
+    final refKind = (item.refEntityKind ?? '').toLowerCase();
     final kind = item.kind.toLowerCase();
-    if ((kind == 'report_version' || kind == 'info_cycle' || kind == 'cycle') &&
-        controller.latestReport != null) {
-      Navigator.of(context).push(
-        jagaPageRoute<void>(
-          context,
-          ReportDetailScreen(
-            controller: controller,
-            report: controller.latestReport!,
+
+    if (refKind == 'report_version' ||
+        (refKind.isEmpty &&
+            (kind == 'report_version' ||
+                kind == 'info_cycle' ||
+                kind == 'cycle' ||
+                kind == 'cycle_change'))) {
+      final report = _findReport(controller, item.refEntityId);
+      if (report == null) return null;
+      return _ResolvedInboxTarget(
+        type: _TargetType.report,
+        buttonLabel: 'Lihat laporan',
+        report: report,
+      );
+    }
+
+    if (refKind == 'task' ||
+        (refKind.isEmpty && (kind == 'task' || kind == 'assignment'))) {
+      final task = _findTask(
+        controller,
+        item.refEntityId,
+        allowFirstFallback: refKind.isEmpty && kind != 'review',
+      );
+      if (task == null) return null;
+      return _ResolvedInboxTarget(
+        type: _TargetType.task,
+        buttonLabel: 'Lihat tugas',
+        task: task,
+      );
+    }
+
+    if (refKind == 'operation' || (refKind.isEmpty && kind == 'operation')) {
+      final op = _findOperation(controller, item.refEntityId);
+      if (op == null) return null;
+      return _ResolvedInboxTarget(
+        type: _TargetType.operation,
+        buttonLabel: 'Lihat operasi',
+        operation: op,
+      );
+    }
+
+    if (refKind == 'road_restriction' ||
+        (refKind.isEmpty && kind == 'road_restriction')) {
+      return const _ResolvedInboxTarget(
+        type: _TargetType.map,
+        buttonLabel: 'Buka peta',
+      );
+    }
+
+    if (refKind == 'sync' || (refKind.isEmpty && kind == 'sync')) {
+      return const _ResolvedInboxTarget(
+        type: _TargetType.syncCenter,
+        buttonLabel: 'Buka sinkronisasi',
+      );
+    }
+
+    return null;
+  }
+
+  void _openTarget(_ResolvedInboxTarget target) {
+    final controller = widget.controller;
+    switch (target.type) {
+      case _TargetType.report:
+        Navigator.of(context).push(
+          jagaPageRoute<void>(
+            context,
+            ReportDetailScreen(controller: controller, report: target.report!),
+          ),
+        );
+      case _TargetType.task:
+        _openTaskDetailSheet(target.task!);
+      case _TargetType.operation:
+        _openOperationDetailSheet(target.operation!);
+      case _TargetType.map:
+        Navigator.of(context).push(
+          jagaPageRoute<void>(
+            context,
+            Scaffold(
+              appBar: AppBar(title: const Text('Peta & Akses Jalan')),
+              body: VolcanoMapScreen(controller: controller),
+            ),
+          ),
+        );
+      case _TargetType.syncCenter:
+        Navigator.of(context).push(
+          jagaPageRoute<void>(
+            context,
+            SyncCenterScreen(controller: controller),
+          ),
+        );
+    }
+  }
+
+  void _openTaskDetailSheet(TaskView task) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(taskKindLabel(task.kind), style: tt.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  '${subjectKindLabel(task.subjectKind)}: ${task.subjectLabel}',
+                  style: tt.bodyMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  taskStatusLabel(
+                    task.status,
+                    hasPendingLocal: task.hasPendingLocalUpdate,
+                  ),
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Rincian ini hanya tampilan status. Perubahan tugas dilakukan dari halaman Tugas.',
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+              ],
+            ),
           ),
         ),
-      );
-      return;
-    }
-    if (kind == 'review' || kind == 'sync') {
-      Navigator.of(context).push(
-        jagaPageRoute<void>(context, SyncCenterScreen(controller: controller)),
-      );
-      return;
-    }
-    Navigator.of(context).maybePop();
+      ),
+    );
   }
 
-  bool _hasTarget(InboxItemView item) {
-    final kind = item.kind.toLowerCase();
-    if (kind == 'report_version' || kind == 'info_cycle' || kind == 'cycle') {
-      return widget.controller.latestReport != null;
-    }
-    return kind == 'review' || kind == 'sync';
-  }
-
-  String _targetButtonLabel(InboxItemView item) {
-    final kind = item.kind.toLowerCase();
-    if (kind == 'report_version' || kind == 'info_cycle' || kind == 'cycle') {
-      return 'Lihat laporan';
-    }
-    return 'Buka sinkronisasi';
+  void _openOperationDetailSheet(OperationView operation) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Rincian Operasi Evakuasi', style: tt.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  'Dasar resmi: ${operation.authorityRef} (${operation.authoritySource})',
+                  style: tt.bodyMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Terverifikasi: ${operation.verifiedCount} dari ${operation.targetPersonCount} warga',
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+                if (operation.issuedAtUtc != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Dibuka ${formatUtcTimestamp(operation.issuedAtUtc!)}',
+                    style: tt.bodySmall,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -162,12 +377,16 @@ class _InboxScreenState extends State<InboxScreen> {
       builder: (context, _) {
         final controller = widget.controller;
         final sync = controller.syncView;
+        final inboxSupported = controller.supportsInbox;
         final items = _deduplicate(controller.inboxItems);
         final unreadCount = items.where((item) => !item.isRead).length;
         final visibleItems = _filter == _InboxFilter.unread
             ? items.where((item) => !item.isRead).toList(growable: false)
             : items;
-        final sseLive = sync.sseConnected && !controller.isPrivateScopeLocked;
+        final sseLive =
+            inboxSupported &&
+            sync.sseConnected &&
+            !controller.isPrivateScopeLocked;
         final connectionError = sync.lastErrorMessage;
 
         return Scaffold(
@@ -191,10 +410,16 @@ class _InboxScreenState extends State<InboxScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     JagaStatusDot(
-                      label: sseLive
+                      label: !inboxSupported
+                          ? 'Sinkronisasi kotak masuk server belum tersedia pada mode ini.'
+                          : sseLive
                           ? 'Pembaruan langsung tersambung (hanya saat aplikasi terbuka)'
                           : 'Pembaruan langsung tidak tersambung. Ketuk Perbarui untuk mengecek catatan terbaru.',
-                      color: sseLive ? c.infoText : c.warningText,
+                      color: !inboxSupported
+                          ? c.neutralText
+                          : sseLive
+                          ? c.infoText
+                          : c.warningText,
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -225,12 +450,18 @@ class _InboxScreenState extends State<InboxScreen> {
                           minimumSize: const Size(48, 48),
                         ),
                         onPressed:
-                            controller.isBusy || controller.isPrivateScopeLocked
+                            !inboxSupported ||
+                                _isRefreshingInbox ||
+                                controller.isPrivateScopeLocked
                             ? null
                             : _refreshInbox,
                         icon: const Icon(Icons.refresh, size: 18),
                         label: Text(
-                          controller.isBusy ? 'Memperbarui...' : 'Perbarui',
+                          !inboxSupported
+                              ? 'Pembaruan belum tersedia'
+                              : _isRefreshingInbox
+                              ? 'Memperbarui...'
+                              : 'Perbarui',
                         ),
                       ),
                     ),
@@ -284,7 +515,9 @@ class _InboxScreenState extends State<InboxScreen> {
                         padding: const EdgeInsets.all(16),
                         radius: 18,
                         child: Text(
-                          _filter == _InboxFilter.unread
+                          !inboxSupported
+                              ? 'Kotak masuk server belum terhubung pada build online ini.'
+                              : _filter == _InboxFilter.unread
                               ? 'Semua pesan sudah dibaca.'
                               : 'Belum ada pemberitahuan masuk untuk akun ini.',
                           style: tt.bodyMedium,
@@ -296,105 +529,13 @@ class _InboxScreenState extends State<InboxScreen> {
                         ),
                         children: [
                           for (final item in visibleItems)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: JagaSectionCard(
-                                padding: const EdgeInsets.all(16),
-                                radius: 18,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Wrap(
-                                      spacing: 8,
-                                      runSpacing: 4,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      children: [
-                                        JagaStatusDot(
-                                          label: item.isRead
-                                              ? 'Sudah dibaca'
-                                              : 'Belum dibaca',
-                                          color: item.isRead
-                                              ? c.neutralText
-                                              : c.primary,
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: c.brandTint,
-                                            borderRadius: BorderRadius.circular(
-                                              8,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            _kindLabel(item.kind),
-                                            style: tt.bodySmall?.copyWith(
-                                              color: c.primary,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      formatUtcTimestamp(item.createdAtUtc),
-                                      style: tt.bodySmall,
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      _displayTitle(item),
-                                      style: tt.titleMedium,
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      _displayBody(item),
-                                      style: tt.bodyMedium,
-                                    ),
-                                    if (!item.isRead || _hasTarget(item)) ...[
-                                      const SizedBox(height: 12),
-                                      Wrap(
-                                        spacing: 8,
-                                        runSpacing: 8,
-                                        children: [
-                                          if (!item.isRead)
-                                            OutlinedButton(
-                                              key: ValueKey(
-                                                'inbox-mark-read-${item.id}',
-                                              ),
-                                              style: OutlinedButton.styleFrom(
-                                                minimumSize: const Size(48, 48),
-                                              ),
-                                              onPressed: controller.isBusy
-                                                  ? null
-                                                  : () => _markRead(item),
-                                              child: const Text(
-                                                'Tandai dibaca',
-                                              ),
-                                            ),
-                                          if (_hasTarget(item))
-                                            TextButton(
-                                              key: ValueKey(
-                                                'inbox-open-target-${item.id}',
-                                              ),
-                                              style: TextButton.styleFrom(
-                                                minimumSize: const Size(48, 48),
-                                              ),
-                                              onPressed: () =>
-                                                  _openTarget(item),
-                                              child: Text(
-                                                _targetButtonLabel(item),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
+                            _buildItemCard(
+                              context,
+                              controller: controller,
+                              item: item,
+                              inboxSupported: inboxSupported,
+                              c: c,
+                              tt: tt,
                             ),
                         ],
                       ),
@@ -403,6 +544,95 @@ class _InboxScreenState extends State<InboxScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildItemCard(
+    BuildContext context, {
+    required AppController controller,
+    required InboxItemView item,
+    required bool inboxSupported,
+    required JagaColors c,
+    required TextTheme tt,
+  }) {
+    final target = _resolveTarget(controller, item);
+    final showMarkRead = !item.isRead && inboxSupported;
+    final isMarkingThis = _markingItemId == item.id;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: JagaSectionCard(
+        padding: const EdgeInsets.all(16),
+        radius: 18,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                JagaStatusDot(
+                  label: item.isRead ? 'Sudah dibaca' : 'Belum dibaca',
+                  color: item.isRead ? c.neutralText : c.primary,
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.brandTint,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _kindLabel(item.kind),
+                    style: tt.bodySmall?.copyWith(
+                      color: c.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(formatUtcTimestamp(item.createdAtUtc), style: tt.bodySmall),
+            const SizedBox(height: 8),
+            Text(item.title, style: tt.titleMedium),
+            const SizedBox(height: 4),
+            Text(item.body, style: tt.bodyMedium),
+            if (showMarkRead || target != null) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (showMarkRead)
+                    OutlinedButton(
+                      key: ValueKey('inbox-mark-read-${item.id}'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: isMarkingThis ? null : () => _markRead(item),
+                      child: Text(
+                        isMarkingThis ? 'Menyimpan...' : 'Tandai dibaca',
+                      ),
+                    ),
+                  if (target != null)
+                    TextButton(
+                      key: ValueKey('inbox-open-target-${item.id}'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () => _openTarget(target),
+                      child: Text(target.buttonLabel),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

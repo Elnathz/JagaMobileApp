@@ -133,6 +133,7 @@ class AppController extends ChangeNotifier {
   DashboardView get dashboard => _dashboard;
   SyncView get syncView => _syncView;
   List<InboxItemView> get inboxItems => _inbox;
+  bool get supportsInbox => repository.supportsInbox;
   int get unreadInboxCount {
     final seen = <String>{};
     var count = 0;
@@ -776,6 +777,8 @@ class AppController extends ChangeNotifier {
                         body: item.body,
                         createdAtUtc: item.createdAtUtc,
                         isRead: true,
+                        refEntityKind: item.refEntityKind,
+                        refEntityId: item.refEntityId,
                       )
                     : item,
               )
