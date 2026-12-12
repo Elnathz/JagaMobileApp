@@ -114,6 +114,7 @@ class _WargaHomeTab extends StatelessWidget {
 
     showModalBottomSheet<void>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: c.card,
       shape: const RoundedRectangleBorder(
@@ -162,6 +163,8 @@ class _WargaHomeTab extends StatelessWidget {
                           ChoiceChip(
                             label: Text(
                               'Seluruh ${displayHouseholdCode(ownHousehold.localCode)}',
+                              softWrap: true,
+                              maxLines: 4,
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -182,7 +185,7 @@ class _WargaHomeTab extends StatelessWidget {
                       children: [
                         for (final entry in categories)
                           ChoiceChip(
-                            label: Text(entry.$2),
+                            label: Text(entry.$2, softWrap: true, maxLines: 4),
                             selected: selectedCategory == entry.$1,
                             onSelected: (_) => setModalState(
                               () => selectedCategory = entry.$1,

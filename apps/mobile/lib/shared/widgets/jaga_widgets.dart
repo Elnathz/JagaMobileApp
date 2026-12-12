@@ -734,7 +734,10 @@ class JagaFloatingNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
-    final isNarrow = MediaQuery.sizeOf(context).width < 360;
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(11.5) / 11.5;
+    final isNarrow = width < 360;
+    final useTwoRows = items.length > 2 && width < 400 && textScale >= 1.5;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: c.card,
@@ -745,21 +748,48 @@ class JagaFloatingNavBar extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: isNarrow ? 6 : 12,
-            vertical: 6,
+            vertical: useTwoRows ? 4 : 6,
           ),
-          child: Row(
-            children: [
-              for (var i = 0; i < items.length; i++)
-                Expanded(
-                  child: _NavButton(
-                    item: items[i],
-                    selected: i == currentIndex,
-                    isNarrow: isNarrow,
-                    onTap: () => onTap(i),
-                  ),
+          child: useTwoRows
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = (items.length / 2).ceil();
+                    const spacing = 4.0;
+                    final tileWidth =
+                        (constraints.maxWidth - (spacing * (cols - 1))) / cols;
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: 4,
+                      children: [
+                        for (var i = 0; i < items.length; i++)
+                          SizedBox(
+                            width: tileWidth,
+                            child: _NavButton(
+                              item: items[i],
+                              selected: i == currentIndex,
+                              isNarrow: isNarrow,
+                              compact: true,
+                              onTap: () => onTap(i),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                )
+              : Row(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(
+                        child: _NavButton(
+                          item: items[i],
+                          selected: i == currentIndex,
+                          isNarrow: isNarrow,
+                          compact: false,
+                          onTap: () => onTap(i),
+                        ),
+                      ),
+                  ],
                 ),
-            ],
-          ),
         ),
       ),
     );
@@ -771,12 +801,14 @@ class _NavButton extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.isNarrow,
+    required this.compact,
     required this.onTap,
   });
 
   final JagaNavItem item;
   final bool selected;
   final bool isNarrow;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -798,37 +830,30 @@ class _NavButton extends StatelessWidget {
             constraints: const BoxConstraints(minHeight: 48),
             padding: EdgeInsets.symmetric(
               horizontal: isNarrow ? 4 : 8,
-              vertical: 6,
+              vertical: compact ? 4 : 6,
             ),
             decoration: BoxDecoration(
               color: selected ? c.brandTint : Colors.transparent,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(compact ? 14 : 18),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   selected ? item.activeIcon : item.icon,
-                  size: 21,
+                  size: compact ? 19 : 21,
                   color: selected ? c.primary : c.textMuted,
                 ),
                 const SizedBox(height: 2),
-                MediaQuery.withClampedTextScaling(
-                  maxScaleFactor: 1.35,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      item.label,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: selected ? c.primary : c.textSecondary,
-                      ),
-                    ),
+                Text(
+                  item.label,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? c.primary : c.textSecondary,
                   ),
                 ),
               ],
