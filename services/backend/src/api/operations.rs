@@ -19,9 +19,8 @@ use crate::{
         envelope::{wrap_response, ApiEnvelope},
         recovery::carryover_unresolved_help_on_close_tx,
         scope::{
-            can_read_operation, can_read_site, can_read_site_in_op, can_read_visitor,
-            compute_scoped_site_occupancy, has_any_visitor_endpoint_scope,
-            has_operational_map_authority,
+            can_read_operation, can_read_site, can_read_site_in_op, compute_scoped_site_occupancy,
+            has_any_visitor_endpoint_scope, has_operational_map_authority,
         },
     },
     app_state::AppState,
@@ -1726,7 +1725,14 @@ pub async fn list_visitors(
             ));
         }
     }
-    let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+    let is_volunteer = member.role == "volunteer";
+    let limit_i64 = query.limit.unwrap_or(50).clamp(1, 100);
 
     let rows = sqlx::query_as::<_, VisitorRow>(
         r#"
@@ -1735,12 +1741,110 @@ pub async fn list_visitors(
                v.observed_at, v.status
         FROM visitors v
         LEFT JOIN operations op ON op.community_id = v.community_id AND op.id = v.operation_id
+        LEFT JOIN contingency_journals cj ON cj.community_id = v.community_id AND cj.id = v.journal_id
         WHERE v.community_id = $1
-          AND COALESCE(op.mode, 'operational') = $2
+          AND COALESCE(op.mode, cj.mode) = $2
           AND ($3::UUID IS NULL OR v.operation_id = $3)
           AND ($4::UUID IS NULL OR v.site_id = $4)
           AND ($5::TEXT IS NULL OR v.status = $5)
+          AND (
+              $6::BOOL
+              OR v.observer_id = $10
+              OR (
+                  $7::UUID IS NOT NULL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM shelter_stays ss
+                          JOIN operations ss_op
+                            ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                          JOIN operation_targets ot
+                            ON ot.community_id = ss.community_id
+                           AND ot.operation_id = ss.operation_id
+                           AND ot.resident_id = ss.resident_id
+                          WHERE ss.community_id = v.community_id
+                            AND ss.site_id = v.site_id
+                            AND ss_op.mode = $2
+                            AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
+                            AND ot.area_id_snapshot = $7
+                            AND ot.excluded_at IS NULL
+                      )
+                      OR (
+                          v.operation_id IS NOT NULL
+                          AND EXISTS (
+                              SELECT 1 FROM operation_targets ot
+                              WHERE ot.community_id = v.community_id
+                                AND ot.operation_id = v.operation_id
+                                AND ot.area_id_snapshot = $7
+                                AND ot.excluded_at IS NULL
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM operation_targets ot2
+                              WHERE ot2.community_id = v.community_id
+                                AND ot2.operation_id = v.operation_id
+                                AND ot2.area_id_snapshot <> $7
+                                AND ot2.excluded_at IS NULL
+                          )
+                      )
+                  )
+              )
+              OR (
+                  ($7::UUID IS NOT NULL OR $8::BOOL)
+                  AND EXISTS (
+                      SELECT 1 FROM staff_grants g
+                      WHERE g.community_id = v.community_id
+                        AND g.membership_id = $9
+                        AND g.mode = $2
+                        AND g.revoked_at IS NULL
+                        AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND g.capability IN (
+                            'verify_whereabouts',
+                            'contingency_record',
+                            'manage_operation',
+                            'review_conflict',
+                            'manage_sites'
+                        )
+                        AND (g.operation_id IS NULL OR g.operation_id = v.operation_id)
+                        AND (g.site_id IS NULL OR g.site_id = v.site_id)
+                        AND (
+                            g.area_id IS NULL
+                            OR EXISTS (
+                                SELECT 1 FROM shelter_stays ss
+                                JOIN operations ss_op
+                                  ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                                JOIN operation_targets ot
+                                  ON ot.community_id = ss.community_id
+                                 AND ot.operation_id = ss.operation_id
+                                 AND ot.resident_id = ss.resident_id
+                                WHERE ss.community_id = v.community_id
+                                  AND ss.site_id = v.site_id
+                                  AND ss_op.mode = $2
+                                  AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
+                                  AND ot.area_id_snapshot = g.area_id
+                                  AND ot.excluded_at IS NULL
+                            )
+                            OR (
+                                v.operation_id IS NOT NULL
+                                AND EXISTS (
+                                    SELECT 1 FROM operation_targets ot
+                                    WHERE ot.community_id = v.community_id
+                                      AND ot.operation_id = v.operation_id
+                                      AND ot.area_id_snapshot = g.area_id
+                                      AND ot.excluded_at IS NULL
+                                )
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM operation_targets ot2
+                                    WHERE ot2.community_id = v.community_id
+                                      AND ot2.operation_id = v.operation_id
+                                      AND ot2.area_id_snapshot <> g.area_id
+                                      AND ot2.excluded_at IS NULL
+                                )
+                            )
+                        )
+                  )
+              )
+          )
         ORDER BY v.observed_at DESC, v.id DESC
+        LIMIT $11
         "#,
     )
     .bind(member.community_id)
@@ -1748,15 +1852,18 @@ pub async fn list_visitors(
     .bind(query.operation_id)
     .bind(query.site_id)
     .bind(&query.status)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(member.account_id)
+    .bind(limit_i64)
     .fetch_all(&state.db)
     .await?;
 
-    let mut dtos = Vec::with_capacity(rows.len().min(limit));
-    for r in rows {
-        if !can_read_visitor(&state.db, &member, mode, r.id).await? {
-            continue;
-        }
-        dtos.push(VisitorDto {
+    let dtos: Vec<VisitorDto> = rows
+        .into_iter()
+        .map(|r| VisitorDto {
             id: r.id,
             community_id: r.community_id,
             operation_id: r.operation_id,
@@ -1768,11 +1875,8 @@ pub async fn list_visitors(
             event_id: r.event_id,
             observed_at: format_utc(r.observed_at),
             status: r.status,
-        });
-        if dtos.len() >= limit {
-            break;
-        }
-    }
+        })
+        .collect();
 
     Ok((
         StatusCode::OK,

@@ -43,7 +43,7 @@ where
 /// - Public sites (`public_visible = TRUE`): visible to staff metadata queries only when
 ///   `require_private_authority == false`; occupancy/aggregate metrics require `require_private_authority == true`.
 /// - RT coordinator (`is_rt_coordinator()`, requires non-null `area_id`, fail-closed if `None`):
-///   authorized if the site has a proven RT-area relation in `mode` (and `op_context` when specified)
+///   authorized if the site has a proven active RT-area target relation in `mode` (and `op_context` when specified)
 ///   OR an active scoped `staff_grants` where ALL non-null dimensions (`site_id`, `operation_id`, `area_id`) match.
 /// - Volunteer:
 ///   - `staff_grants`: ALL non-null dimensions (`site_id`, `operation_id`, `area_id`, `mode`) are combined with AND.
@@ -136,6 +136,7 @@ where
                                 AND op.mode = $5
                                 AND ($8::UUID IS NULL OR op.id = $8)
                                 AND ot.area_id_snapshot = $4
+                                AND ot.excluded_at IS NULL
                           )
                           OR EXISTS (
                               SELECT 1 FROM operation_sites os
@@ -224,6 +225,7 @@ where
                                                           AND op.mode = $5
                                                           AND ($8::UUID IS NULL OR op.id = $8)
                                                           AND ot.area_id_snapshot = g.area_id
+                                                          AND ot.excluded_at IS NULL
                                                     )
                                                     OR EXISTS (
                                                         SELECT 1 FROM operation_sites os
@@ -276,7 +278,7 @@ where
                                           )
                                     )
                                 )
-                                -- Area dimension (AND): non-null g.area_id must relate to site s.id within requested/granted op
+                                -- Area dimension (AND): non-null g.area_id must relate via active target to site s.id in mode
                                 AND (
                                     g.area_id IS NULL
                                     OR EXISTS (
@@ -292,6 +294,7 @@ where
                                           AND op.mode = $5
                                           AND (COALESCE($8::UUID, g.operation_id) IS NULL OR op.id = COALESCE($8::UUID, g.operation_id))
                                           AND ot.area_id_snapshot = g.area_id
+                                          AND ot.excluded_at IS NULL
                                     )
                                     OR EXISTS (
                                         SELECT 1 FROM operation_sites os
@@ -326,8 +329,12 @@ where
                                     ON ss.community_id = t.community_id
                                    AND ss.operation_id = t.operation_id
                                    AND ss.site_id = s.id
+                                  JOIN operations op_t
+                                    ON op_t.community_id = ss.community_id
+                                   AND op_t.id = ss.operation_id
                                   WHERE t.community_id = s.community_id
                                     AND t.mode = $5
+                                    AND op_t.mode = $5
                                     AND t.assignee_membership_id = $7
                                     AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                                     AND ($8::UUID IS NULL OR t.operation_id = $8)
@@ -362,7 +369,8 @@ where
     Ok(allowed)
 }
 
-/// Computes strictly scoped occupancy and visitor counts for a site within `mode` and optional `requested_op_id`.
+/// Computes strictly scoped occupancy and visitor counts directly in PostgreSQL (zero N+1)
+/// for a site within `mode` and optional `requested_op_id`.
 ///
 /// - Never leaks counts from operations or areas outside the caller's grants/area scope.
 /// - Task-only volunteers without a site/operation grant receive zero aggregate counts.
@@ -383,6 +391,7 @@ pub async fn compute_scoped_site_occupancy(
     } else {
         None
     };
+    let is_volunteer = member.role == "volunteer";
 
     let (verified_occupancy, disputed_occupancy, active_total_stays, historical_arrivals_count): (
         i64,
@@ -412,7 +421,11 @@ pub async fn compute_scoped_site_occupancy(
         WHERE ss.community_id = $1
           AND ss.site_id = $2
           AND op.mode = $3
-          AND ($4::UUID IS NULL OR ss.operation_id = $4)
+          AND (ot.resident_id IS NULL OR ot.excluded_at IS NULL)
+          AND (
+              ($4::UUID IS NOT NULL AND ss.operation_id = $4)
+              OR ($4::UUID IS NULL)
+          )
           AND (
               $5::BOOL
               OR (
@@ -444,32 +457,131 @@ pub async fn compute_scoped_site_occupancy(
     .fetch_one(&mut *conn)
     .await?;
 
-    let candidate_visitors: Vec<Uuid> = sqlx::query_scalar(
+    let unlisted_visitors_count: i64 = sqlx::query_scalar(
         r#"
-        SELECT v.id
+        SELECT COUNT(*)::BIGINT
         FROM visitors v
         LEFT JOIN operations op
           ON op.community_id = v.community_id AND op.id = v.operation_id
+        LEFT JOIN contingency_journals cj
+          ON cj.community_id = v.community_id AND cj.id = v.journal_id
         WHERE v.community_id = $1
           AND v.site_id = $2
           AND v.status = 'UNMATCHED'
-          AND COALESCE(op.mode, 'operational') = $3
-          AND ($4::UUID IS NULL OR v.operation_id = $4)
+          AND COALESCE(op.mode, cj.mode) = $3
+          AND (
+              ($4::UUID IS NOT NULL AND v.operation_id = $4)
+              OR ($4::UUID IS NULL)
+          )
+          AND (
+              $5::BOOL
+              OR v.observer_id = $9
+              OR (
+                  $6::UUID IS NOT NULL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM shelter_stays ss
+                          JOIN operations ss_op
+                            ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                          JOIN operation_targets ot
+                            ON ot.community_id = ss.community_id
+                           AND ot.operation_id = ss.operation_id
+                           AND ot.resident_id = ss.resident_id
+                          WHERE ss.community_id = v.community_id
+                            AND ss.site_id = v.site_id
+                            AND ss_op.mode = $3
+                            AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
+                            AND ot.area_id_snapshot = $6
+                            AND ot.excluded_at IS NULL
+                      )
+                      OR (
+                          v.operation_id IS NOT NULL
+                          AND EXISTS (
+                              SELECT 1 FROM operation_targets ot
+                              WHERE ot.community_id = v.community_id
+                                AND ot.operation_id = v.operation_id
+                                AND ot.area_id_snapshot = $6
+                                AND ot.excluded_at IS NULL
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM operation_targets ot2
+                              WHERE ot2.community_id = v.community_id
+                                AND ot2.operation_id = v.operation_id
+                                AND ot2.area_id_snapshot <> $6
+                                AND ot2.excluded_at IS NULL
+                          )
+                      )
+                  )
+              )
+              OR (
+                  ($6::UUID IS NOT NULL OR $7::BOOL)
+                  AND EXISTS (
+                      SELECT 1 FROM staff_grants g
+                      WHERE g.community_id = v.community_id
+                        AND g.membership_id = $8
+                        AND g.mode = $3
+                        AND g.revoked_at IS NULL
+                        AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND g.capability IN (
+                            'verify_whereabouts',
+                            'contingency_record',
+                            'manage_operation',
+                            'review_conflict',
+                            'manage_sites'
+                        )
+                        AND (g.operation_id IS NULL OR g.operation_id = v.operation_id)
+                        AND (g.site_id IS NULL OR g.site_id = v.site_id)
+                        AND (
+                            g.area_id IS NULL
+                            OR EXISTS (
+                                SELECT 1 FROM shelter_stays ss
+                                JOIN operations ss_op
+                                  ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                                JOIN operation_targets ot
+                                  ON ot.community_id = ss.community_id
+                                 AND ot.operation_id = ss.operation_id
+                                 AND ot.resident_id = ss.resident_id
+                                WHERE ss.community_id = v.community_id
+                                  AND ss.site_id = v.site_id
+                                  AND ss_op.mode = $3
+                                  AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
+                                  AND ot.area_id_snapshot = g.area_id
+                                  AND ot.excluded_at IS NULL
+                            )
+                            OR (
+                                v.operation_id IS NOT NULL
+                                AND EXISTS (
+                                    SELECT 1 FROM operation_targets ot
+                                    WHERE ot.community_id = v.community_id
+                                      AND ot.operation_id = v.operation_id
+                                      AND ot.area_id_snapshot = g.area_id
+                                      AND ot.excluded_at IS NULL
+                                )
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM operation_targets ot2
+                                    WHERE ot2.community_id = v.community_id
+                                      AND ot2.operation_id = v.operation_id
+                                      AND ot2.area_id_snapshot <> g.area_id
+                                      AND ot2.excluded_at IS NULL
+                                )
+                            )
+                        )
+                  )
+              )
+          )
         "#,
     )
     .bind(member.community_id)
     .bind(site_id)
     .bind(mode)
     .bind(requested_op_id)
-    .fetch_all(&mut *conn)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(member.account_id)
+    .fetch_one(&mut *conn)
     .await?;
-
-    let mut unlisted_visitors_count = 0_i64;
-    for vis_id in candidate_visitors {
-        if can_read_visitor(&mut *conn, member, mode, vis_id).await? {
-            unlisted_visitors_count += 1;
-        }
-    }
 
     Ok(ScopedSiteMetrics {
         verified_occupancy,
@@ -481,14 +593,6 @@ pub async fn compute_scoped_site_occupancy(
 }
 
 /// Centralized server-side authorization policy for reading an operation (`operations` row).
-///
-/// Rules:
-/// - Desa coordinator: all operations in `member.community_id`.
-/// - RT coordinator (`area_id` required, fail-closed if `None`): operations that have at least one
-///   active target in `member.area_id` OR match an active scoped `staff_grants`.
-/// - Volunteer: operations matching an active scoped `staff_grants` (respecting `mode`, `operation_id`,
-///   `site_id` via `operation_sites`/`shelter_stays`, and `area_id` via `operation_targets`) OR an active assigned task.
-/// - Resident: `false`.
 pub async fn can_read_operation<'e, E>(
     executor: E,
     member: &ActiveMember,
@@ -611,6 +715,10 @@ where
 }
 
 /// Centralized server-side authorization policy for reading a visitor (`visitors` row).
+///
+/// Mode resolution is fail-closed: `COALESCE(op.mode, cj.mode) = mode` (never defaults an
+/// unlinked/null-operation visitor to `'operational'`), and all shelter-stay area checks verify
+/// both active target (`ot.excluded_at IS NULL`) and matching operation mode (`ss_op.mode = mode`).
 pub async fn can_read_visitor<'e, E>(
     executor: E,
     member: &ActiveMember,
@@ -648,9 +756,11 @@ where
             FROM visitors v
             LEFT JOIN operations op
               ON op.community_id = v.community_id AND op.id = v.operation_id
+            LEFT JOIN contingency_journals cj
+              ON cj.community_id = v.community_id AND cj.id = v.journal_id
             WHERE v.community_id = $1
               AND v.id = $2
-              AND COALESCE(op.mode, 'operational') = $3
+              AND COALESCE(op.mode, cj.mode) = $3
               AND (
                   v.observer_id = $7
                   OR (
@@ -658,14 +768,18 @@ where
                       AND (
                           EXISTS (
                               SELECT 1 FROM shelter_stays ss
+                              JOIN operations ss_op
+                                ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
                               JOIN operation_targets ot
                                 ON ot.community_id = ss.community_id
                                AND ot.operation_id = ss.operation_id
                                AND ot.resident_id = ss.resident_id
                               WHERE ss.community_id = v.community_id
                                 AND ss.site_id = v.site_id
+                                AND ss_op.mode = $3
                                 AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
                                 AND ot.area_id_snapshot = $4
+                                AND ot.excluded_at IS NULL
                           )
                           OR (
                               v.operation_id IS NOT NULL
@@ -708,14 +822,18 @@ where
                                 g.area_id IS NULL
                                 OR EXISTS (
                                     SELECT 1 FROM shelter_stays ss
+                                    JOIN operations ss_op
+                                      ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
                                     JOIN operation_targets ot
                                       ON ot.community_id = ss.community_id
                                      AND ot.operation_id = ss.operation_id
                                      AND ot.resident_id = ss.resident_id
                                     WHERE ss.community_id = v.community_id
                                       AND ss.site_id = v.site_id
+                                      AND ss_op.mode = $3
                                       AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
                                       AND ot.area_id_snapshot = g.area_id
+                                      AND ot.excluded_at IS NULL
                                 )
                                 OR (
                                     v.operation_id IS NOT NULL
@@ -793,9 +911,11 @@ where
             SELECT 1 FROM visitors v
             LEFT JOIN operations op
               ON op.community_id = v.community_id AND op.id = v.operation_id
+            LEFT JOIN contingency_journals cj
+              ON cj.community_id = v.community_id AND cj.id = v.journal_id
             WHERE v.community_id = $1
               AND v.observer_id = $4
-              AND COALESCE(op.mode, 'operational') = $3
+              AND COALESCE(op.mode, cj.mode) = $3
         )
         "#,
     )
@@ -808,7 +928,8 @@ where
     Ok(allowed)
 }
 
-/// Checks whether a caller has any authorized scope to access `/api/v1/map/operational`.
+/// Checks whether a caller has authorized scope to access `/api/v1/map/operational` without
+/// treating `NULL` operation parameters as an unscoped wildcard.
 pub async fn has_operational_map_authority<'e, E>(
     executor: E,
     member: &ActiveMember,
@@ -822,11 +943,24 @@ where
         return Ok(true);
     }
     if member.is_rt_coordinator() {
-        return Ok(member.area_id.is_some());
+        if member.area_id.is_none() {
+            return Ok(false);
+        }
+        return match op_id {
+            Some(oid) => can_read_operation(executor, member, mode, oid).await,
+            None => Ok(true),
+        };
     }
     if member.role != "volunteer" {
         return Ok(false);
     }
+
+    if let Some(oid) = op_id {
+        return can_read_operation(executor, member, mode, oid).await;
+    }
+
+    // No explicit operation_id requested: require an active operational grant in `mode`
+    // (whose non-null operation/site/area dimensions exist in `mode`) OR an active operation-bound task in `mode`.
     let allowed: bool = sqlx::query_scalar(
         r#"
         SELECT EXISTS (
@@ -844,22 +978,49 @@ where
                   'review_priority',
                   'manage_recovery'
               )
-              AND ($4::UUID IS NULL OR g.operation_id IS NULL OR g.operation_id = $4)
+              AND (
+                  g.operation_id IS NULL
+                  OR EXISTS (
+                      SELECT 1 FROM operations op
+                      WHERE op.community_id = g.community_id
+                        AND op.id = g.operation_id
+                        AND op.mode = g.mode
+                  )
+              )
+              AND (
+                  g.site_id IS NULL
+                  OR EXISTS (
+                      SELECT 1 FROM sites s
+                      WHERE s.community_id = g.community_id
+                        AND s.id = g.site_id
+                  )
+              )
+              AND (
+                  g.area_id IS NULL
+                  OR EXISTS (
+                      SELECT 1 FROM areas a
+                      WHERE a.community_id = g.community_id
+                        AND a.id = g.area_id
+                        AND a.active = TRUE
+                  )
+              )
         )
         OR EXISTS (
             SELECT 1 FROM tasks t
+            JOIN operations op
+              ON op.community_id = t.community_id AND op.id = t.operation_id
             WHERE t.community_id = $1
               AND t.mode = $3
+              AND op.mode = $3
+              AND t.operation_id IS NOT NULL
               AND t.assignee_membership_id = $2
               AND t.status NOT IN ('CANCELLED', 'REVIEWED')
-              AND ($4::UUID IS NULL OR t.operation_id = $4)
         )
         "#,
     )
     .bind(member.community_id)
     .bind(member.membership_id)
     .bind(mode)
-    .bind(op_id)
     .fetch_one(executor)
     .await?;
     Ok(allowed)

@@ -2878,5 +2878,156 @@ async fn shared_site_multi_op_occupancy_task_only_mixed_rt_op_and_deterministic_
         }
     }
 
+    // 7. Expired & revoked grants MUST fail closed (403 on occupancy, 0 private sites)
+    sqlx::query(
+        "UPDATE staff_grants SET expires_at = NOW() - INTERVAL '5 minutes' WHERE membership_id = $1",
+    )
+    .bind(mems["sh_vol_op1"])
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "expired grant must be forbidden from site occupancy"
+    );
+
+    sqlx::query(
+        "UPDATE staff_grants SET expires_at = NOW() + INTERVAL '1 hour', revoked_at = NOW() WHERE membership_id = $1",
+    )
+    .bind(mems["sh_vol_op1"])
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "revoked grant must be forbidden from site occupancy"
+    );
+
+    // 8. Visitor with operation_id = NULL on a site with a drill stay MUST NOT leak into operational mode!
+    let op_drill = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, opened_at, created_by) VALUES ($1, $2, 'drill', $3, 'SK-DRILL-VIS', 'BPBD', NOW(), 'OPEN', NOW(), $4)",
+    )
+    .bind(op_drill)
+    .bind(fix.community_id)
+    .bind(fix.volcano_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+    )
+    .bind(fix.community_id)
+    .bind(op_drill)
+    .bind(fix.res_rt01)
+    .bind(fix.hh01_id)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let drill_obs = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())",
+    )
+    .bind(drill_obs)
+    .bind(fix.community_id)
+    .bind(op_drill)
+    .bind(fix.res_rt01)
+    .bind(site_shared)
+    .bind(fix.coord.account_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(op_drill)
+    .bind(fix.res_rt01)
+    .bind(site_shared)
+    .bind(drill_obs)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let drill_journal_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO contingency_journals (id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status) VALUES ($1, $2, 'drill', 'SK-DRILL-JRN', 'BPBD', NOW(), $3, 'PROVISIONAL')",
+    )
+    .bind(drill_journal_id)
+    .bind(fix.community_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let null_op_vis_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO visitors (id, community_id, operation_id, journal_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, NULL, $3, $4, 'Tamu Drill Tanpa Op', 'vis-null-op', $5, NOW(), 'UNMATCHED')",
+    )
+    .bind(null_op_vis_id)
+    .bind(fix.community_id)
+    .bind(drill_journal_id)
+    .bind(site_shared)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, rt_vis_op) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(&toks["sh_rt01"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_vis_ids: Vec<&str> = rt_vis_op["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["id"].as_str())
+        .collect();
+    assert!(
+        !rt_vis_ids.contains(&null_op_vis_id.to_string().as_str()),
+        "visitor with operation_id=NULL must not leak into operational visitors list"
+    );
+
+    let (st, desa_occ_after_null_vis) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        desa_occ_after_null_vis["data"]["unlisted_visitors_count"], 2,
+        "visitor with operation_id=NULL must not be counted in operational occupancy"
+    );
+
     temp.cleanup().await;
 }

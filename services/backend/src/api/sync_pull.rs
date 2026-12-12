@@ -1140,7 +1140,57 @@ pub async fn get_bootstrap(
         }
         allowed_open
     } else {
-        open_op_candidates.into_iter().next()
+        sqlx::query_scalar(
+            r#"
+            SELECT o.id
+            FROM operations o
+            WHERE o.community_id = $1
+              AND o.mode = $2
+              AND o.status = 'OPEN'
+              AND (
+                  EXISTS (
+                      SELECT 1 FROM operation_targets ot
+                      WHERE ot.community_id = o.community_id
+                        AND ot.operation_id = o.id
+                        AND ot.excluded_at IS NULL
+                        AND (
+                            ot.household_id_snapshot = $4
+                            OR EXISTS (
+                                SELECT 1 FROM account_subjects asub
+                                WHERE asub.community_id = o.community_id
+                                  AND asub.membership_id = $3
+                                  AND asub.revoked_at IS NULL
+                                  AND (asub.household_id = ot.household_id_snapshot OR asub.resident_id = ot.resident_id)
+                            )
+                        )
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM shelter_stays ss
+                      JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
+                      WHERE ss.community_id = o.community_id
+                        AND ss.operation_id = o.id
+                        AND (
+                            r.household_id = $4
+                            OR EXISTS (
+                                SELECT 1 FROM account_subjects asub
+                                WHERE asub.community_id = o.community_id
+                                  AND asub.membership_id = $3
+                                  AND asub.revoked_at IS NULL
+                                  AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                            )
+                        )
+                  )
+              )
+            ORDER BY o.opened_at DESC NULLS LAST, o.created_at DESC, o.id ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&mode)
+        .bind(member.membership_id)
+        .bind(member.household_id)
+        .fetch_optional(&mut *tx)
+        .await?
     };
 
     let open_help_requests: i64 = if member.is_desa_coordinator() {
@@ -1425,7 +1475,22 @@ pub async fn get_bootstrap(
             WHERE o.community_id = $1
               AND o.mode = $2
               AND (
-                  o.status IN ('OPEN', 'ACTIVE')
+                  EXISTS (
+                      SELECT 1 FROM operation_targets ot
+                      WHERE ot.community_id = o.community_id
+                        AND ot.operation_id = o.id
+                        AND ot.excluded_at IS NULL
+                        AND (
+                            ot.household_id_snapshot = $4
+                            OR EXISTS (
+                                SELECT 1 FROM account_subjects asub
+                                WHERE asub.community_id = o.community_id
+                                  AND asub.membership_id = $3
+                                  AND asub.revoked_at IS NULL
+                                  AND (asub.household_id = ot.household_id_snapshot OR asub.resident_id = ot.resident_id)
+                            )
+                        )
+                  )
                   OR EXISTS (
                       SELECT 1 FROM shelter_stays ss
                       JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
@@ -1881,7 +1946,7 @@ pub async fn get_bootstrap(
                             AND g.mode = o.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
+                            AND g.capability IN ('verify_whereabouts', 'manage_operation')
                             AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
                             AND (g.site_id IS NULL OR g.site_id = ss.site_id)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
@@ -2252,7 +2317,7 @@ pub async fn get_bootstrap(
                             AND g.mode = o.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
+                            AND g.capability IN ('verify_whereabouts', 'manage_operation')
                             AND ($6::UUID IS NULL OR h.area_id = $6)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
                             AND (g.operation_id IS NULL OR g.operation_id = pos.operation_id)
@@ -2319,8 +2384,9 @@ pub async fn get_bootstrap(
             )
             FROM visitors v
             LEFT JOIN operations o ON o.community_id = v.community_id AND o.id = v.operation_id
+            LEFT JOIN contingency_journals cj ON cj.community_id = v.community_id AND cj.id = v.journal_id
             WHERE v.community_id = $1
-              AND COALESCE(o.mode, 'operational') = $2
+              AND COALESCE(o.mode, cj.mode) = $2
             ORDER BY v.observed_at DESC, v.id DESC
             "#,
         )
@@ -2570,7 +2636,7 @@ pub async fn get_bootstrap(
                             AND g.mode = o.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
+                            AND g.capability IN ('verify_whereabouts', 'manage_operation')
                             AND ($6::UUID IS NULL OR ot.area_id_snapshot = $6)
                             AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
                             AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)

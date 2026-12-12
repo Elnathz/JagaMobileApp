@@ -11,7 +11,7 @@ use crate::{
     api::{
         cycles::{format_utc, parse_cycle_mode},
         envelope::{wrap_response, ApiEnvelope},
-        scope::{can_read_operation, can_read_visitor},
+        scope::can_read_operation,
     },
     app_state::AppState,
     error::AppError,
@@ -499,20 +499,109 @@ pub async fn get_dashboard(
                 .fetch_one(&state.db)
                 .await?
             } else {
-                let candidate_vids: Vec<Uuid> = sqlx::query_scalar(
-                    "SELECT id FROM visitors WHERE community_id = $1 AND operation_id = $2 AND status = 'UNMATCHED'",
+                sqlx::query_scalar(
+                    r#"
+                    SELECT COUNT(*)::BIGINT
+                    FROM visitors v
+                    JOIN operations op ON op.community_id = v.community_id AND op.id = v.operation_id
+                    WHERE v.community_id = $1
+                      AND v.operation_id = $2
+                      AND op.mode = $3
+                      AND v.status = 'UNMATCHED'
+                      AND (
+                          v.observer_id = $6
+                          OR (
+                              $4::UUID IS NOT NULL
+                              AND (
+                                  EXISTS (
+                                      SELECT 1 FROM shelter_stays ss
+                                      JOIN operation_targets ot
+                                        ON ot.community_id = ss.community_id
+                                       AND ot.operation_id = ss.operation_id
+                                       AND ot.resident_id = ss.resident_id
+                                      WHERE ss.community_id = v.community_id
+                                        AND ss.operation_id = v.operation_id
+                                        AND ss.site_id = v.site_id
+                                        AND ot.area_id_snapshot = $4
+                                        AND ot.excluded_at IS NULL
+                                  )
+                                  OR (
+                                      EXISTS (
+                                          SELECT 1 FROM operation_targets ot
+                                          WHERE ot.community_id = v.community_id
+                                            AND ot.operation_id = v.operation_id
+                                            AND ot.area_id_snapshot = $4
+                                            AND ot.excluded_at IS NULL
+                                      )
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM operation_targets ot2
+                                          WHERE ot2.community_id = v.community_id
+                                            AND ot2.operation_id = v.operation_id
+                                            AND ot2.area_id_snapshot <> $4
+                                            AND ot2.excluded_at IS NULL
+                                      )
+                                  )
+                              )
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM staff_grants g
+                              WHERE g.community_id = v.community_id
+                                AND g.membership_id = $5
+                                AND g.mode = $3
+                                AND g.revoked_at IS NULL
+                                AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND g.capability IN (
+                                    'verify_whereabouts',
+                                    'contingency_record',
+                                    'manage_operation',
+                                    'review_conflict',
+                                    'manage_sites'
+                                )
+                                AND (g.operation_id IS NULL OR g.operation_id = v.operation_id)
+                                AND (g.site_id IS NULL OR g.site_id = v.site_id)
+                                AND (
+                                    g.area_id IS NULL
+                                    OR EXISTS (
+                                        SELECT 1 FROM shelter_stays ss
+                                        JOIN operation_targets ot
+                                          ON ot.community_id = ss.community_id
+                                         AND ot.operation_id = ss.operation_id
+                                         AND ot.resident_id = ss.resident_id
+                                        WHERE ss.community_id = v.community_id
+                                          AND ss.operation_id = v.operation_id
+                                          AND ss.site_id = v.site_id
+                                          AND ot.area_id_snapshot = g.area_id
+                                          AND ot.excluded_at IS NULL
+                                    )
+                                    OR (
+                                        EXISTS (
+                                            SELECT 1 FROM operation_targets ot
+                                            WHERE ot.community_id = v.community_id
+                                              AND ot.operation_id = v.operation_id
+                                              AND ot.area_id_snapshot = g.area_id
+                                              AND ot.excluded_at IS NULL
+                                        )
+                                        AND NOT EXISTS (
+                                            SELECT 1 FROM operation_targets ot2
+                                            WHERE ot2.community_id = v.community_id
+                                              AND ot2.operation_id = v.operation_id
+                                              AND ot2.area_id_snapshot <> g.area_id
+                                              AND ot2.excluded_at IS NULL
+                                        )
+                                    )
+                                )
+                          )
+                      )
+                    "#,
                 )
                 .bind(member.community_id)
                 .bind(op.id)
-                .fetch_all(&state.db)
-                .await?;
-                let mut cnt = 0_i64;
-                for vid in candidate_vids {
-                    if can_read_visitor(&state.db, &member, mode, vid).await? {
-                        cnt += 1;
-                    }
-                }
-                cnt
+                .bind(mode)
+                .bind(effective_area_id)
+                .bind(member.membership_id)
+                .bind(member.account_id)
+                .fetch_one(&state.db)
+                .await?
             };
 
             Some(OperationDashboardSection {
