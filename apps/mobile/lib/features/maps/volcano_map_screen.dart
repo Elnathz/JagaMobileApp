@@ -173,54 +173,57 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         return Padding(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Legenda Peta', style: tt.titleLarge),
-                const SizedBox(height: 14),
-                Text(
-                  'Geologi',
-                  style: tt.labelLarge?.copyWith(color: c.primary),
-                ),
-                const SizedBox(height: 8),
-                _LegendRow(
-                  icon: Icons.landscape_outlined,
-                  color: c.primary,
-                  title: 'Gunung api',
-                  detail:
-                      'Lihat status resmi jika tersedia. Jarak ke gunung bukan ukuran keamanan.',
-                ),
-                KrbLegendSection(config: widget.krbOverlayConfig),
-                const SizedBox(height: 10),
-                Text(
-                  'Fasilitas Terverifikasi',
-                  style: tt.labelLarge?.copyWith(color: c.primary),
-                ),
-                const SizedBox(height: 8),
-                _LegendRow(
-                  icon: Icons.home_outlined,
-                  color: c.primary,
-                  title: 'Posko pengungsian',
-                  detail:
-                      'Fasilitas terverifikasi petugas. Kapasitas kosong tidak diasumsikan 0.',
-                ),
-                _LegendRow(
-                  icon: Icons.groups_outlined,
-                  color: c.infoText,
-                  title: 'Titik kumpul',
-                  detail:
-                      'Lokasi berkumpul wilayah, bukan jaminan rute aman otomatis.',
-                ),
-                _LegendRow(
-                  icon: Icons.monitor_heart_outlined,
-                  color: c.textSecondary,
-                  title: 'Fasilitas kesehatan & koordinasi',
-                  detail: 'Ditampilkan hanya jika koordinat terverifikasi.',
-                ),
-                const SizedBox(height: 8),
-                Text(jagaOfficialDisclaimer, style: tt.bodySmall),
-              ],
+            child: SizedBox(
+              width: double.infinity,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Legenda Peta', style: tt.titleLarge),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Geologi',
+                    style: tt.labelLarge?.copyWith(color: c.primary),
+                  ),
+                  const SizedBox(height: 8),
+                  _LegendRow(
+                    icon: Icons.landscape_outlined,
+                    color: c.primary,
+                    title: 'Gunung api',
+                    detail:
+                        'Lihat status resmi jika tersedia. Jarak ke gunung bukan ukuran keamanan.',
+                  ),
+                  KrbLegendSection(config: widget.krbOverlayConfig),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Fasilitas Terverifikasi',
+                    style: tt.labelLarge?.copyWith(color: c.primary),
+                  ),
+                  const SizedBox(height: 8),
+                  _LegendRow(
+                    icon: Icons.home_outlined,
+                    color: c.primary,
+                    title: 'Posko pengungsian',
+                    detail:
+                        'Fasilitas terverifikasi petugas. Kapasitas kosong tidak diasumsikan 0.',
+                  ),
+                  _LegendRow(
+                    icon: Icons.groups_outlined,
+                    color: c.infoText,
+                    title: 'Titik kumpul',
+                    detail:
+                        'Lokasi berkumpul wilayah, bukan jaminan rute aman otomatis.',
+                  ),
+                  _LegendRow(
+                    icon: Icons.monitor_heart_outlined,
+                    color: c.textSecondary,
+                    title: 'Fasilitas kesehatan & koordinasi',
+                    detail: 'Ditampilkan hanya jika koordinat terverifikasi.',
+                  ),
+                  const SizedBox(height: 8),
+                  Text(jagaOfficialDisclaimer, style: tt.bodySmall),
+                ],
+              ),
             ),
           ),
         );
@@ -503,7 +506,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         ),
       ],
     ];
-    const padding = EdgeInsets.fromLTRB(20, 12, 20, 120);
+    const padding = EdgeInsets.fromLTRB(20, 12, 20, 28);
     if (showList) {
       return SafeArea(
         bottom: false,
