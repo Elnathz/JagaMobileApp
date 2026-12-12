@@ -867,12 +867,27 @@ class _NavButton extends StatelessWidget {
 
 Color priorityColor(BuildContext context, PriorityBand band) {
   final c = context.jaga;
+  final isDark = Theme.of(context).brightness == Brightness.dark;
   return switch (band) {
     PriorityBand.urgentReview => c.dangerText,
-    PriorityBand.assistancePriority => c.warningText,
-    PriorityBand.unassessed => c.neutralText,
+    PriorityBand.assistancePriority =>
+      isDark ? const Color(0xFFFDBA74) : const Color(0xFFC2410C),
+    PriorityBand.unassessed => c.warningText,
     PriorityBand.followUp => c.infoText,
     PriorityBand.routine => c.successText,
+  };
+}
+
+Color priorityTint(BuildContext context, PriorityBand band) {
+  final c = context.jaga;
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return switch (band) {
+    PriorityBand.urgentReview => c.dangerTint,
+    PriorityBand.assistancePriority =>
+      isDark ? const Color(0xFF431407) : const Color(0xFFFFF7ED),
+    PriorityBand.unassessed => c.warningTint,
+    PriorityBand.followUp => c.infoTint,
+    PriorityBand.routine => c.successTint,
   };
 }
 
