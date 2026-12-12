@@ -8,6 +8,7 @@ import '../../core/maps/geo_math.dart';
 import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import 'krb_overlay_ui.dart';
 
 /// Interactive map foundation (WBS 3.14 & WBS 3.18 foundation) using `flutter_map`.
 ///
@@ -23,10 +24,12 @@ class VolcanoMapScreen extends StatefulWidget {
     super.key,
     required this.controller,
     this.isOperational = false,
+    this.krbOverlayConfig = KrbOverlayConfig.unverifiedDefault,
   });
 
   final AppController controller;
   final bool isOperational;
+  final KrbOverlayConfig krbOverlayConfig;
 
   @override
   State<VolcanoMapScreen> createState() => _VolcanoMapScreenState();
@@ -41,6 +44,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   bool _showVolcanoLayer = true;
   bool _showShelterLayer = true;
   bool _showAssemblyLayer = true;
+  bool _showKrbLayer = false;
   bool _isLocating = false;
   GeoFixResult? _lastLocationResult;
   String? _selectedSiteId;
@@ -184,7 +188,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   color: c.primary,
                   title: 'Gunung api',
                   detail:
-                      'Menampilkan status verbatim bila tersedia. Jarak garis lurus bukan radius aman.',
+                      'Lihat status resmi jika tersedia. Jarak ke gunung bukan ukuran keamanan.',
                 ),
                 const SizedBox(height: 6),
                 Text(
@@ -212,6 +216,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   title: 'Fasilitas kesehatan & koordinasi',
                   detail: 'Ditampilkan hanya jika koordinat terverifikasi.',
                 ),
+                KrbLegendSection(config: widget.krbOverlayConfig),
                 const SizedBox(height: 8),
                 Text(jagaOfficialDisclaimer, style: tt.bodySmall),
               ],
@@ -383,6 +388,8 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         const SizedBox(height: 10),
       ],
       if (!showList) ...[
+        Text('Lapisan Peta', style: tt.labelLarge),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -405,9 +412,31 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
               selected: _showAssemblyLayer,
               onSelected: (v) => setState(() => _showAssemblyLayer = v),
             ),
+            FilterChip(
+              key: const ValueKey('layer-krb-chip'),
+              avatar: Icon(
+                Icons.layers_outlined,
+                size: 16,
+                color: _showKrbLayer ? c.primary : c.textSecondary,
+              ),
+              tooltip: 'Area yang bisa terdampak aktivitas gunung api',
+              label: const Text('Area rawan'),
+              selected: _showKrbLayer,
+              onSelected: (v) => setState(() => _showKrbLayer = v),
+            ),
           ],
         ),
         const SizedBox(height: 10),
+        SizedBox(
+          key: const ValueKey('map-krb-banner-slot'),
+          width: double.infinity,
+          child: _showKrbLayer
+              ? KrbOverlayStatusBanner(
+                  config: widget.krbOverlayConfig,
+                  onOpenLegend: () => _openLegend(context),
+                )
+              : const SizedBox.shrink(),
+        ),
       ],
       if (_lastLocationResult != null) ...[
         if (_lastLocationResult!.fallbackToManualSelection)
@@ -530,6 +559,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         children: [
           ...header,
           SizedBox(
+            key: const ValueKey('map-canvas-slot'),
             height: 340,
             child: Container(
               key: const ValueKey('interactive-flutter-map-container'),
@@ -560,6 +590,15 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                         _CoordinateGrid(color: c.borderControl),
                       if (useOnlineTiles)
                         _OnlineBasemap(onTileError: _onTileError),
+                      if (_showKrbLayer &&
+                          widget.krbOverlayConfig.canRenderOverlay)
+                        Opacity(
+                          key: const ValueKey('map-krb-overlay-layer'),
+                          opacity: 0.62,
+                          child: widget.krbOverlayConfig.overlayLayerBuilder!(
+                            context,
+                          ),
+                        ),
                       // v0.6 extension slot: verified corridor PolylineLayer
                       // (WBS 3.18) plugs directly underneath MarkerLayer.
                       MarkerLayer(markers: markers),
