@@ -2134,10 +2134,55 @@ components:
         open_reviews:
           type: integer
           format: int64
+    BootstrapSnapshotDto:
+      type: object
+      required:
+        [cycles, operations, sites, residents, help_requests, tasks, stays, inbox_items]
+      properties:
+        cycles:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        operations:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        sites:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        residents:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        help_requests:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        tasks:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        stays:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        inbox_items:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
     BootstrapData:
       type: object
       required:
-        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, session, counts]
+        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, session, counts, snapshot]
       properties:
         mode:
           type: string
@@ -2166,6 +2211,8 @@ components:
           $ref: "#/components/schemas/BootstrapSessionDto"
         counts:
           $ref: "#/components/schemas/BootstrapCountsDto"
+        snapshot:
+          $ref: "#/components/schemas/BootstrapSnapshotDto"
   responses:
     SuccessEnvelope:
       description: Standard {data, meta} response
