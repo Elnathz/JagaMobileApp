@@ -2359,3 +2359,524 @@ async fn access_matrix_sites_operations_visitors_map_bootstrap_and_mode_occupanc
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn shared_site_multi_op_occupancy_task_only_mixed_rt_op_and_deterministic_map_regression() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 03'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let hh03_id: Uuid = sqlx::query_scalar(
+        "SELECT household_id FROM residents WHERE community_id = $1 AND id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt03)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    // Create sites:
+    // - site_shared (private): shared by op_rt01 (RT01) AND op_rt03_open (RT03)
+    // - site_pub (public): has an active stay in op_rt03_open
+    // - site_mix_rt01 (private) & site_mix_rt03 (private): attached to mixed-RT op_mix
+    let mut created_sites = Vec::new();
+    for (label, pub_vis) in [
+        ("Posko Bersama Lintas Op", false),
+        ("Posko Publik Lintas Op", true),
+        ("Posko Mix Khusus RT01", false),
+        ("Posko Mix Khusus RT03", false),
+    ] {
+        let (st, s_res) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/sites",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "kind": "SHELTER",
+                "label": label,
+                "state": "open",
+                "capacity": 50,
+                "public_visible": pub_vis,
+                "source": "desa"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "create site {label}: {s_res}");
+        created_sites.push(Uuid::parse_str(s_res["data"]["id"].as_str().unwrap()).unwrap());
+    }
+    let site_shared = created_sites[0];
+    let site_pub = created_sites[1];
+    let site_mix_rt01 = created_sites[2];
+    let site_mix_rt03 = created_sites[3];
+
+    // Add a second RT03 resident so op_rt03_open can have 1 stay at site_shared AND 1 stay at site_pub
+    let res_rt03_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 Kedua', 'ADULT', TRUE)",
+    )
+    .bind(res_rt03_b)
+    .bind(fix.community_id)
+    .bind(hh03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Seed op_rt01 (CLOSED, operational, RT01 target staying at site_shared)
+    // and op_rt03_open (OPEN, operational, RT03 targets staying at site_shared and site_pub)
+    let op_rt01 = Uuid::new_v4();
+    let op_rt03_open = Uuid::new_v4();
+    let op_mix = Uuid::new_v4();
+    for (oid, st_str, aref) in [
+        (op_rt01, "CLOSED", "SK-SHARED-OP1"),
+        (op_rt03_open, "OPEN", "SK-SHARED-OP2-OPEN"),
+        (op_mix, "DRAFT", "SK-MIXED-RT01-RT03"),
+    ] {
+        sqlx::query(
+            "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, opened_at, created_by) VALUES ($1, $2, 'operational', $3, $4, 'BPBD', NOW(), $5, CASE WHEN $5 = 'OPEN' THEN NOW() ELSE NULL END, $6)",
+        )
+        .bind(oid)
+        .bind(fix.community_id)
+        .bind(fix.volcano_id)
+        .bind(aref)
+        .bind(st_str)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    for (oid, sid) in [
+        (op_rt01, site_shared),
+        (op_rt03_open, site_shared),
+        (op_rt03_open, site_pub),
+        (op_mix, site_mix_rt01),
+        (op_mix, site_mix_rt03),
+    ] {
+        sqlx::query(
+            "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(sid)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    for (oid, res_id, hh_id, area_id, sid) in [
+        (op_rt01, fix.res_rt01, fix.hh01_id, rt01_id, site_shared),
+        (op_rt03_open, fix.res_rt03, hh03_id, rt03_id, site_shared),
+        (op_rt03_open, res_rt03_b, hh03_id, rt03_id, site_pub),
+        (op_mix, fix.res_rt01, fix.hh01_id, rt01_id, site_mix_rt01),
+        (op_mix, fix.res_rt03, hh03_id, rt03_id, site_mix_rt03),
+    ] {
+        sqlx::query(
+            "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .bind(hh_id)
+        .bind(area_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'VERIFIED_SHELTER')",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        let obs_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())",
+        )
+        .bind(obs_id)
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .bind(sid)
+        .bind(fix.coord.account_id)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .bind(sid)
+        .bind(obs_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Visitors on site_shared: 1 in op_rt01, 1 in op_rt03_open, plus 1 on site_pub in op_rt03_open
+    for (oid, sid, code) in [
+        (op_rt01, site_shared, "vis-shared-op1"),
+        (op_rt03_open, site_shared, "vis-shared-op2"),
+        (op_rt03_open, site_pub, "vis-pub-op2"),
+    ] {
+        sqlx::query(
+            "INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Uji', $5, $6, NOW(), 'UNMATCHED')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(sid)
+        .bind(code)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Create actors:
+    // - sh_rt01: RT01 coordinator
+    // - sh_vol_op1: volunteer with multi-dimensional grant (site_shared + op_rt01 + rt01_id)
+    // - sh_vol_bad_dim: volunteer with mismatched grant (site_shared + op_rt01 + rt03_id -> op_rt01 has no RT03!)
+    // - sh_vol_task_only: volunteer with ONLY an active assigned task on fix.res_rt01 in op_rt01 (no staff_grants)
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut toks = std::collections::HashMap::new();
+    let mut mems = std::collections::HashMap::new();
+    for (uname, role, area_opt) in [
+        ("sh_rt01", "coordinator", Some(rt01_id)),
+        ("sh_vol_op1", "volunteer", None),
+        ("sh_vol_bad_dim", "volunteer", None),
+        ("sh_vol_task_only", "volunteer", None),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)",
+        )
+        .bind(mem)
+        .bind(acc)
+        .bind(fix.community_id)
+        .bind(role)
+        .bind(area_opt)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        mems.insert(uname, mem);
+        let (_, lg) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        toks.insert(
+            uname,
+            lg["data"]["access_token"].as_str().unwrap().to_string(),
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5, $6, $7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(mems["sh_vol_op1"])
+    .bind(site_shared)
+    .bind(op_rt01)
+    .bind(rt01_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5, $6, $7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(mems["sh_vol_bad_dim"])
+    .bind(site_shared)
+    .bind(op_rt01)
+    .bind(rt03_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'resident', $3, $4, $5, 'ASSIGNED', $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(op_rt01)
+    .bind(mems["sh_vol_task_only"])
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // 1. Desa coordinator sees combined occupancy = 2 across op_rt01 + op_rt03_open when operation_id is omitted
+    let (st, desa_occ_all) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(desa_occ_all["data"]["verified_occupancy"], 2);
+    assert_eq!(desa_occ_all["data"]["unlisted_visitors_count"], 2);
+
+    // 2. Volunteer with grant (site_shared + op_rt01 + RT01):
+    //    - with operation_id=op_rt01 -> 200 OK, occupancy=1, visitors=1
+    //    - WITHOUT operation_id -> 200 OK, ONLY op_rt01's occupancy=1, visitors=1 (NEVER leaks op_rt03_open!)
+    //    - with operation_id=op_rt03_open -> 403 FORBIDDEN!
+    let (st, v1_occ_op1) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational&operation_id={op_rt01}"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol op1 occupancy: {v1_occ_op1}");
+    assert_eq!(v1_occ_op1["data"]["verified_occupancy"], 1);
+    assert_eq!(v1_occ_op1["data"]["unlisted_visitors_count"], 1);
+
+    let (st, v1_occ_no_op) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "vol op1 occupancy without op_id: {v1_occ_no_op}"
+    );
+    assert_eq!(
+        v1_occ_no_op["data"]["verified_occupancy"], 1,
+        "must not leak op_rt03_open occupancy on shared site"
+    );
+    assert_eq!(
+        v1_occ_no_op["data"]["unlisted_visitors_count"], 1,
+        "must not leak op_rt03_open visitors on shared site"
+    );
+    assert_eq!(v1_occ_no_op["data"]["historical_arrivals_count"], 1);
+
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/sites/{site_shared}/occupancy?mode=operational&operation_id={op_rt03_open}"
+        ),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "op1 grant must be forbidden from op_rt03_open occupancy"
+    );
+
+    // list_sites for sh_vol_op1: active_stays_warning on site_shared is 1 (not 2!), and 0 on site_pub!
+    let (st, v1_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v1_s_arr = v1_sites["data"].as_array().unwrap();
+    let v1_shared_dto = v1_s_arr
+        .iter()
+        .find(|s| s["id"] == site_shared.to_string())
+        .unwrap();
+    assert_eq!(v1_shared_dto["active_stays_warning"], 1);
+    let v1_pub_dto = v1_s_arr
+        .iter()
+        .find(|s| s["id"] == site_pub.to_string())
+        .unwrap();
+    assert_eq!(
+        v1_pub_dto["active_stays_warning"], 0,
+        "public site visibility must not expose unauthorized occupancy warning"
+    );
+
+    // 3. Mismatched AND-grant (site_shared + op_rt01 + RT03) -> site_id match alone MUST NOT bypass area dimension!
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_bad_dim"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, bad_dim_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational&public_visible=false",
+        Some(&toks["sh_vol_bad_dim"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bad_dim_sites["data"].as_array().unwrap().len(), 0);
+
+    // 4. Task-only volunteer (no staff_grants) requesting occupancy with or without operation_id -> 403 FORBIDDEN!
+    for url in [
+        format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        format!("/api/v1/sites/{site_shared}/occupancy?mode=operational&operation_id={op_rt01}"),
+    ] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            &url,
+            Some(&toks["sh_vol_task_only"]),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "task-only volunteer must not read site occupancy aggregate: {url}"
+        );
+    }
+    let (st, task_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(&toks["sh_vol_task_only"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ts_shared = task_sites["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == site_shared.to_string())
+        .expect("task-only volunteer sees site location metadata");
+    assert_eq!(
+        ts_shared["active_stays_warning"], 0,
+        "task-only volunteer must not receive site occupancy warning"
+    );
+
+    // 5. Mixed-RT operation (op_mix: RT01 + RT03 targets, site_mix_rt01 + site_mix_rt03):
+    //    RT01 coordinator must only see RT01 target counts (1) and site_mix_rt01 (not site_mix_rt03)!
+    let (st, desa_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let desa_mix = desa_ops["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == op_mix.to_string())
+        .unwrap();
+    assert_eq!(desa_mix["initial_targets_count"], 2);
+    assert_eq!(desa_mix["active_targets_count"], 2);
+    assert_eq!(desa_mix["site_ids"].as_array().unwrap().len(), 2);
+
+    let (st, rt01_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(&toks["sh_rt01"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt01_mix = rt01_ops["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == op_mix.to_string())
+        .expect("RT01 sees mixed op metadata");
+    assert_eq!(
+        rt01_mix["initial_targets_count"], 1,
+        "RT01 must not see RT03 target count in OperationDto"
+    );
+    assert_eq!(rt01_mix["active_targets_count"], 1);
+    let rt01_mix_sites: Vec<String> = rt01_mix["site_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rt01_mix_sites, vec![site_mix_rt01.to_string()]);
+
+    // 6. Operational map when OPEN operation (op_rt03_open) is outside RT01 / sh_vol_op1 scope:
+    //    must return operation_id = null, area_aggregates = [], and 0 marker occupancy/visitors (never cross-op fallback!)
+    for (lbl, tok) in [
+        ("rt01", toks["sh_rt01"].as_str()),
+        ("vol_op1", toks["sh_vol_op1"].as_str()),
+    ] {
+        let (st, mp) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/map/operational?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{lbl} map: {mp}");
+        assert!(
+            mp["data"]["operation_id"].is_null(),
+            "{lbl} must not bind out-of-scope OPEN op_rt03_open"
+        );
+        assert_eq!(mp["data"]["area_aggregates"].as_array().unwrap().len(), 0);
+        for marker in mp["data"]["sites"].as_array().unwrap() {
+            assert_eq!(
+                marker["verified_occupancy"], 0,
+                "{lbl} map marker must not fall back to cross-op occupancy: {marker}"
+            );
+            assert_eq!(
+                marker["unlisted_visitors_count"], 0,
+                "{lbl} map marker must not fall back to cross-op visitors: {marker}"
+            );
+        }
+    }
+
+    temp.cleanup().await;
+}

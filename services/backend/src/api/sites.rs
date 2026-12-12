@@ -13,7 +13,7 @@ use crate::{
         cycles::{append_scoped_change_tx, format_utc, parse_cycle_mode, ScopedChangeLogEntry},
         envelope::{wrap_response, ApiEnvelope},
         public::{DataEnvelope, EnvelopeMeta},
-        scope::can_read_site,
+        scope::{can_read_site, can_read_site_in_op, compute_scoped_site_occupancy},
     },
     app_state::AppState,
     error::AppError,
@@ -229,8 +229,9 @@ async fn has_site_read_authority(
     member: &ActiveMember,
     mode: &str,
     site_id: Uuid,
+    op_context: Option<Uuid>,
 ) -> Result<bool, AppError> {
-    can_read_site(&state.db, member, mode, site_id, true).await
+    can_read_site_in_op(&state.db, member, mode, site_id, op_context, true).await
 }
 
 async fn load_site_row(
@@ -363,30 +364,17 @@ pub async fn list_sites(
     .fetch_all(&state.db)
     .await?;
 
+    let mut conn = state.db.acquire().await?;
     let mut out = Vec::with_capacity(rows.len().min(limit));
     for row in rows {
-        if !can_read_site(&state.db, &member, mode, row.id, false).await? {
+        if !can_read_site(&mut *conn, &member, mode, row.id, false).await? {
             continue;
         }
-        // Separate active shelter stay count strictly by `mode` (operational vs drill).
-        let active_stays: i64 = sqlx::query_scalar(
-            r#"
-            SELECT COUNT(*)::BIGINT
-            FROM shelter_stays ss
-            JOIN operations op
-              ON op.community_id = ss.community_id AND op.id = ss.operation_id
-            WHERE ss.community_id = $1
-              AND ss.site_id = $2
-              AND ss.checked_out_at IS NULL
-              AND op.mode = $3
-            "#,
-        )
-        .bind(member.community_id)
-        .bind(row.id)
-        .bind(mode)
-        .fetch_one(&state.db)
-        .await?;
-        out.push(row.to_dto(active_stays));
+        // Only compute occupancy warning within the caller's authorized private site/operation/area scope.
+        // Public visibility or task-only location lookup never authorizes site-wide occupancy counts.
+        let scoped_metrics =
+            compute_scoped_site_occupancy(&mut conn, &member, mode, row.id, None).await?;
+        out.push(row.to_dto(scoped_metrics.active_total_stays));
         if out.len() >= limit {
             break;
         }
@@ -799,84 +787,33 @@ pub async fn get_site_occupancy(
     Query(query): Query<OccupancyQuery>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<SiteOccupancyDto>>), AppError> {
     let mode = parse_cycle_mode(query.mode.as_deref())?;
-    if !has_site_read_authority(&state, &member, mode, site_id).await? {
+    if !has_site_read_authority(&state, &member, mode, site_id, query.operation_id).await? {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Tidak berwenang melihat okupansi rinci posko ini.".to_string(),
         ));
     }
 
+    let mut conn = state.db.acquire().await?;
     let site_row = sqlx::query_as::<_, SiteOccupancyMetaRow>(
         "SELECT label, kind, state, capacity, reviewed_at, source FROM sites WHERE community_id = $1 AND id = $2",
     )
     .bind(member.community_id)
     .bind(site_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let Some(site_meta) = site_row else {
         return Err(AppError::NotFound);
     };
 
-    // Active undisputed stays vs conflict-disputed stays (isolated per mode and optional operation_id)
-    let (verified_occupancy, disputed_occupancy): (i64, i64) = sqlx::query_as(
-        r#"
-        SELECT
-            COUNT(*) FILTER (WHERE ss.checked_out_at IS NULL AND COALESCE(pos.conflict, FALSE) = FALSE)::BIGINT,
-            COUNT(*) FILTER (WHERE ss.checked_out_at IS NULL AND COALESCE(pos.conflict, FALSE) = TRUE)::BIGINT
-        FROM shelter_stays ss
-        JOIN operations op ON op.community_id = ss.community_id AND op.id = ss.operation_id
-        LEFT JOIN person_operation_state pos
-          ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
-        WHERE ss.community_id = $1
-          AND ss.site_id = $2
-          AND op.mode = $3
-          AND ($4::UUID IS NULL OR ss.operation_id = $4)
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(site_id)
-    .bind(mode)
-    .bind(query.operation_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    let historical_arrivals_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)::BIGINT
-        FROM shelter_stays ss
-        JOIN operations op ON op.community_id = ss.community_id AND op.id = ss.operation_id
-        WHERE ss.community_id = $1
-          AND ss.site_id = $2
-          AND op.mode = $3
-          AND ($4::UUID IS NULL OR ss.operation_id = $4)
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(site_id)
-    .bind(mode)
-    .bind(query.operation_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    let unlisted_visitors_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)::BIGINT
-        FROM visitors v
-        LEFT JOIN operations op ON op.community_id = v.community_id AND op.id = v.operation_id
-        WHERE v.community_id = $1
-          AND v.site_id = $2
-          AND v.status = 'UNMATCHED'
-          AND COALESCE(op.mode, 'operational') = $3
-          AND ($4::UUID IS NULL OR v.operation_id = $4)
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(site_id)
-    .bind(mode)
-    .bind(query.operation_id)
-    .fetch_one(&state.db)
-    .await?;
+    let metrics =
+        compute_scoped_site_occupancy(&mut conn, &member, mode, site_id, query.operation_id)
+            .await?;
+    let verified_occupancy = metrics.verified_occupancy;
+    let disputed_occupancy = metrics.disputed_occupancy;
+    let historical_arrivals_count = metrics.historical_arrivals_count;
+    let unlisted_visitors_count = metrics.unlisted_visitors_count;
 
     Ok((
         StatusCode::OK,

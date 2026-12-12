@@ -11,6 +11,7 @@ use crate::{
     api::{
         cycles::{format_utc, parse_cycle_mode},
         envelope::{wrap_response, ApiEnvelope},
+        scope::{can_read_operation, can_read_visitor},
     },
     app_state::AppState,
     error::AppError,
@@ -376,21 +377,36 @@ pub async fn get_dashboard(
         .bind(member.community_id)
         .bind(mode)
         .fetch_optional(&state.db)
-        .await?;
-        Some(found.ok_or(AppError::NotFound)?)
+        .await?
+        .ok_or(AppError::NotFound)?;
+        if !can_read_operation(&state.db, &member, mode, found.id).await? {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak berwenang melihat dashboard operasi ini.".to_string(),
+            ));
+        }
+        Some(found)
     } else {
-        sqlx::query_as::<_, OperationMetaRow>(
+        let candidates = sqlx::query_as::<_, OperationMetaRow>(
             r#"
             SELECT id, status, version, authority_ref, opened_at
             FROM operations
             WHERE community_id = $1 AND mode = $2 AND status = 'OPEN'
-            LIMIT 1
+            ORDER BY opened_at DESC NULLS LAST, created_at DESC, id ASC
             "#,
         )
         .bind(member.community_id)
         .bind(mode)
-        .fetch_optional(&state.db)
-        .await?
+        .fetch_all(&state.db)
+        .await?;
+        let mut matched = None;
+        for cand in candidates {
+            if can_read_operation(&state.db, &member, mode, cand.id).await? {
+                matched = Some(cand);
+                break;
+            }
+        }
+        matched
     };
 
     let operation = match op_row {
@@ -422,19 +438,82 @@ pub async fn get_dashboard(
             .fetch_one(&state.db)
             .await?;
 
-            let unlisted_visitors: i64 = sqlx::query_scalar(
-                r#"
-                SELECT COUNT(*)::BIGINT
-                FROM visitors
-                WHERE community_id = $1
-                  AND operation_id = $2
-                  AND status = 'UNMATCHED'
-                "#,
-            )
-            .bind(member.community_id)
-            .bind(op.id)
-            .fetch_one(&state.db)
-            .await?;
+            let unlisted_visitors: i64 = if member.is_desa_coordinator()
+                && effective_area_id.is_none()
+            {
+                sqlx::query_scalar(
+                    r#"
+                    SELECT COUNT(*)::BIGINT
+                    FROM visitors
+                    WHERE community_id = $1
+                      AND operation_id = $2
+                      AND status = 'UNMATCHED'
+                    "#,
+                )
+                .bind(member.community_id)
+                .bind(op.id)
+                .fetch_one(&state.db)
+                .await?
+            } else if member.is_desa_coordinator() {
+                sqlx::query_scalar(
+                    r#"
+                    SELECT COUNT(*)::BIGINT
+                    FROM visitors v
+                    WHERE v.community_id = $1
+                      AND v.operation_id = $2
+                      AND v.status = 'UNMATCHED'
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM shelter_stays ss
+                              JOIN operation_targets ot
+                                ON ot.community_id = ss.community_id
+                               AND ot.operation_id = ss.operation_id
+                               AND ot.resident_id = ss.resident_id
+                              WHERE ss.community_id = v.community_id
+                                AND ss.operation_id = v.operation_id
+                                AND ss.site_id = v.site_id
+                                AND ot.area_id_snapshot = $3
+                          )
+                          OR (
+                              EXISTS (
+                                  SELECT 1 FROM operation_targets ot
+                                  WHERE ot.community_id = v.community_id
+                                    AND ot.operation_id = v.operation_id
+                                    AND ot.area_id_snapshot = $3
+                                    AND ot.excluded_at IS NULL
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM operation_targets ot2
+                                  WHERE ot2.community_id = v.community_id
+                                    AND ot2.operation_id = v.operation_id
+                                    AND ot2.area_id_snapshot <> $3
+                                    AND ot2.excluded_at IS NULL
+                              )
+                          )
+                      )
+                    "#,
+                )
+                .bind(member.community_id)
+                .bind(op.id)
+                .bind(effective_area_id)
+                .fetch_one(&state.db)
+                .await?
+            } else {
+                let candidate_vids: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM visitors WHERE community_id = $1 AND operation_id = $2 AND status = 'UNMATCHED'",
+                )
+                .bind(member.community_id)
+                .bind(op.id)
+                .fetch_all(&state.db)
+                .await?;
+                let mut cnt = 0_i64;
+                for vid in candidate_vids {
+                    if can_read_visitor(&state.db, &member, mode, vid).await? {
+                        cnt += 1;
+                    }
+                }
+                cnt
+            };
 
             Some(OperationDashboardSection {
                 id: op.id,

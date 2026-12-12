@@ -19,7 +19,8 @@ use crate::{
         envelope::{wrap_response, ApiEnvelope},
         recovery::carryover_unresolved_help_on_close_tx,
         scope::{
-            can_read_operation, can_read_site, can_read_visitor, has_any_visitor_endpoint_scope,
+            can_read_operation, can_read_site, can_read_site_in_op, can_read_visitor,
+            compute_scoped_site_occupancy, has_any_visitor_endpoint_scope,
             has_operational_map_authority,
         },
     },
@@ -213,7 +214,19 @@ pub struct MapAreaAggregateDto {
     pub conflicts: i64,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, sqlx::FromRow)]
+struct MapSiteMetaRow {
+    site_id: Uuid,
+    label: String,
+    kind: String,
+    state: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    coords_verified: bool,
+    capacity: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct MapSiteMarkerDto {
     pub site_id: Uuid,
     pub label: String,
@@ -285,28 +298,104 @@ async fn has_op_read_authority(
 
 async fn hydrate_operation_dto(
     conn: &mut sqlx::PgConnection,
+    member: &ActiveMember,
     row: OperationRow,
     preserved_open_help_requests: Option<i64>,
 ) -> Result<OperationDto, AppError> {
+    let is_desa_coord = member.is_desa_coordinator();
+    let rt_area_id = if member.is_rt_coordinator() {
+        member.area_id
+    } else {
+        None
+    };
+    let is_volunteer = member.role == "volunteer";
+
     let (initial_targets_count, active_targets_count): (i64, i64) = sqlx::query_as(
         r#"
         SELECT
-            COUNT(*) FILTER (WHERE in_initial_snapshot)::BIGINT,
-            COUNT(*) FILTER (WHERE excluded_at IS NULL)::BIGINT
-        FROM operation_targets
-        WHERE operation_id = $1
+            COUNT(*) FILTER (WHERE ot.in_initial_snapshot)::BIGINT,
+            COUNT(*) FILTER (WHERE ot.excluded_at IS NULL)::BIGINT
+        FROM operation_targets ot
+        WHERE ot.community_id = $1
+          AND ot.operation_id = $2
+          AND (
+              $3::BOOL
+              OR ($4::UUID IS NOT NULL AND ot.area_id_snapshot = $4)
+              OR (
+                  ($4::UUID IS NOT NULL OR $5::BOOL)
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM staff_grants g
+                          WHERE g.community_id = ot.community_id
+                            AND g.membership_id = $6
+                            AND g.mode = $7
+                            AND g.revoked_at IS NULL
+                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND g.capability IN (
+                                'manage_operation',
+                                'verify_whereabouts',
+                                'manage_sites',
+                                'manage_recovery',
+                                'review_conflict'
+                            )
+                            AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
+                            AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
+                            AND (
+                                g.site_id IS NULL
+                                OR EXISTS (
+                                    SELECT 1 FROM shelter_stays ss
+                                    WHERE ss.community_id = ot.community_id
+                                      AND ss.operation_id = ot.operation_id
+                                      AND ss.resident_id = ot.resident_id
+                                      AND ss.site_id = g.site_id
+                                )
+                            )
+                      )
+                      OR (
+                          $5::BOOL
+                          AND EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = ot.community_id
+                                AND t.mode = $7
+                                AND t.operation_id = ot.operation_id
+                                AND t.assignee_membership_id = $6
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                AND (t.resident_id = ot.resident_id OR t.household_id = ot.household_id_snapshot)
+                          )
+                      )
+                  )
+              )
+          )
         "#,
     )
+    .bind(row.community_id)
     .bind(row.id)
+    .bind(is_desa_coord)
+    .bind(rt_area_id)
+    .bind(is_volunteer)
+    .bind(member.membership_id)
+    .bind(&row.mode)
     .fetch_one(&mut *conn)
     .await?;
 
-    let site_ids: Vec<Uuid> = sqlx::query_scalar(
+    let candidate_site_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT site_id FROM operation_sites WHERE operation_id = $1 ORDER BY site_id",
     )
     .bind(row.id)
     .fetch_all(&mut *conn)
     .await?;
+
+    let site_ids = if is_desa_coord {
+        candidate_site_ids
+    } else {
+        let mut visible = Vec::with_capacity(candidate_site_ids.len());
+        for sid in candidate_site_ids {
+            if can_read_site_in_op(&mut *conn, member, &row.mode, sid, Some(row.id), false).await? {
+                visible.push(sid);
+            }
+        }
+        visible
+    };
 
     Ok(OperationDto {
         id: row.id,
@@ -375,7 +464,7 @@ pub async fn list_operations(
     let mut dtos = Vec::with_capacity(rows.len().min(limit));
     for row in rows {
         if has_op_read_authority(&state, &member, &row.mode, row.id).await? {
-            dtos.push(hydrate_operation_dto(&mut conn, row, None).await?);
+            dtos.push(hydrate_operation_dto(&mut conn, &member, row, None).await?);
             if dtos.len() >= limit {
                 break;
             }
@@ -589,7 +678,7 @@ pub async fn create_operation(
     .execute(&mut *tx)
     .await?;
 
-    let dto = hydrate_operation_dto(&mut tx, op_row, None).await?;
+    let dto = hydrate_operation_dto(&mut tx, &member, op_row, None).await?;
     tx.commit().await?;
     state.notify_invalidate(member.community_id, mode, seq, "operation", None);
 
@@ -741,7 +830,7 @@ pub async fn open_operation(
     .execute(&mut *tx)
     .await?;
 
-    let dto = hydrate_operation_dto(&mut tx, updated, None).await?;
+    let dto = hydrate_operation_dto(&mut tx, &member, updated, None).await?;
     tx.commit().await?;
     state.notify_invalidate(member.community_id, &op_mode, seq, "operation", None);
 
@@ -956,7 +1045,7 @@ pub async fn amend_operation_targets(
     .execute(&mut *tx)
     .await?;
 
-    let dto = hydrate_operation_dto(&mut tx, updated, None).await?;
+    let dto = hydrate_operation_dto(&mut tx, &member, updated, None).await?;
     tx.commit().await?;
     state.notify_invalidate(member.community_id, &op_mode, seq, "operation", None);
 
@@ -1110,7 +1199,7 @@ pub async fn close_operation(
     .execute(&mut *tx)
     .await?;
 
-    let dto = hydrate_operation_dto(&mut tx, updated, Some(open_help_requests)).await?;
+    let dto = hydrate_operation_dto(&mut tx, &member, updated, Some(open_help_requests)).await?;
     tx.commit().await?;
     state.notify_invalidate(member.community_id, &op_mode, seq, "operation", None);
 
@@ -1961,6 +2050,7 @@ pub async fn get_operational_map(
     }
 
     let mode = parse_cycle_mode(query.mode.as_deref())?;
+    let mut conn = state.db.acquire().await?;
     let requested_op_id = query.operation_id;
     let active_op_id = match requested_op_id {
         Some(id) => {
@@ -1970,12 +2060,12 @@ pub async fn get_operational_map(
             .bind(member.community_id)
             .bind(mode)
             .bind(id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *conn)
             .await?;
             if !exists {
                 return Err(AppError::NotFound);
             }
-            if !can_read_operation(&state.db, &member, mode, id).await? {
+            if !can_read_operation(&mut *conn, &member, mode, id).await? {
                 return Err(AppError::Forbidden(
                     "FORBIDDEN",
                     "Tidak berwenang melihat peta operasional untuk operasi ini.".to_string(),
@@ -1984,21 +2074,32 @@ pub async fn get_operational_map(
             Some(id)
         }
         None => {
-            let candidate: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM operations WHERE community_id = $1 AND mode = $2 AND status = 'OPEN' LIMIT 1",
+            let candidates: Vec<Uuid> = sqlx::query_scalar(
+                r#"
+                SELECT id
+                FROM operations
+                WHERE community_id = $1
+                  AND mode = $2
+                  AND status = 'OPEN'
+                ORDER BY opened_at DESC NULLS LAST, created_at DESC, id ASC
+                "#,
             )
             .bind(member.community_id)
             .bind(mode)
-            .fetch_optional(&state.db)
+            .fetch_all(&mut *conn)
             .await?;
-            match candidate {
-                Some(id) if can_read_operation(&state.db, &member, mode, id).await? => Some(id),
-                _ => None,
+            let mut matched = None;
+            for cid in candidates {
+                if can_read_operation(&mut *conn, &member, mode, cid).await? {
+                    matched = Some(cid);
+                    break;
+                }
             }
+            matched
         }
     };
 
-    if !has_operational_map_authority(&state.db, &member, mode, requested_op_id).await? {
+    if !has_operational_map_authority(&mut *conn, &member, mode, requested_op_id).await? {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Tidak memiliki otoritas atau grant aktif untuk melihat peta operasional.".to_string(),
@@ -2093,13 +2194,13 @@ pub async fn get_operational_map(
         .bind(is_volunteer)
         .bind(member.membership_id)
         .bind(mode)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *conn)
         .await?
     } else {
         Vec::new()
     };
 
-    let candidate_sites = sqlx::query_as::<_, MapSiteMarkerDto>(
+    let candidate_sites = sqlx::query_as::<_, MapSiteMetaRow>(
         r#"
         SELECT
             s.id AS site_id,
@@ -2109,46 +2210,56 @@ pub async fn get_operational_map(
             s.latitude AS lat,
             s.longitude AS lon,
             s.coords_verified,
-            s.capacity,
-            COALESCE((
-                SELECT COUNT(*)::BIGINT
-                FROM shelter_stays ss
-                JOIN operations op ON op.community_id = ss.community_id AND op.id = ss.operation_id
-                LEFT JOIN person_operation_state pos
-                  ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
-                WHERE ss.community_id = s.community_id
-                  AND ss.site_id = s.id
-                  AND ss.checked_out_at IS NULL
-                  AND COALESCE(pos.conflict, FALSE) = FALSE
-                  AND op.mode = $2
-                  AND ($3::UUID IS NULL OR ss.operation_id = $3)
-            ), 0) AS verified_occupancy,
-            COALESCE((
-                SELECT COUNT(*)::BIGINT
-                FROM visitors v
-                LEFT JOIN operations op ON op.community_id = v.community_id AND op.id = v.operation_id
-                WHERE v.community_id = s.community_id
-                  AND v.site_id = s.id
-                  AND v.status = 'UNMATCHED'
-                  AND COALESCE(op.mode, 'operational') = $2
-                  AND ($3::UUID IS NULL OR v.operation_id = $3)
-            ), 0) AS unlisted_visitors_count
+            s.capacity
         FROM sites s
         WHERE s.community_id = $1
-        ORDER BY s.label ASC
+        ORDER BY s.label ASC, s.id ASC
         "#,
     )
     .bind(member.community_id)
-    .bind(mode)
-    .bind(active_op_id)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *conn)
     .await?;
 
     let mut sites = Vec::with_capacity(candidate_sites.len());
     for site in candidate_sites {
-        if can_read_site(&state.db, &member, mode, site.site_id, false).await? {
-            sites.push(site);
+        let visible = match active_op_id {
+            Some(op_id) => {
+                can_read_site_in_op(&mut *conn, &member, mode, site.site_id, Some(op_id), false)
+                    .await?
+            }
+            None => can_read_site(&mut *conn, &member, mode, site.site_id, false).await?,
+        };
+        if !visible {
+            continue;
         }
+        // When no accessible OPEN operation exists (`active_op_id == None`), never fall back to
+        // mode-wide cross-operation occupancy/visitor aggregates.
+        let (verified_occupancy, unlisted_visitors_count) = match active_op_id {
+            Some(op_id) => {
+                let metrics = compute_scoped_site_occupancy(
+                    &mut conn,
+                    &member,
+                    mode,
+                    site.site_id,
+                    Some(op_id),
+                )
+                .await?;
+                (metrics.verified_occupancy, metrics.unlisted_visitors_count)
+            }
+            None => (0, 0),
+        };
+        sites.push(MapSiteMarkerDto {
+            site_id: site.site_id,
+            label: site.label,
+            kind: site.kind,
+            state: site.state,
+            lat: site.lat,
+            lon: site.lon,
+            coords_verified: site.coords_verified,
+            capacity: site.capacity,
+            verified_occupancy,
+            unlisted_visitors_count,
+        });
     }
 
     Ok((
