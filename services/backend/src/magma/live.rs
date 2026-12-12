@@ -450,16 +450,21 @@ impl LiveMagmaClient {
         }
         let failed_window_start = failed_window_start.unwrap_or(now);
 
+        let prev_successful_login_at = state.last_successful_login_at;
+
         // Claim the attempt slot conservatively & durably BEFORE sending the HTTP request.
-        // We increment `failed_login_count` and persist `next_login_attempt_at` upfront so
-        // ambiguous outcomes (transport timeout, connection reset, malformed JSON, or process crash)
-        // still consume the 10/hour failure budget and enforce retry backoff. Only a confirmed
-        // `200` with valid `expired_at` resets the budget and sets `last_successful_login_at`.
+        // We persist BOTH `failed_login_count + 1` / retry backoff AND a conservative
+        // `last_successful_login_at = now` upfront: if the process crashes or hits an ambiguous
+        // outcome (timeout/reset after send or malformed HTTP 200 body) where upstream may have
+        // issued a token, the 1/hour cooldown is already durably enforced in PostgreSQL.
+        // Definite non-issuing failures (connect refused, 3xx, 401, 403, 429, 5xx) restore
+        // `last_successful_login_at` to `prev_successful_login_at`.
         sqlx::query(
             r#"
             UPDATE upstream_token_state
             SET last_login_attempt_at = $2,
                 last_login_result = 'in_progress',
+                last_successful_login_at = $2,
                 failed_login_window_start = $3,
                 failed_login_count = $4,
                 next_login_attempt_at = $5
@@ -489,9 +494,25 @@ impl LiveMagmaClient {
         {
             Ok(resp) => resp,
             Err(e) => {
+                let is_connect = e.is_connect();
                 let sanitized = e.without_url();
-                self.record_login_failure(pool, now, "transport_error", false, None)
+                if is_connect {
+                    // Definite pre-request failure (e.g. connection refused): restore previous
+                    // `last_successful_login_at` so the 10/hour retry budget remains usable.
+                    self.record_login_failure(
+                        pool,
+                        "transport_connect_error",
+                        false,
+                        None,
+                        Some(prev_successful_login_at),
+                    )
                     .await?;
+                } else {
+                    // Ambiguous transport error (timeout/reset after send): upstream may have
+                    // issued a token, so retain the conservative 1-hour cooldown.
+                    self.record_login_failure(pool, "transport_ambiguous", false, None, None)
+                        .await?;
+                }
                 return Err(LiveSyncError::UpstreamHttp(format!(
                     "login request transport failed: {sanitized}"
                 )));
@@ -500,21 +521,39 @@ impl LiveMagmaClient {
 
         let status = resp.status();
         if status.is_redirection() {
-            self.record_login_failure(pool, now, "redirect_rejected", false, None)
-                .await?;
+            self.record_login_failure(
+                pool,
+                "redirect_rejected",
+                false,
+                None,
+                Some(prev_successful_login_at),
+            )
+            .await?;
             return Err(LiveSyncError::UpstreamHttp(format!(
                 "login upstream redirect rejected (HTTP {})",
                 status.as_u16()
             )));
         }
         if status == StatusCode::UNAUTHORIZED {
-            self.record_login_failure(pool, now, "401_invalid_credentials", false, None)
-                .await?;
+            self.record_login_failure(
+                pool,
+                "401_invalid_credentials",
+                false,
+                None,
+                Some(prev_successful_login_at),
+            )
+            .await?;
             return Err(LiveSyncError::AuthRejected(401));
         }
         if status == StatusCode::FORBIDDEN {
-            self.record_login_failure(pool, now, "403_disabled_or_expired", true, None)
-                .await?;
+            self.record_login_failure(
+                pool,
+                "403_disabled_or_expired",
+                true,
+                None,
+                Some(prev_successful_login_at),
+            )
+            .await?;
             return Err(LiveSyncError::CredentialDisabled);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
@@ -522,10 +561,10 @@ impl LiveMagmaClient {
                 parse_retry_after(resp.headers()).unwrap_or(MIN_LOGIN_INTERVAL_SECONDS);
             self.record_login_failure(
                 pool,
-                now,
                 "429_rate_limited",
                 false,
                 Some(now + time::Duration::seconds(retry_after.max(1))),
+                Some(prev_successful_login_at),
             )
             .await?;
             return Err(LiveSyncError::RateLimited {
@@ -534,8 +573,14 @@ impl LiveMagmaClient {
         }
         if !status.is_success() {
             let code_label = format!("http_{}", status.as_u16());
-            self.record_login_failure(pool, now, &code_label, false, None)
-                .await?;
+            self.record_login_failure(
+                pool,
+                &code_label,
+                false,
+                None,
+                Some(prev_successful_login_at),
+            )
+            .await?;
             return Err(LiveSyncError::UpstreamHttp(format!(
                 "login returned HTTP {}",
                 status.as_u16()
@@ -545,7 +590,9 @@ impl LiveMagmaClient {
         let body: MagmaLoginResponse = match resp.json().await {
             Ok(parsed) => parsed,
             Err(e) => {
-                self.record_login_failure(pool, now, "invalid_login_json", false, None)
+                // HTTP 200 with malformed JSON is ambiguous (upstream may have issued a token):
+                // keep the conservative 1-hour cooldown (`restore_successful_at = None`).
+                self.record_login_failure(pool, "invalid_login_json", false, None, None)
                     .await?;
                 return Err(LiveSyncError::UpstreamParse(format!("login body: {e}")));
             }
@@ -553,7 +600,7 @@ impl LiveMagmaClient {
 
         let token = body.token.trim().to_string();
         if token.is_empty() {
-            self.record_login_failure(pool, now, "empty_token", false, None)
+            self.record_login_failure(pool, "empty_token", false, None, None)
                 .await?;
             return Err(LiveSyncError::UpstreamParse(
                 "login response contained empty token".into(),
@@ -567,14 +614,14 @@ impl LiveMagmaClient {
             .filter(|s| !s.is_empty())
             .and_then(parse_magma_expired_at)
         else {
-            self.record_login_failure(pool, now, "invalid_expired_at", false, None)
+            self.record_login_failure(pool, "invalid_expired_at", false, None, None)
                 .await?;
             return Err(LiveSyncError::UpstreamParse(
                 "login response missing or invalid expired_at".into(),
             ));
         };
         if expired_at <= now {
-            self.record_login_failure(pool, now, "expired_token_received", false, None)
+            self.record_login_failure(pool, "expired_token_received", false, None, None)
                 .await?;
             return Err(LiveSyncError::AuthRejected(401));
         }
@@ -585,7 +632,7 @@ impl LiveMagmaClient {
         {
             Ok(formatted) => formatted,
             Err(e) => {
-                self.record_login_failure(pool, now, "invalid_expired_at", false, None)
+                self.record_login_failure(pool, "invalid_expired_at", false, None, None)
                     .await?;
                 return Err(LiveSyncError::UpstreamParse(format!(
                     "expired_at format: {e}"
@@ -602,7 +649,7 @@ impl LiveMagmaClient {
         ) {
             Ok(enc) => enc,
             Err(err) => {
-                self.record_login_failure(pool, now, "token_encrypt_error", false, None)
+                self.record_login_failure(pool, "token_encrypt_error", false, None, None)
                     .await?;
                 return Err(err);
             }
@@ -643,23 +690,32 @@ impl LiveMagmaClient {
         Ok(())
     }
 
-    // Records the non-success outcome label, optional credential disable, and optional
-    // longer Retry-After; `failed_login_count` and default backoff were already persisted
-    // conservatively when the attempt slot was claimed before the HTTP call.
+    // Records the non-success outcome label, optional credential disable, optional longer
+    // `Retry-After`, and (for definite non-issuing failures) restores `last_successful_login_at`
+    // to `prev`. For ambiguous outcomes (`restore_successful_at == None`), the conservative 1-hour
+    // cooldown written at pre-claim remains intact.
     async fn record_login_failure(
         &self,
         pool: &PgPool,
-        _at: OffsetDateTime,
         result: &str,
         disabled: bool,
         next_attempt_at: Option<OffsetDateTime>,
+        restore_successful_at: Option<Option<OffsetDateTime>>,
     ) -> Result<(), sqlx::Error> {
+        let (should_restore, restored_val) = match restore_successful_at {
+            Some(prev) => (true, prev),
+            None => (false, None),
+        };
         sqlx::query(
             r#"
             UPDATE upstream_token_state
             SET last_login_result = $2,
                 disabled = $3,
-                next_login_attempt_at = COALESCE($4, next_login_attempt_at)
+                next_login_attempt_at = COALESCE($4, next_login_attempt_at),
+                last_successful_login_at = CASE
+                    WHEN $5 THEN $6
+                    ELSE last_successful_login_at
+                END
             WHERE credential_fingerprint = $1
             "#,
         )
@@ -667,6 +723,8 @@ impl LiveMagmaClient {
         .bind(result)
         .bind(disabled)
         .bind(next_attempt_at)
+        .bind(should_restore)
+        .bind(restored_val)
         .execute(pool)
         .await?;
         Ok(())

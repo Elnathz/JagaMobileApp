@@ -933,6 +933,7 @@ async fn login_rejects_missing_invalid_or_expired_expiry_fail_closed() {
         sqlx::query(
             "UPDATE upstream_token_state
              SET last_login_attempt_at = NULL,
+                 last_successful_login_at = NULL,
                  next_login_attempt_at = NULL,
                  failed_login_window_start = NULL,
                  failed_login_count = 0",
@@ -1007,8 +1008,9 @@ async fn login_rejects_missing_invalid_or_expired_expiry_fail_closed() {
 }
 
 #[tokio::test]
-async fn transport_failure_and_malformed_json_consume_budget_and_cap_at_ten_per_hour() {
-    // 1. Transport error (closed local port) consumes failure budget + records transport_error + enforces 10/hour cap
+async fn definite_connect_failure_uses_budget_while_ambiguous_outcomes_enforce_one_hour_cooldown() {
+    // 1. Definite connect failure (closed local port, is_connect() == true) keeps the 10/hour
+    //    retry budget usable with 60s backoff and blocks the 11th attempt locally.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let closed_port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -1031,16 +1033,19 @@ async fn transport_failure_and_malformed_json_consume_budget_and_cap_at_ten_per_
             "attempt {i} expected transport UpstreamHttp, got {err:?}"
         );
     }
-    let (count1, res1): (i64, Option<String>) = sqlx::query_as(
-        "SELECT failed_login_count, last_login_result FROM upstream_token_state LIMIT 1",
+    let (count1, res1, succ1): (i64, Option<String>, Option<time::OffsetDateTime>) = sqlx::query_as(
+        "SELECT failed_login_count, last_login_result, last_successful_login_at FROM upstream_token_state LIMIT 1",
     )
     .fetch_one(&db1.pool)
     .await
     .unwrap();
     assert_eq!(count1, 10);
-    assert_eq!(res1.as_deref(), Some("transport_error"));
+    assert_eq!(res1.as_deref(), Some("transport_connect_error"));
+    assert!(
+        succ1.is_none(),
+        "definite connect error must not consume the 1/hour successful-login slot"
+    );
 
-    // 11th attempt within the same hour must fail locally before touching upstream
     let eleventh_err = client1
         .sync_once_at(&db1.pool, t0 + TimeDuration::seconds(10 * 65))
         .await
@@ -1051,7 +1056,9 @@ async fn transport_failure_and_malformed_json_consume_budget_and_cap_at_ten_per_
     ));
     db1.cleanup().await;
 
-    // 2. Malformed JSON body on login 200 consumes failure budget + records invalid_login_json + caps at 10 upstream calls
+    // 2. Ambiguous outcome: HTTP 200 with malformed JSON may have caused upstream to issue a
+    //    token, so it MUST enforce a conservative 1-hour cooldown (LoginCooldownActive) without
+    //    allowing 10 retries inside the hour.
     let db2 = TempDb::create().await;
     let mock_state = MockMagmaState::new();
     mock_state.login_status.store(2001, Ordering::SeqCst);
@@ -1060,37 +1067,79 @@ async fn transport_failure_and_malformed_json_consume_budget_and_cap_at_ten_per_
     let client2 = LiveMagmaClient::new(mock_live_config(base_url, 60, 5000), [0x92; 32])
         .expect("build client2");
 
-    for i in 0..10 {
-        let err = client2
-            .sync_once_at(&db2.pool, t0 + TimeDuration::seconds((i as i64) * 65))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, LiveSyncError::UpstreamParse(_)),
-            "attempt {i} expected UpstreamParse, got {err:?}"
-        );
-    }
-    let (count2, res2): (i64, Option<String>) = sqlx::query_as(
-        "SELECT failed_login_count, last_login_result FROM upstream_token_state LIMIT 1",
+    let first_err = client2.sync_once_at(&db2.pool, t0).await.unwrap_err();
+    assert!(matches!(first_err, LiveSyncError::UpstreamParse(_)));
+    let (count2, res2, succ2): (i64, Option<String>, Option<time::OffsetDateTime>) = sqlx::query_as(
+        "SELECT failed_login_count, last_login_result, last_successful_login_at FROM upstream_token_state LIMIT 1",
     )
     .fetch_one(&db2.pool)
     .await
     .unwrap();
-    assert_eq!(count2, 10);
+    assert_eq!(count2, 1);
     assert_eq!(res2.as_deref(), Some("invalid_login_json"));
-    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 10);
+    assert!(succ2.is_some());
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
 
-    // 11th attempt must be rejected locally without hitting mock_login
-    let eleventh_err2 = client2
-        .sync_once_at(&db2.pool, t0 + TimeDuration::seconds(10 * 65))
+    // Retry after 65s backoff MUST be rejected by conservative 1-hour cooldown (0 extra upstream calls)
+    let second_err = client2
+        .sync_once_at(&db2.pool, t0 + TimeDuration::seconds(65))
         .await
         .unwrap_err();
-    assert!(matches!(
-        eleventh_err2,
-        LiveSyncError::LoginFailureBudgetExhausted
-    ));
-    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 10);
+    assert!(
+        matches!(second_err, LiveSyncError::LoginCooldownActive),
+        "expected conservative 1h cooldown, got {second_err:?}"
+    );
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 1);
+
+    // After 61 minutes, upstream recovers and login succeeds cleanly
+    mock_state.login_status.store(200, Ordering::SeqCst);
+    let recovered = client2
+        .sync_once_at(&db2.pool, t0 + TimeDuration::minutes(61))
+        .await
+        .unwrap();
+    assert!(recovered.volcanoes_synced >= 1);
+    assert_eq!(mock_state.login_calls.load(Ordering::SeqCst), 2);
 
     server_handle.abort();
     db2.cleanup().await;
+
+    // 3. Ambiguous transport error after send (server drops connection mid-response without sending
+    //    HTTP status) MUST also retain the conservative 1-hour cooldown.
+    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_port = drop_listener.local_addr().unwrap().port();
+    let drop_calls = Arc::new(AtomicUsize::new(0));
+    let drop_calls_srv = drop_calls.clone();
+    let drop_handle = tokio::spawn(async move {
+        while let Ok((socket, _)) = drop_listener.accept().await {
+            drop_calls_srv.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+
+    let db3 = TempDb::create().await;
+    let client3 = LiveMagmaClient::new(
+        mock_live_config(format!("http://127.0.0.1:{drop_port}"), 60, 5000),
+        [0x93; 32],
+    )
+    .expect("build client3");
+    let drop_err = client3.sync_once_at(&db3.pool, t0).await.unwrap_err();
+    assert!(matches!(drop_err, LiveSyncError::UpstreamHttp(_)));
+    let (res3, succ3): (Option<String>, Option<time::OffsetDateTime>) = sqlx::query_as(
+        "SELECT last_login_result, last_successful_login_at FROM upstream_token_state LIMIT 1",
+    )
+    .fetch_one(&db3.pool)
+    .await
+    .unwrap();
+    assert_eq!(res3.as_deref(), Some("transport_ambiguous"));
+    assert!(succ3.is_some());
+
+    let retry_drop = client3
+        .sync_once_at(&db3.pool, t0 + TimeDuration::seconds(65))
+        .await
+        .unwrap_err();
+    assert!(matches!(retry_drop, LiveSyncError::LoginCooldownActive));
+    assert_eq!(drop_calls.load(Ordering::SeqCst), 1);
+
+    drop_handle.abort();
+    db3.cleanup().await;
 }
