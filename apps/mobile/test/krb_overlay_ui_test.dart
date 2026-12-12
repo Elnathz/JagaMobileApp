@@ -71,7 +71,9 @@ void main() {
         expect(find.text('Area rawan'), findsOneWidget);
         expect(find.text('Peta area rawan belum tersedia'), findsOneWidget);
         expect(
-          find.textContaining('terdampak aktivitas gunung api'),
+          find.text(
+            'Area di sekitar gunung api yang bisa terdampak abu, lahar, atau bahaya lain.',
+          ),
           findsOneWidget,
         );
         expect(find.textContaining('pmbgi:KRB_GA_2023_KSP'), findsNothing);
@@ -87,7 +89,8 @@ void main() {
         expect(find.byType(MarkerLayer), findsOneWidget);
         expect(find.text('Gunung Merapi'), findsWidgets);
 
-        // Open legend sheet from KRB banner -> shows unverified note, no fake classes
+        // Open legend sheet from KRB banner -> shows unverified note, no fake classes,
+        // and does not claim official map is displayed
         await tester.tap(
           find.byKey(const ValueKey('map-krb-open-legend-button')),
         );
@@ -102,7 +105,13 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Kawasan Rawan Bencana (KRB)'), findsOneWidget);
-        expect(find.text('Peta dari PVMBG, tahun 2023'), findsOneWidget);
+        expect(find.text('Peta dari PVMBG, tahun 2023'), findsNothing);
+        expect(
+          find.text(
+            'Mengacu pada peta KRB PVMBG tahun 2023 (belum ditampilkan)',
+          ),
+          findsOneWidget,
+        );
         expect(find.textContaining('pmbgi:KRB_GA_2023_KSP'), findsNothing);
         expect(find.text(krbOfficialDisclaimer), findsOneWidget);
 
@@ -151,7 +160,7 @@ void main() {
     );
 
     testWidgets(
-      'Controlled ready state renders overlay strictly underneath MarkerLayer and displays verified legend + separate timestamps',
+      'Fail-closed when ready with verified contract and legend but overlayLayerBuilder is null',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -159,6 +168,59 @@ void main() {
         addTearDown(controller.dispose);
 
         final config = KrbOverlayConfig(
+          title: 'KRB Gunung Api 2023',
+          state: KrbLayerState.ready,
+          deliveryContractVerified: true,
+          legendItems: const [
+            KrbLegendItem(
+              label: 'KRB III',
+              description: 'Zona uji',
+              swatchColor: Color(0xFFB91C1C),
+            ),
+          ],
+          overlayLayerBuilder: null,
+        );
+        expect(config.canRenderOverlay, isFalse);
+
+        await tester.pumpWidget(
+          _wrapMap(controller: controller, krbConfig: config),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('layer-krb-chip')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Peta KRB ditampilkan'), findsNothing);
+        expect(find.text('Peta KRB belum bisa ditampilkan'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('map-krb-overlay-layer')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('map-krb-open-legend-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Peta dari PVMBG, tahun 2023'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('legend-krb-inactive-note')),
+          findsOneWidget,
+        );
+        expect(find.text('KRB III'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Controlled ready state renders overlay strictly underneath MarkerLayer and displays layer name, matching swatch alpha, and timestamps',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+        final controller = AppController(repository: repo);
+        addTearDown(controller.dispose);
+
+        const swatch = Color(0xFFB91C1C);
+        final config = KrbOverlayConfig(
+          title: 'KRB Gunung Api 2023',
           state: KrbLayerState.ready,
           deliveryContractVerified: true,
           publishedAtUtc: DateTime.utc(2023, 6, 1, 0, 0),
@@ -167,7 +229,7 @@ void main() {
             KrbLegendItem(
               label: 'KRB III (Terverifikasi uji)',
               description: 'Kawasan berpotensi tinggi terlanda awan panas.',
-              swatchColor: Color(0xFFB91C1C),
+              swatchColor: swatch,
             ),
           ],
           overlayLayerBuilder: (_) =>
@@ -183,6 +245,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Peta KRB ditampilkan'), findsOneWidget);
+        expect(find.textContaining('KRB Gunung Api 2023'), findsOneWidget);
+        expect(find.text('Peta dari PVMBG, tahun 2023'), findsOneWidget);
         expect(find.textContaining('Terbit'), findsOneWidget);
         expect(find.textContaining('Diambil JAGA'), findsOneWidget);
         expect(
@@ -199,21 +263,33 @@ void main() {
         expect(krbIndex, greaterThanOrEqualTo(0));
         expect(markerIndex, greaterThan(krbIndex));
 
-        // Legend sheet renders verified legend item
+        final overlayOpacity = tester.widget<Opacity>(
+          find.byKey(const ValueKey('map-krb-overlay-layer')),
+        );
+        expect(overlayOpacity.opacity, krbOverlayOpacity);
+
+        // Legend sheet renders layer name, active attribution, and verified legend item
         await tester.tap(
           find.byKey(const ValueKey('map-krb-open-legend-button')),
         );
         await tester.pumpAndSettle();
+        expect(find.textContaining('KRB Gunung Api 2023'), findsWidgets);
+        expect(find.text('Peta dari PVMBG, tahun 2023'), findsWidgets);
         expect(find.text('KRB III (Terverifikasi uji)'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('legend-krb-unverified-note')),
           findsNothing,
         );
+        final swatchBox = tester.widget<Container>(
+          find.byKey(const ValueKey('legend-krb-swatch-0')),
+        );
+        final decoration = swatchBox.decoration! as BoxDecoration;
+        expect(decoration.color, swatch.withValues(alpha: krbOverlayOpacity));
       },
     );
 
     testWidgets(
-      'Loading, stale, error, and offline states fail soft without breaking markers or list fallback',
+      'Loading, stale, error, and offline states fail soft without breaking markers, preserve status in list mode, and hide active swatches on failure',
       (tester) async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -243,7 +319,11 @@ void main() {
               publishedAtUtc: DateTime.utc(2023, 6, 1, 0, 0),
               fetchedAtUtc: DateTime.utc(2026, 12, 10, 2, 0),
               legendItems: const [
-                KrbLegendItem(label: 'KRB II', description: 'Zona uji'),
+                KrbLegendItem(
+                  label: 'KRB II',
+                  description: 'Zona uji',
+                  swatchColor: Color(0xFFD97706),
+                ),
               ],
               overlayLayerBuilder: (_) => const SizedBox.expand(),
             ),
@@ -254,22 +334,50 @@ void main() {
         expect(find.textContaining('Terbit'), findsOneWidget);
         expect(find.textContaining('Diambil JAGA'), findsOneWidget);
 
-        // 3. Error + list fallback still works
+        // 3. Error with verified legend still hides active legend classes and surfaces errorDetail
         await tester.pumpWidget(
           _wrapMap(
             controller: controller,
-            krbConfig: const KrbOverlayConfig(state: KrbLayerState.error),
+            krbConfig: KrbOverlayConfig(
+              state: KrbLayerState.error,
+              deliveryContractVerified: true,
+              legendItems: const [
+                KrbLegendItem(
+                  label: 'KRB III',
+                  description: 'Zona uji',
+                  swatchColor: Color(0xFFB91C1C),
+                ),
+              ],
+              overlayLayerBuilder: (_) => const SizedBox.expand(),
+              errorDetail: 'Layanan peta sedang bermasalah.',
+            ),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.text('Peta KRB gagal dimuat'), findsOneWidget);
+        expect(
+          find.textContaining('Layanan peta sedang bermasalah.'),
+          findsOneWidget,
+        );
         expect(find.byType(MarkerLayer), findsOneWidget);
         expect(
           find.byKey(const ValueKey('map-krb-overlay-layer')),
           findsNothing,
         );
+        await tester.tap(
+          find.byKey(const ValueKey('map-krb-open-legend-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('legend-krb-inactive-note')),
+          findsOneWidget,
+        );
+        expect(find.text('Peta dari PVMBG, tahun 2023'), findsNothing);
+        expect(find.text('KRB III'), findsNothing);
+        Navigator.of(tester.element(find.text('Legenda Peta'))).pop();
+        await tester.pumpAndSettle();
 
-        // 4. Offline + switch to location list fallback works
+        // 4. Offline + switch to location list fallback preserves KRB banner and list
         await tester.pumpWidget(
           _wrapMap(
             controller: controller,
@@ -282,11 +390,23 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
         await tester.pumpAndSettle();
         expect(
+          find.byKey(const ValueKey('map-krb-status-banner')),
+          findsOneWidget,
+        );
+        expect(find.text('Tidak ada koneksi internet'), findsOneWidget);
+        expect(
           find.text('Lokasi belum diverifikasi untuk penggunaan lapangan'),
           findsWidgets,
         );
       },
     );
+
+    test('timestampLine rejects non-UTC DateTime inputs in debug/test', () {
+      final nonUtc = KrbOverlayConfig(
+        publishedAtUtc: DateTime(2026, 12, 11, 7, 0),
+      );
+      expect(() => nonUtc.timestampLine, throwsAssertionError);
+    });
 
     for (final isDark in [false, true]) {
       testWidgets(

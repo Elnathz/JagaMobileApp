@@ -7,6 +7,7 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/maps/geo_math.dart';
 import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import 'krb_overlay_ui.dart';
 
@@ -190,7 +191,8 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   detail:
                       'Lihat status resmi jika tersedia. Jarak ke gunung bukan ukuran keamanan.',
                 ),
-                const SizedBox(height: 6),
+                KrbLegendSection(config: widget.krbOverlayConfig),
+                const SizedBox(height: 10),
                 Text(
                   'Fasilitas Terverifikasi',
                   style: tt.labelLarge?.copyWith(color: c.primary),
@@ -216,7 +218,6 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   title: 'Fasilitas kesehatan & koordinasi',
                   detail: 'Ditampilkan hanya jika koordinat terverifikasi.',
                 ),
-                KrbLegendSection(config: widget.krbOverlayConfig),
                 const SizedBox(height: 8),
                 Text(jagaOfficialDisclaimer, style: tt.bodySmall),
               ],
@@ -427,17 +428,22 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
           ],
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          key: const ValueKey('map-krb-banner-slot'),
-          width: double.infinity,
+      ],
+      SizedBox(
+        key: const ValueKey('map-krb-banner-slot'),
+        width: double.infinity,
+        child: JagaAnimatedSwitcher(
           child: _showKrbLayer
               ? KrbOverlayStatusBanner(
+                  key: ValueKey(
+                    'map-krb-banner-${widget.krbOverlayConfig.state.name}',
+                  ),
                   config: widget.krbOverlayConfig,
                   onOpenLegend: () => _openLegend(context),
                 )
-              : const SizedBox.shrink(),
+              : const SizedBox.shrink(key: ValueKey('map-krb-banner-empty')),
         ),
-      ],
+      ),
       if (_lastLocationResult != null) ...[
         if (_lastLocationResult!.fallbackToManualSelection)
           Container(
@@ -594,7 +600,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                           widget.krbOverlayConfig.canRenderOverlay)
                         Opacity(
                           key: const ValueKey('map-krb-overlay-layer'),
-                          opacity: 0.62,
+                          opacity: krbOverlayOpacity,
                           child: widget.krbOverlayConfig.overlayLayerBuilder!(
                             context,
                           ),
