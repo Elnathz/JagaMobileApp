@@ -57,6 +57,14 @@ const _hintFrame = SseFrame(
   data: '{"kind":"changes_available"}',
 );
 
+Future<void> _waitForPull(bool Function() condition) async {
+  for (var attempt = 0; attempt < 100; attempt++) {
+    if (condition()) return;
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+  fail('Trailing pull did not start');
+}
+
 void main() {
   late _FakeTransport transport;
   late _CountingNotifier notifier;
@@ -64,6 +72,7 @@ void main() {
   late int connectedFalse;
   late int lockedCalls;
   late int pullCount;
+  late List<int> pullGenerations;
   late List<int> appliedPullIds;
   Completer<void>? pullGate;
   late Future<String?> Function() tokenReader;
@@ -77,6 +86,7 @@ void main() {
     connectedFalse = 0;
     lockedCalls = 0;
     pullCount = 0;
+    pullGenerations = <int>[];
     appliedPullIds = <int>[];
     pullGate = null;
     tokenReader = () async => 'token-123';
@@ -85,7 +95,8 @@ void main() {
       transport: transport,
       readAccessToken: () => tokenReader(),
       refreshAfterUnauthorized: () => refreshReader(),
-      onPull: (isCurrent) {
+      onPull: (generation, isCurrent) {
+        pullGenerations.add(generation);
         final pullId = ++pullCount;
         final pending = pullGate;
         if (pending == null) return Future<void>.value();
@@ -156,6 +167,33 @@ void main() {
     await settle();
   });
 
+  test('a hint during a pull is drained by a trailing pull', () async {
+    controller.setAuthenticated(true);
+    await settle();
+    final firstPull = Completer<void>();
+    pullGate = firstPull;
+
+    transport.emit(_hintFrame);
+    await settle();
+    expect(pullCount, 1);
+
+    transport.emit(_hintFrame);
+    await settle();
+    expect(
+      pullCount,
+      1,
+      reason: 'the in-flight pull is not duplicated immediately',
+    );
+
+    pullGate = null;
+    firstPull.complete();
+    await _waitForPull(() => pullCount == 2);
+    await settle();
+
+    expect(pullCount, 2);
+    expect(appliedPullIds, <int>[1]);
+  });
+
   test(
     'new session gets a separate pull while stale completion is fenced',
     () async {
@@ -187,6 +225,7 @@ void main() {
         2,
         reason: 'the new session must not join the old session pull',
       );
+      expect(pullGenerations[0], isNot(pullGenerations[1]));
 
       oldPull.complete();
       await settle();

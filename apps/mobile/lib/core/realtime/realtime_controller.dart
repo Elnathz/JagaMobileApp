@@ -16,7 +16,8 @@ import 'sse_transport.dart';
 /// - the server heartbeat is 20s; a stream idle for longer than
 ///   [heartbeatTimeout] is treated as dead and reconnected;
 /// - reconnect uses a jittered backoff (1/2/4/8/16/30s cap), reset on any frame;
-/// - a wake hint is generic and only triggers a single-flight pull;
+/// - a wake hint is generic and triggers a single-flight pull; hints that arrive
+///   during a pull cause one trailing pull so the last wake is not lost;
 /// - "connected" is announced only after the first server signal (a wake or a
 ///   comment heartbeat), never merely because the request was dispatched;
 /// - 401 -> exactly one refresh then reconnect; 403 -> lock and stop, no retry;
@@ -31,7 +32,8 @@ class RealtimeController {
     required SseTransport transport,
     required Future<String?> Function() readAccessToken,
     required Future<String> Function() refreshAfterUnauthorized,
-    required Future<void> Function(bool Function() isCurrent) onPull,
+    required Future<void> Function(int generation, bool Function() isCurrent)
+    onPull,
     RealtimeNotifier? notifier,
     void Function(bool connected)? onConnectionChanged,
     void Function()? onLocked,
@@ -63,7 +65,8 @@ class RealtimeController {
   final SseTransport _transport;
   final Future<String?> Function() _readAccessToken;
   final Future<String> Function() _refreshAfterUnauthorized;
-  final Future<void> Function(bool Function() isCurrent) _onPull;
+  final Future<void> Function(int generation, bool Function() isCurrent)
+  _onPull;
   final RealtimeNotifier _notifier;
   final void Function(bool connected)? _onConnectionChanged;
   final void Function()? _onLocked;
@@ -82,6 +85,7 @@ class RealtimeController {
   Timer? _idleTimer;
   Timer? _fallbackTimer;
   final Map<int, Future<void>> _pullsInFlight = <int, Future<void>>{};
+  final Set<int> _pullPending = <int>{};
   Future<void> _cancelInFlight = Future<void>.value();
   bool _cancellationFailed = false;
 
@@ -358,17 +362,31 @@ class RealtimeController {
   Future<void> _pullSingleFlight(int generation) {
     if (!_isCurrent(generation)) return Future<void>.value();
     final existing = _pullsInFlight[generation];
-    if (existing != null) return existing;
+    if (existing != null) {
+      _pullPending.add(generation);
+      return existing;
+    }
 
     late final Future<void> attempt;
-    attempt = Future<void>.sync(() => _onPull(() => _isCurrent(generation)))
-        .whenComplete(() {
-          if (identical(_pullsInFlight[generation], attempt)) {
-            _pullsInFlight.remove(generation);
-          }
-        });
+    attempt = _drainPulls(generation).whenComplete(() {
+      if (!identical(_pullsInFlight[generation], attempt)) return;
+      _pullsInFlight.remove(generation);
+      // A hint can arrive after the drain's last check but before this future
+      // clears its slot. Start one more pull instead of dropping that wake.
+      if (_pullPending.remove(generation) && _isCurrent(generation)) {
+        unawaited(_pullSingleFlight(generation));
+      }
+    });
     _pullsInFlight[generation] = attempt;
     return attempt;
+  }
+
+  Future<void> _drainPulls(int generation) async {
+    do {
+      _pullPending.remove(generation);
+      if (!_isCurrent(generation)) return;
+      await _onPull(generation, () => _isCurrent(generation));
+    } while (_pullPending.remove(generation) && _isCurrent(generation));
   }
 
   void _setConnected(bool connected) {

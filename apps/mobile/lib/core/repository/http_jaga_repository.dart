@@ -16,6 +16,16 @@ import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'jaga_repository.dart';
 
+typedef _RealtimePullKey = ({
+  int generation,
+  String? accountId,
+  String? membershipId,
+  String? communityId,
+  int? scopeEpoch,
+  AppMode appMode,
+  DataMode dataMode,
+});
+
 /// Repository backed by a real backend.
 ///
 /// Wired so far: the public catalogue (`GET /public/volcanoes`,
@@ -30,6 +40,7 @@ class HttpJagaRepository implements JagaRepository {
     required ApiClient client,
     required JagaDatabase database,
     AuthSessionClient? sessionClient,
+    SseTransport? realtimeTransport,
   }) : _api = PublicApi(client),
        _cache = PublicCache(database),
        _sessionClient =
@@ -39,7 +50,7 @@ class HttpJagaRepository implements JagaRepository {
              store: SessionStore(FlutterSecureSecretStore()),
            ) {
     _realtime = RealtimeController(
-      transport: DioSseTransport(client),
+      transport: realtimeTransport ?? DioSseTransport(client),
       readAccessToken: () async {
         final result = await _sessionClient.accessToken();
         return switch (result) {
@@ -54,13 +65,7 @@ class HttpJagaRepository implements JagaRepository {
           AppError<String>(failure: final failure) => throw failure,
         };
       },
-      onPull: (isCurrent) async {
-        // A scoped cursor/projection consumer still depends on bootstrap. Until
-        // that exists, only refresh public data, and do not start it for a stale
-        // realtime generation.
-        if (!isCurrent()) return;
-        await syncNow();
-      },
+      onPull: _pullPublicForRealtime,
       notifier: InAppRealtimeNotifier(_emitSync),
       onConnectionChanged: (_) => _emitSync(),
       onLocked: _emitLockedSession,
@@ -74,6 +79,10 @@ class HttpJagaRepository implements JagaRepository {
   bool _restoreAttempted = false;
   int _realtimeSessionIdentity = 0;
   Future<AppResult<SyncRunResult>>? _syncInFlight;
+  int? _syncInFlightRunId;
+  int _syncRunId = 0;
+  final Map<_RealtimePullKey, Future<void>> _realtimePullsInFlight =
+      <_RealtimePullKey, Future<void>>{};
 
   final _sessionCtrl = StreamController<SessionState>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
@@ -171,6 +180,7 @@ class HttpJagaRepository implements JagaRepository {
         // A restored session has a token, so the wake stream may start; the
         // server re-checks scope on every request and stream, so a stale key
         // fails closed (401/403) rather than leaking data.
+        _syncRunId++;
         _realtime.setAuthenticated(
           true,
           sessionIdentity: ++_realtimeSessionIdentity,
@@ -225,66 +235,139 @@ class HttpJagaRepository implements JagaRepository {
   @override
   Future<AppResult<SyncRunResult>> syncNow() {
     final pending = _syncInFlight;
-    if (pending != null) return pending;
-    final attempt = _runPublicSync().whenComplete(() => _syncInFlight = null);
+    if (pending != null && _syncInFlightRunId == _syncRunId) return pending;
+
+    final runId = ++_syncRunId;
+    late final Future<AppResult<SyncRunResult>> attempt;
+    attempt = _runPublicSync(runId: runId).whenComplete(() {
+      if (identical(_syncInFlight, attempt)) {
+        _syncInFlight = null;
+        _syncInFlightRunId = null;
+      }
+    });
     _syncInFlight = attempt;
+    _syncInFlightRunId = runId;
     return attempt;
   }
 
-  Future<AppResult<SyncRunResult>> _runPublicSync() => guardIo(() async {
-    _emitSync(isSyncing: true);
-    try {
-      final page = await _api.fetchVolcanoes();
-      // Public provenance must not overwrite an authenticated identity, and a
-      // server that reports a different mode than the active session means the
-      // session is stale. Reject before touching the cache or the session.
-      if (_session.isAuthenticated && page.dataMode != _session.dataMode) {
-        throw AppFailure.validation(
-          code: 'DATA_MODE_MISMATCH',
-          userMessage:
-              'Mode data server berbeda dengan sesi aktif. Masuk ulang untuk menyegarkan sesi.',
-        );
-      }
-      final reports = <ReportVersionView>[];
-      for (final volcano in page.volcanoes) {
-        reports.addAll(
-          await _api.fetchReports(
+  // Until bootstrap and scoped cursor installation are wired, this remains a
+  // public-catalogue refresh only; it must not be mistaken for private sync.
+  Future<void> _pullPublicForRealtime(
+    int generation,
+    bool Function() isCurrent,
+  ) {
+    if (!isCurrent()) return Future<void>.value();
+    final session = _session;
+    final key = (
+      generation: generation,
+      accountId: session.accountId,
+      membershipId: session.membershipId,
+      communityId: session.communityId,
+      scopeEpoch: session.scopeEpoch,
+      appMode: session.appMode,
+      dataMode: session.dataMode,
+    );
+    final pending = _realtimePullsInFlight[key];
+    if (pending != null) return pending;
+
+    final runId = ++_syncRunId;
+    late final Future<void> attempt;
+    attempt = _runPublicSync(runId: runId, isCurrent: isCurrent)
+        .then<void>((_) {})
+        .whenComplete(() {
+          if (identical(_realtimePullsInFlight[key], attempt)) {
+            _realtimePullsInFlight.remove(key);
+          }
+        });
+    _realtimePullsInFlight[key] = attempt;
+    return attempt;
+  }
+
+  AppFailure _supersededSyncFailure() => AppFailure.conflict(
+    code: 'SYNC_SUPERSEDED',
+    userMessage: 'Pembaruan lama dibatalkan setelah sesi atau koneksi berubah.',
+  );
+
+  Future<AppResult<SyncRunResult>> _runPublicSync({
+    required int runId,
+    bool Function()? isCurrent,
+  }) {
+    bool isActive() =>
+        runId == _syncRunId && (isCurrent == null || isCurrent());
+
+    void requireActive() {
+      if (!isActive()) throw _supersededSyncFailure();
+    }
+
+    var terminalStateEmitted = false;
+    return guardIo(() async {
+      requireActive();
+      _emitSync(isSyncing: true);
+      try {
+        final page = await _api.fetchVolcanoes();
+        requireActive();
+        // Public provenance must not overwrite an authenticated identity, and a
+        // server that reports a different mode than the active session means the
+        // session is stale. Reject before touching the cache or the session.
+        if (_session.isAuthenticated && page.dataMode != _session.dataMode) {
+          throw AppFailure.validation(
+            code: 'DATA_MODE_MISMATCH',
+            userMessage:
+                'Mode data server berbeda dengan sesi aktif. Masuk ulang untuk menyegarkan sesi.',
+          );
+        }
+        final reports = <ReportVersionView>[];
+        for (final volcano in page.volcanoes) {
+          final fetched = await _api.fetchReports(
             volcano.id,
             volcanoName: volcano.name,
             expectedMode: page.dataMode,
-          ),
+          );
+          requireActive();
+          reports.addAll(fetched);
+        }
+        requireActive();
+        final now = DateTime.now().toUtc();
+        // One transaction for the whole snapshot: catalogue and reports can never
+        // be published from two different fetches. A generation change during
+        // the transaction aborts it instead of publishing stale rows.
+        final committed = await _cache.replaceSnapshot(
+          volcanoes: page.volcanoes,
+          reports: reports,
+          dataMode: page.dataMode,
+          cachedAtUtc: now,
+          canCommit: isActive,
         );
+        if (!committed) requireActive();
+        requireActive();
+        // Only a guest session takes its mode from a public fetch. An
+        // authenticated session keeps the identity it logged in with.
+        if (!_session.isAuthenticated) {
+          _emitSession(SessionState.guest(dataMode: page.dataMode));
+        }
+        _emitSync(isSyncing: false, lastServerContactUtc: now);
+        terminalStateEmitted = true;
+        return SyncRunResult(
+          pushedAccepted: 0,
+          pushedDuplicate: 0,
+          pushedConflict: 0,
+          pushedRejected: 0,
+          pulledChanges: page.volcanoes.length + reports.length,
+          ranAtUtc: now,
+        );
+      } on AppFailure catch (failure) {
+        if (isActive()) {
+          _emitSync(isSyncing: false, errorMessage: failure.userMessage);
+          terminalStateEmitted = true;
+        }
+        rethrow;
+      } finally {
+        if (runId == _syncRunId && !terminalStateEmitted) {
+          _emitSync(isSyncing: false);
+        }
       }
-      final now = DateTime.now().toUtc();
-      // One transaction for the whole snapshot: catalogue and reports can never
-      // be published from two different fetches.
-      await _cache.replaceSnapshot(
-        volcanoes: page.volcanoes,
-        reports: reports,
-        dataMode: page.dataMode,
-        cachedAtUtc: now,
-      );
-      // Only a guest session takes its mode from a public fetch. An
-      // authenticated session keeps the identity it logged in with.
-      if (!_session.isAuthenticated) {
-        _emitSession(SessionState.guest(dataMode: page.dataMode));
-      }
-      _emitSync(isSyncing: false, lastServerContactUtc: now);
-      return SyncRunResult(
-        pushedAccepted: 0,
-        pushedDuplicate: 0,
-        pushedConflict: 0,
-        pushedRejected: 0,
-        pulledChanges: page.volcanoes.length + reports.length,
-        ranAtUtc: now,
-      );
-    } on AppFailure catch (failure) {
-      _emitSync(isSyncing: false, errorMessage: failure.userMessage);
-      rethrow;
-    } finally {
-      if (_sync.isSyncing) _emitSync(isSyncing: false);
-    }
-  });
+    });
+  }
 
   @override
   Future<AppResult<SessionState>> login({
@@ -304,6 +387,7 @@ class HttpJagaRepository implements JagaRepository {
           leaseVerifiedOnline: true,
         );
         _restoreAttempted = true;
+        _syncRunId++;
         _emitSession(state);
         _realtime.setAuthenticated(
           true,
@@ -318,6 +402,7 @@ class HttpJagaRepository implements JagaRepository {
   @override
   Future<AppResult<void>> logout({bool discardPendingConfirmed = false}) =>
       guardIo(() async {
+        _syncRunId++;
         _realtime.setAuthenticated(false);
         await _sessionClient.logout();
         _restoreAttempted = true;

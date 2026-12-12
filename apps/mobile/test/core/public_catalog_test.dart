@@ -331,5 +331,51 @@ void main() {
         expect(head?.id, 'r-old');
       },
     );
+
+    test(
+      'a generation change during cache replacement rolls back the snapshot',
+      () async {
+        await cache.replaceSnapshot(
+          volcanoes: const [
+            VolcanoView(
+              id: 'v-old',
+              sourceKey: 'old',
+              name: 'Snapshot lama',
+              dataMode: DataMode.fixture,
+              coordsVerified: true,
+              latitude: -7.5,
+              longitude: 110.4,
+            ),
+          ],
+          reports: const <ReportVersionView>[],
+          dataMode: DataMode.fixture,
+          cachedAtUtc: DateTime.utc(2026, 12, 10, 12),
+        );
+
+        var checks = 0;
+        final committed = await cache.replaceSnapshot(
+          volcanoes: const [
+            VolcanoView(
+              id: 'v-new',
+              sourceKey: 'new',
+              name: 'Snapshot baru',
+              dataMode: DataMode.fixture,
+              coordsVerified: true,
+              latitude: -7.5,
+              longitude: 110.4,
+            ),
+          ],
+          reports: const <ReportVersionView>[],
+          dataMode: DataMode.fixture,
+          cachedAtUtc: DateTime.utc(2026, 12, 10, 13),
+          canCommit: () => ++checks < 3,
+        );
+
+        expect(committed, isFalse);
+        final rows = await cache.watchVolcanoes().first;
+        expect(rows.single.id, 'v-old');
+        expect(rows.single.name, 'Snapshot lama');
+      },
+    );
   });
 }
