@@ -1531,6 +1531,9 @@ void main() {
         await tester.tap(find.text('Peta'));
         await tester.pumpAndSettle();
 
+        await tester.dragFrom(const Offset(100, 120), const Offset(0, -300));
+        await tester.pumpAndSettle();
+
         expect(
           find.text('Lokasi belum diverifikasi untuk penggunaan lapangan'),
           findsWidgets,

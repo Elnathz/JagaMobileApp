@@ -33,7 +33,7 @@ class _KoordinatorShellState extends State<KoordinatorShell> {
     ];
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
       body: JagaAnimatedSwitcher(
         durationMs: 170,
         child: KeyedSubtree(
@@ -110,7 +110,7 @@ class _CoordinatorSummaryTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
@@ -330,7 +330,7 @@ class _CoordinatorRosterTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
@@ -433,7 +433,7 @@ class _CoordinatorOperationTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
