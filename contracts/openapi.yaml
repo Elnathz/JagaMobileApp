@@ -2134,6 +2134,280 @@ components:
         open_reviews:
           type: integer
           format: int64
+    BootstrapCycleItemDto:
+      type: object
+      required:
+        [id, community_id, mode, report_version_id, status, version, local_note, opened_at, closed_at, superseded_by]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        report_version_id:
+          type: [string, "null"]
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        local_note:
+          type: [string, "null"]
+        opened_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: [string, "null"]
+          format: date-time
+        superseded_by:
+          type: [string, "null"]
+          format: uuid
+    BootstrapOperationItemDto:
+      type: object
+      required:
+        [id, community_id, mode, volcano_id, authority_ref, status, version, opened_at, closed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        volcano_id:
+          type: [string, "null"]
+          format: uuid
+        authority_ref:
+          type: [string, "null"]
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        opened_at:
+          type: [string, "null"]
+          format: date-time
+        closed_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapSiteItemDto:
+      type: object
+      required:
+        [id, community_id, kind, label, state, capacity, public_visible, version, reviewed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        label:
+          type: string
+        state:
+          type: string
+        capacity:
+          type: [integer, "null"]
+          format: int32
+        public_visible:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        reviewed_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapResidentItemDto:
+      type: object
+      required:
+        [id, community_id, household_id, area_id, display_name, age_band, active, assessed_at, version, priority_band, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        household_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        age_band:
+          type: string
+        active:
+          type: boolean
+        assessed_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        priority_band:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapHelpRequestItemDto:
+      type: object
+      required:
+        [id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, version, close_reason, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_kind:
+          type: string
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        category:
+          type: string
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        close_reason:
+          type: [string, "null"]
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapTaskItemDto:
+      type: object
+      required:
+        [id, community_id, mode, kind, request_id, subject_kind, household_id, resident_id, cycle_id, operation_id, assignee_membership_id, status, outcome, version, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        request_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        assignee_membership_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        outcome:
+          type: [string, "null"]
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapStayItemDto:
+      type: object
+      required:
+        [id, operation_id, resident_id, site_id, arrival_observation_id, checkout_observation_id, opened_at, checked_out_at, conflict]
+      properties:
+        id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        arrival_observation_id:
+          type: string
+          format: uuid
+        checkout_observation_id:
+          type: [string, "null"]
+          format: uuid
+        opened_at:
+          type: string
+          format: date-time
+        checked_out_at:
+          type: [string, "null"]
+          format: date-time
+        conflict:
+          type: boolean
+    BootstrapInboxItemDto:
+      type: object
+      required:
+        [id, mode, kind, audience_role, audience_area_id, ref_entity_kind, ref_entity_id, change_seq, created_at, read_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        audience_role:
+          type: [string, "null"]
+        audience_area_id:
+          type: [string, "null"]
+          format: uuid
+        ref_entity_kind:
+          type: string
+        ref_entity_id:
+          type: string
+          format: uuid
+        change_seq:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        read_at:
+          type: [string, "null"]
+          format: date-time
     BootstrapSnapshotDto:
       type: object
       required:
@@ -2142,43 +2416,35 @@ components:
         cycles:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapCycleItemDto"
         operations:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapOperationItemDto"
         sites:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapSiteItemDto"
         residents:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapResidentItemDto"
         help_requests:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapHelpRequestItemDto"
         tasks:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapTaskItemDto"
         stays:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapStayItemDto"
         inbox_items:
           type: array
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/BootstrapInboxItemDto"
     BootstrapData:
       type: object
       required:
