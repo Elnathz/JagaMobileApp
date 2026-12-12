@@ -1,3 +1,5 @@
+pub mod live;
+
 use serde::Serialize;
 use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, Time};
@@ -5,10 +7,13 @@ use uuid::Uuid;
 
 use crate::{config::MagmaMode, error::AppError, sync::canonical_hash_sha256};
 
+pub use crate::config::{LIVE_ADAPTER_WIRED, MIN_POLL_INTERVAL_SECONDS};
 pub const MIN_LOGIN_INTERVAL_SECONDS: i64 = 3600;
-pub const MIN_POLL_INTERVAL_SECONDS: u64 = 3;
-/// Remains false in M1 until the official live MAGMA adapter is wired and G01/G06 verified.
-pub const LIVE_ADAPTER_WIRED: bool = false;
+/// `MAGMA_MAPPING.md`: at most 10 failed login attempts per hour per `app_id`.
+pub const MAX_FAILED_LOGIN_ATTEMPTS_PER_HOUR: i64 = 10;
+/// Short local backoff between failed login attempts; keeps the 10/hour budget usable
+/// without hammering upstream on a persistent outage.
+pub const LOGIN_FAILURE_BACKOFF_SECONDS: i64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

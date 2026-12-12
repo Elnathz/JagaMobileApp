@@ -53,6 +53,16 @@ Existing `/api/v1` envelope and AppError; these are *proposed internal* endpoint
 
 Public endpoints never expose private RT/roster. Authenticated drill uses scoped endpoints or server namespace, never public operational route mutation. Proposed new capability `review_road_access` requires schema/role grant agreement, no free grant. Coordinator RT review only granted area; cross-area segment needs desa authority. Reporter cannot self-approve by default; exception only under explicit verified SOP and audit, not P0.
 
+Public projection hardening (implemented in `api/routing.rs`): `/public/roads` and
+`/public/routes/calculate` accept only `mode=operational` (anonymous `drill` is `422`). Nodes bound
+to a `sites.public_visible = FALSE` row are removed from the public snapshot along with every
+segment touching them, so labels, coordinates, and geometry cannot reveal a hidden location. Route
+requests reject start nodes with `manual_start_allowed = FALSE` as `OUTSIDE_COVERAGE`. Road-report
+verification authority is desa-wide only: `coordinator` with `area_id IS NULL` implicitly, others
+need an unscoped `verify_road_report` grant; area/site/operation-scoped grants fail closed until a
+segment→area mapping exists. `OPEN_REVIEWED` requires `review_due` (verify rejects it with `422`
+otherwise) and a NULL `review_due` is read as `UNKNOWN`, never clean.
+
 ### Example request (fixture only)
 ```json
 {"community":"sim-desa","graph_version":1,"routing_revision":1,"start_node_id":"sim-A","destination_site_id":"sim-D","profile":"WALK"}

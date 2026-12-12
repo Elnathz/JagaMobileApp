@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -18,6 +19,18 @@ typedef PasswordChangeHandler =
     });
 
 typedef ShareTextHandler = Future<void> Function(String text);
+
+typedef ReportAckContext = ({
+  String accountId,
+  String? membershipId,
+  String communityId,
+  int scopeEpoch,
+  DataMode dataMode,
+  AppMode mode,
+  String cycleId,
+  String reportVersionId,
+  String householdId,
+});
 
 /// Presentation-layer state coordinator backed exclusively by [JagaRepository]
 /// and [LocationService].
@@ -49,13 +62,11 @@ class AppController extends ChangeNotifier {
   bool _reducedMotion = false;
   bool _isDrillMode = false;
   bool _isBusy = false;
-  bool _isLocating = false;
   bool _inGuestView = false;
   bool _passwordChangedLocally = false;
   int _adminSeq = 0;
   String? _lastError;
   SyncRunResult? _lastSyncResult;
-  GeoFixResult? _lastLocationResult;
 
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
@@ -98,10 +109,8 @@ class AppController extends ChangeNotifier {
   bool get reducedMotion => _reducedMotion;
   bool get isDrillMode => _isDrillMode;
   bool get isBusy => _isBusy;
-  bool get isLocating => _isLocating;
   String? get lastError => _lastError;
   SyncRunResult? get lastSyncResult => _lastSyncResult;
-  GeoFixResult? get lastLocationResult => _lastLocationResult;
 
   SessionState get session => _session;
   bool get inGuestView => _inGuestView;
@@ -134,9 +143,43 @@ class AppController extends ChangeNotifier {
 
   AppMode get activeAppMode => _isDrillMode ? AppMode.drill : _session.appMode;
 
-  bool get isInfoConfirmedLocally => _households.any(
-    (h) => h.hasPendingLocalAck || h.acknowledgedCurrentCycle,
-  );
+  ReportAckContext? acknowledgementContextFor(ReportVersionView report) =>
+      _acknowledgementContext(report.id, report.dataMode);
+
+  ReportAckContext? _acknowledgementContext(
+    String reportId,
+    DataMode dataMode,
+  ) {
+    final cycle = _activeCycle;
+    final accountId = _session.accountId;
+    final communityId = _session.communityId;
+    final mode = activeAppMode;
+    if (_session.role != UserRole.warga ||
+        accountId == null ||
+        communityId == null ||
+        isPrivateScopeLocked ||
+        mustChangePassword ||
+        _session.dataMode != dataMode ||
+        cycle == null ||
+        cycle.communityId != communityId ||
+        cycle.mode != mode ||
+        cycle.status != 'OPEN' ||
+        cycle.reportVersionId != reportId ||
+        _households.length != 1) {
+      return null;
+    }
+    return (
+      accountId: accountId,
+      membershipId: _session.membershipId,
+      communityId: communityId,
+      scopeEpoch: _session.scopeEpoch,
+      dataMode: dataMode,
+      mode: mode,
+      cycleId: cycle.id,
+      reportVersionId: reportId,
+      householdId: _households.single.id,
+    );
+  }
 
   bool get canVerifyWhereabouts =>
       !isPrivateScopeLocked &&
@@ -231,32 +274,11 @@ class AppController extends ChangeNotifier {
 
   /// Transient one-shot location fix on explicit user action (WBS 2.16 / FR19).
   /// Coordinates stay strictly in memory and are never logged or persisted.
-  Future<GeoFixResult?> requestOneShotLocation() async {
-    final service = locationService;
-    if (service == null) {
-      _lastLocationResult = const GeoFixResult.failed();
-      notifyListeners();
-      return _lastLocationResult;
-    }
-    _isLocating = true;
-    notifyListeners();
+  Future<GeoFixResult> requestOneShotLocation() async {
     try {
-      final result = await service.requestFix();
-      _lastLocationResult = result;
-      return result;
-    } catch (_) {
-      _lastLocationResult = const GeoFixResult.failed();
-      return _lastLocationResult;
-    } finally {
-      _isLocating = false;
-      notifyListeners();
-    }
-  }
-
-  void clearTransientLocation() {
-    if (_lastLocationResult != null) {
-      _lastLocationResult = null;
-      notifyListeners();
+      return await locationService?.requestFix() ?? const GeoFixResult.failed();
+    } on Exception {
+      return const GeoFixResult.failed();
     }
   }
 
@@ -360,7 +382,6 @@ class AppController extends ChangeNotifier {
           _inGuestView = false;
           _isDrillMode = false;
           _passwordChangedLocally = false;
-          _lastLocationResult = null;
           _recentReceipts.clear();
           _pendingAdminKeys.clear();
           _lastSyncResult = null;
@@ -452,21 +473,44 @@ class AppController extends ChangeNotifier {
 
   /// Builds strictly sanitized public report text with zero PII (WBS 2.04 / FR07).
   String buildSanitizedPublicShareText(ReportVersionView report) {
+    if (report.dataMode == DataMode.fixture) {
+      return '${report.volcanoName}\n'
+          'Laporan resmi belum tersedia di JAGA.\n'
+          '$jagaOfficialDisclaimer';
+    }
     final level = (report.levelRaw == null || report.levelRaw!.isEmpty)
         ? 'Tidak tersedia pada data ini'
         : report.levelRaw!;
-    final updated = report.fetchedAtUtc == null
-        ? freshnessLabel(report.freshness)
-        : formatUtcTimestamp(report.fetchedAtUtc!);
-    final cleanRec = displayRecommendationText(report.recommendationRaw);
-    final rec = (cleanRec == null || cleanRec.isEmpty)
-        ? ''
-        : '\nArahan: $cleanRec';
-    return '${report.volcanoName} (Pembaruan ke-${report.versionSeq})\n'
-        'Status aktivitas: $level\n'
-        'Pembaruan: $updated\n'
-        'Sumber: ${displaySourceText(report.sourceLabel)}$rec\n'
-        '$jagaOfficialDisclaimer';
+    final recommendation = displayRecommendationText(
+      report.recommendationRaw,
+      dataMode: report.dataMode,
+    );
+    final url = Uri.tryParse(report.officialUrl?.trim() ?? '');
+    final hasOfficialLink =
+        report.sourceLabel.trim() == 'MAGMA Indonesia, PVMBG' &&
+        url != null &&
+        url.scheme == 'https' &&
+        url.host == 'magma.esdm.go.id' &&
+        url.port == 443 &&
+        !url.authority.contains('@') &&
+        !url.hasQuery &&
+        !url.hasFragment;
+    return [
+      '${report.volcanoName} (Pembaruan ke-${report.versionSeq})',
+      'Status aktivitas: $level',
+      freshnessLabel(report.freshness),
+      if (report.issuedAtUtc case final issued?)
+        'Terbit: ${formatUtcTimestamp(issued)}',
+      if (report.updatedAtUtc case final updated?)
+        'Diperbarui oleh sumber: ${formatUtcTimestamp(updated)}',
+      if (report.fetchedAtUtc case final fetched?)
+        'Data diambil: ${formatUtcTimestamp(fetched)}',
+      'Sumber: ${displaySourceText(report.sourceLabel)}',
+      if (hasOfficialLink) 'Tautan sumber: $url',
+      if (recommendation != null && recommendation.isNotEmpty)
+        'Arahan: $recommendation',
+      jagaOfficialDisclaimer,
+    ].join('\n');
   }
 
   Future<bool> sharePublicReport(ReportVersionView report) async {
@@ -491,10 +535,27 @@ class AppController extends ChangeNotifier {
     String confirmationMethod = 'self',
     String? householdId,
     String? taskId,
+    ReportAckContext? viewedContext,
   }) async {
+    if (_session.role == UserRole.warga &&
+        (viewedContext == null ||
+            _acknowledgementContext(
+                  viewedContext.reportVersionId,
+                  viewedContext.dataMode,
+                ) !=
+                viewedContext)) {
+      _lastError = 'Buka laporan terbaru sebelum mengonfirmasi.';
+      notifyListeners();
+      return false;
+    }
+    if (viewedContext != null && _session.role != UserRole.warga) {
+      _lastError = 'Buka laporan terbaru sebelum mengonfirmasi.';
+      notifyListeners();
+      return false;
+    }
     final cycle = _activeCycle;
-    final targetHouseholdId =
-        householdId ?? (_households.isNotEmpty ? _households.first.id : null);
+    final mode = activeAppMode;
+    final targetHouseholdId = viewedContext?.householdId ?? householdId;
     if (cycle == null || targetHouseholdId == null) {
       _lastError = 'Siklus informasi atau data rumah tangga tidak tersedia.';
       notifyListeners();
@@ -512,7 +573,7 @@ class AppController extends ChangeNotifier {
           channel: channel,
           confirmationMethod: confirmationMethod,
           taskId: taskId,
-          mode: activeAppMode,
+          mode: mode,
         ),
       );
       switch (result) {
@@ -708,6 +769,9 @@ class AppController extends ChangeNotifier {
   ///   (offline, timeout, 5xx, lost response) reuse the exact same key.
   /// - Once the server succeeds or rejects permanently (`!failure.isRetryable`),
   ///   the pending key is cleared so a future distinct action receives a new key.
+  /// - Reuse is limited to this controller and sign-in. A process restart or
+  ///   sign-out loses the pending key; read authoritative state and reconcile
+  ///   uncertain commands before enabling live retries across that boundary.
   Future<AdminResult?> _runAdmin({
     required String action,
     required String logicalKey,
@@ -792,16 +856,16 @@ class AppController extends ChangeNotifier {
 
   /// WBS 2.11: Closes an open cycle online via `executeAdmin`.
   Future<AdminResult?> closeCycle({required CycleView cycle, String? reason}) {
+    final payload = <String, dynamic>{
+      'cycle_id': cycle.id,
+      'reason': reason?.trim(),
+      'mode': activeAppMode.wireName,
+    };
     return _runAdmin(
       action: 'CLOSE_CYCLE',
-      logicalKey:
-          'CLOSE_CYCLE:${cycle.id}:v${cycle.version}:${activeAppMode.wireName}',
+      logicalKey: jsonEncode(['CLOSE_CYCLE', cycle.version, payload]),
       expectedVersion: cycle.version,
-      payload: <String, dynamic>{
-        'cycle_id': cycle.id,
-        'reason': reason?.trim(),
-        'mode': activeAppMode.wireName,
-      },
+      payload: payload,
       fallbackError: 'Gagal menutup siklus informasi.',
     );
   }

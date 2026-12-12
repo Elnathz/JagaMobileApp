@@ -6,12 +6,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
+import 'package:jaga_mobile/core/errors/app_failure.dart';
 import 'package:jaga_mobile/core/errors/app_result.dart';
 import 'package:jaga_mobile/core/maps/location_service.dart';
 import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
+import 'package:jaga_mobile/features/reports/report_detail_screen.dart';
 import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -86,6 +88,41 @@ class _WireCapturingRepository extends FakeJagaRepository {
   }
 }
 
+// Test-only transport: an effect can be committed before the client sees a
+// timeout. Its ledger stands in for the server, not production HTTP support.
+class _LostAdminResponseRepository extends FakeJagaRepository {
+  final commands = <AdminCommand>[];
+  final committed = <String, AdminResult>{};
+
+  @override
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) async {
+    commands.add(command);
+    final prior = committed[command.idempotencyKey];
+    if (prior != null) return AppSuccess<AdminResult>(prior);
+    if (committed.isNotEmpty) {
+      return AppError<AdminResult>(
+        AppFailure.conflict(
+          code: 'CYCLE_CLOSED',
+          userMessage: 'Siklus informasi sudah ditutup.',
+        ),
+      );
+    }
+    committed[command.idempotencyKey] = AdminResult(
+      resourceId: command.payload['cycle_id'] as String,
+      version: command.expectedVersion! + 1,
+      requestId: 'applied-${committed.length + 1}',
+    );
+    return AppError<AdminResult>(AppFailure.timeout());
+  }
+}
+
+class _ChangingCycleRepository extends _WireCapturingRepository {
+  final cycles = StreamController<CycleView?>.broadcast();
+
+  @override
+  Stream<CycleView?> watchActiveCycle() => cycles.stream;
+}
+
 class _MapSitesRepository extends FakeJagaRepository {
   _MapSitesRepository(this.sites);
 
@@ -152,7 +189,517 @@ Future<void> _pumpOperationalMap(
   await tester.pumpAndSettle();
 }
 
+class _TwoHouseholdTasksRepository extends FakeJagaRepository {
+  _TwoHouseholdTasksRepository()
+    : super(
+        initialSession: const SessionState(
+          role: UserRole.relawan,
+          dataMode: DataMode.fixture,
+          appMode: AppMode.operational,
+          accountId: 'volunteer',
+          communityId: 'community',
+          leaseStatus: LeaseStatus.active,
+        ),
+      );
+
+  @override
+  Stream<List<TaskView>> watchTasks(TaskFilter filter) => Stream.value(const [
+    TaskView(
+      id: 'task-a',
+      kind: 'OUTREACH',
+      subjectKind: 'household',
+      subjectId: 'family-a',
+      subjectLabel: 'RT02-HH08',
+      status: 'ASSIGNED',
+      version: 1,
+    ),
+    TaskView(
+      id: 'task-b',
+      kind: 'OUTREACH',
+      subjectKind: 'household',
+      subjectId: 'family-b',
+      subjectLabel: 'RT02-HH09',
+      status: 'ASSIGNED',
+      version: 1,
+    ),
+  ]);
+
+  @override
+  Stream<List<ResidentView>> watchResidents() => Stream.value(const [
+    ResidentView(
+      id: 'resident-b',
+      householdId: 'family-b',
+      areaId: 'rt02',
+      areaLabel: 'RT 02',
+      displayName: 'Sari',
+      priorityBand: PriorityBand.unassessed,
+      whereabouts: WhereaboutsStatus.unknown,
+      version: 1,
+    ),
+    ResidentView(
+      id: 'resident-a',
+      householdId: 'family-a',
+      areaId: 'rt02',
+      areaLabel: 'RT 02',
+      displayName: 'Budi',
+      priorityBand: PriorityBand.unassessed,
+      whereabouts: WhereaboutsStatus.unknown,
+      version: 1,
+    ),
+  ]);
+}
+
 void main() {
+  group('Retry admin tutup siklus', () {
+    const cycle = CycleView(
+      id: 'cycle-a',
+      communityId: 'community',
+      mode: AppMode.operational,
+      reportVersionId: 'report-a',
+      status: 'OPEN',
+      snapshotHouseholdCount: 2,
+      confirmedHouseholdCount: 1,
+      version: 4,
+    );
+    late _LostAdminResponseRepository repo;
+    late AppController controller;
+
+    setUp(() {
+      repo = _LostAdminResponseRepository();
+      controller = AppController(repository: repo);
+      addTearDown(repo.dispose);
+      addTearDown(controller.dispose);
+    });
+
+    test(
+      'respons hilang setelah diterapkan tidak menggandakan efek saat retry',
+      () async {
+        expect(
+          await controller.closeCycle(cycle: cycle, reason: '  Selesai  '),
+          isNull,
+        );
+        expect(repo.committed, hasLength(1));
+        final retry = await controller.closeCycle(
+          cycle: cycle,
+          reason: 'Selesai',
+        );
+        expect(retry, same(repo.committed.values.single));
+        expect(repo.commands, hasLength(2));
+        expect(
+          repo.commands.map((command) => command.idempotencyKey).toSet(),
+          hasLength(1),
+        );
+        expect(repo.commands.first.payload['reason'], 'Selesai');
+        expect(retry?.version, 5);
+      },
+    );
+
+    test(
+      'alasan berbeda tidak memutar ulang hasil perintah sebelumnya',
+      () async {
+        expect(
+          await controller.closeCycle(cycle: cycle, reason: 'Alasan awal'),
+          isNull,
+        );
+        expect(
+          await controller.closeCycle(cycle: cycle, reason: 'Alasan lain'),
+          isNull,
+        );
+        expect(repo.commands, hasLength(2));
+        expect(
+          repo.commands.last.idempotencyKey,
+          isNot(repo.commands.first.idempotencyKey),
+        );
+        expect(repo.commands.last.payload['reason'], 'Alasan lain');
+        expect(repo.committed, hasLength(1));
+        expect(controller.lastError, 'Siklus informasi sudah ditutup.');
+      },
+    );
+  });
+  testWidgets('konfirmasi siap setelah siklus yang cocok selesai dimuat', (
+    tester,
+  ) async {
+    final repo = _ChangingCycleRepository();
+    addTearDown(repo.dispose);
+    addTearDown(repo.cycles.close);
+    await tester.pumpWidget(_wrapApp(repo));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Masuk'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('login-account-field')),
+      'warga',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('login-password-field')),
+      'simulasi-jaga-2026',
+    );
+    await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lihat detail laporan'));
+    await tester.pumpAndSettle();
+
+    final button = find.byKey(const ValueKey('confirm-ack-button'));
+    expect(button, findsNothing);
+    const reportId = '10000000-0000-4000-8000-000000000031';
+    const cycleId = '10000000-0000-4000-8000-000000000041';
+    repo.cycles.add(
+      const CycleView(
+        id: cycleId,
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportId,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 7,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(button, findsOneWidget);
+    await tester.scrollUntilVisible(button, 150);
+    await tester.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(repo.capturedAcks, hasLength(1));
+    expect(repo.capturedAcks.single.cycleId, cycleId);
+    expect(repo.capturedAcks.single.reportVersionId, reportId);
+    expect(find.text('Tersimpan di HP, menunggu terkirim'), findsOneWidget);
+  });
+
+  testWidgets('konfirmasi menolak tombol lama saat siklus laporan berganti', (
+    tester,
+  ) async {
+    final repo = _ChangingCycleRepository();
+    addTearDown(repo.dispose);
+    addTearDown(repo.cycles.close);
+    await tester.pumpWidget(_wrapApp(repo));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Masuk'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('login-account-field')),
+      'warga',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('login-password-field')),
+      'simulasi-jaga-2026',
+    );
+    await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+    await tester.pumpAndSettle();
+    const reportA = '10000000-0000-4000-8000-000000000031';
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-a',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportA,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 7,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lihat detail laporan'));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('confirm-ack-button'));
+    await tester.scrollUntilVisible(button, 200);
+    final submitOldReport = tester.widget<ElevatedButton>(button).onPressed!;
+
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-b',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: 'report-b',
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 0,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    submitOldReport();
+    await tester.pumpAndSettle();
+
+    expect(repo.capturedAcks, isEmpty);
+    expect(button, findsNothing);
+    expect(find.textContaining('Buka laporan terbaru'), findsWidgets);
+
+    // Reopening a cycle for the same report does not revive this old screen.
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-c',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportA,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 0,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(repo.capturedAcks, isEmpty);
+
+    // Even replaying the original cycle must not reactivate an old callback.
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-a',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportA,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 7,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    submitOldReport();
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(repo.capturedAcks, isEmpty);
+  });
+  group('Provenance detail laporan', () {
+    Future<void> openReport(
+      WidgetTester tester,
+      DataMode mode,
+      String text, {
+      FreshnessState freshness = FreshnessState.stale,
+    }) async {
+      final repo = FakeJagaRepository();
+      final controller = AppController(repository: repo);
+      addTearDown(repo.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: JagaTheme.light(),
+          home: ReportDetailScreen(
+            key: ObjectKey(controller),
+            controller: controller,
+            report: ReportVersionView(
+              id: 'test-report',
+              volcanoId: 'volcano',
+              volcanoName: 'Gunung Merapi',
+              versionSeq: 1,
+              sourceLabel: mode == DataMode.live
+                  ? 'MAGMA Indonesia, PVMBG'
+                  : 'Panduan demo',
+              freshness: freshness,
+              dataMode: mode,
+              levelRaw: 'Level II',
+              recommendationRaw: text,
+              fetchedAtUtc: DateTime.utc(2026, 12, 12, 1),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('penanda latihan hanya tampil pada data latihan', (
+      tester,
+    ) async {
+      await openReport(tester, DataMode.fixture, 'Arahan internal');
+      expect(find.textContaining('Mode latihan'), findsOneWidget);
+      expect(find.textContaining('Bukan data resmi'), findsOneWidget);
+      await openReport(tester, DataMode.live, 'Arahan resmi');
+      expect(find.textContaining('Mode latihan'), findsNothing);
+    });
+
+    testWidgets('waktu pengambilan bukan waktu pembaruan sumber', (
+      tester,
+    ) async {
+      await openReport(
+        tester,
+        DataMode.live,
+        'Ikuti arahan resmi dari petugas.',
+      );
+      expect(find.text('Data diambil 12/12 08:00 WIB'), findsOneWidget);
+      expect(find.text('Diperbarui 12/12 08:00 WIB'), findsNothing);
+      expect(find.text('Sumber: MAGMA Indonesia, PVMBG'), findsOneWidget);
+      expect(find.text('Pembaruan ke-1'), findsOneWidget);
+    });
+
+    testWidgets('laporan tidak tersedia tidak punya nomor pembaruan', (
+      tester,
+    ) async {
+      await openReport(
+        tester,
+        DataMode.live,
+        '',
+        freshness: FreshnessState.unavailable,
+      );
+      expect(find.text('Data tidak tersedia'), findsOneWidget);
+      expect(find.textContaining('Pembaruan ke-'), findsNothing);
+    });
+
+    testWidgets(
+      'data lokal tidak menampilkan arahan atau label sumber sebagai laporan resmi',
+      (tester) async {
+        for (final wording in [
+          'Arahan demo',
+          'Arahan fiktif',
+          'Arahan contoh',
+          'Arahan sintetis',
+          'Arahan SIMULASI',
+          'Arahan tanpa penanda',
+        ]) {
+          await openReport(tester, DataMode.fixture, wording);
+          expect(find.text(wording), findsNothing);
+          expect(find.textContaining('Panduan demo'), findsNothing);
+          expect(
+            find.text('Laporan resmi belum tersedia di JAGA.'),
+            findsOneWidget,
+          );
+          expect(find.text('Level II'), findsNothing);
+          expect(find.textContaining('Pembaruan ke-'), findsNothing);
+          expect(find.textContaining('12/12 08:00 WIB'), findsNothing);
+        }
+      },
+    );
+
+    testWidgets('rekomendasi resmi tidak diubah berdasarkan kata di dalamnya', (
+      tester,
+    ) async {
+      const official =
+          'Ikuti petunjuk petugas dan lihat contoh jalur pada peta resmi.';
+      await openReport(tester, DataMode.live, official);
+      expect(find.text(official), findsOneWidget);
+    });
+  });
+
+  test('label tidak dikenal tidak menampilkan kode internal', () {
+    expect(taskOutcomeLabel('OUTCOME_NEW'), 'Hasil tugas belum diketahui');
+    expect(subjectKindLabel('UNKNOWN_ENTITY'), 'Pihak terkait belum diketahui');
+    expect(
+      displayAuthoritySource('Otoritas demo'),
+      'Belum diverifikasi otoritas',
+    );
+  });
+  testWidgets('Label keluarga tidak menebak nama dari daftar satu RT', (
+    tester,
+  ) async {
+    final repo = _TwoHouseholdTasksRepository();
+    addTearDown(repo.dispose);
+    await tester.pumpWidget(_wrapApp(repo));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Keluarga No. 08, RT 02'), findsOneWidget);
+    expect(find.text('Keluarga No. 09, RT 02'), findsOneWidget);
+    expect(find.textContaining('Keluarga Sari'), findsNothing);
+    expect(find.textContaining('Keluarga Budi'), findsNothing);
+    expect(find.textContaining('RT02-HH'), findsNothing);
+  });
+  group('Teks berbagi laporan publik', () {
+    late AppController controller;
+    const sourceUrl = 'https://magma.esdm.go.id/';
+
+    ReportVersionView report({
+      DataMode mode = DataMode.live,
+      String? url = sourceUrl,
+      bool withSourceDates = true,
+    }) => ReportVersionView(
+      id: 'report',
+      volcanoId: 'volcano',
+      volcanoName: 'Gunung Merapi',
+      versionSeq: 3,
+      sourceLabel: 'MAGMA Indonesia, PVMBG',
+      freshness: FreshnessState.stale,
+      dataMode: mode,
+      levelRaw: 'Level II',
+      recommendationRaw: 'Arahan resmi',
+      issuedAtUtc: withSourceDates ? DateTime.utc(2026, 12, 10, 1) : null,
+      updatedAtUtc: withSourceDates ? DateTime.utc(2026, 12, 10, 2) : null,
+      fetchedAtUtc: DateTime.utc(2026, 12, 10, 3),
+      officialUrl: url,
+    );
+
+    setUp(() {
+      final repo = FakeJagaRepository();
+      controller = AppController(repository: repo);
+      addTearDown(repo.dispose);
+      addTearDown(controller.dispose);
+    });
+
+    test('memisahkan waktu sumber dan waktu data diambil', () {
+      final text = controller.buildSanitizedPublicShareText(report());
+      expect(text, contains('Terbit: 10/12 08:00 WIB'));
+      expect(text, contains('Diperbarui oleh sumber: 10/12 09:00 WIB'));
+      expect(text, contains('Data diambil: 10/12 10:00 WIB'));
+      expect(text, contains('Tautan sumber: $sourceUrl'));
+      expect(text, contains(freshnessLabel(FreshnessState.stale)));
+    });
+
+    test('tidak mengarang pembaruan atau tautan ketika sumber kosong', () {
+      final text = controller.buildSanitizedPublicShareText(
+        report(url: null, withSourceDates: false),
+      );
+      expect(text, isNot(contains('Terbit:')));
+      expect(text, isNot(contains('Pembaruan:')));
+      expect(text, isNot(contains('Diperbarui oleh sumber:')));
+      expect(text, isNot(contains('Tautan sumber:')));
+      expect(text, contains('Data diambil: 10/12 10:00 WIB'));
+    });
+
+    test('tidak meneruskan tautan di luar sumber resmi', () {
+      for (final url in [
+        'http://magma.esdm.go.id/',
+        'https://magma.esdm.go.id.example.org/',
+        'https://magma.esdm.go.id@other.example/',
+        'https://magma.esdm.go.id/?token=private',
+      ]) {
+        expect(
+          controller.buildSanitizedPublicShareText(report(url: url)),
+          isNot(contains('Tautan sumber:')),
+        );
+      }
+    });
+
+    test('data fixture tidak diteruskan sebagai laporan resmi', () {
+      final text = controller.buildSanitizedPublicShareText(
+        report(mode: DataMode.fixture),
+      );
+      expect(text, contains('Laporan resmi belum tersedia'));
+      for (final value in [
+        sourceUrl,
+        'Level II',
+        'Arahan resmi',
+        '10/12',
+        'MAGMA Indonesia, PVMBG',
+      ]) {
+        expect(text, isNot(contains(value)));
+      }
+      expect(text, contains(jagaOfficialDisclaimer));
+    });
+  });
+
+  test('Label jenis dan status dari kontrak tidak menampilkan kode mentah', () {
+    expect(taskKindLabel('EVAC_SUPPORT'), 'Bantuan evakuasi');
+    expect(taskStatusLabel('OUTCOME_RECORDED'), 'Hasil tercatat');
+    expect(taskStatusLabel('REVIEWED'), 'Sudah ditinjau');
+    expect(taskStatusLabel('CANCELLED'), 'Dibatalkan');
+    expect(helpRequestStatusLabel('CANCELLED'), 'Dibatalkan');
+    expect(taskStatusLabel('STATUS_BARU'), 'Status tugas belum diketahui');
+    expect(taskKindLabel('JENIS_BARU'), 'Jenis tugas belum diketahui');
+    expect(outboxStatusLabel(OutboxStatus.pending), 'Menunggu terkirim');
+    expect(outboxStatusLabel(OutboxStatus.synced), 'Sudah terkirim');
+    expect(outboxStatusLabel(OutboxStatus.rejected), 'Ditolak server');
+    expect(outboxStatusLabel(OutboxStatus.conflict), 'Perlu ditinjau');
+    expect(localEventTypeLabel(Jaga2EventType.taskStarted), 'Mulai tugas');
+    expect(
+      localEventTypeLabel(Jaga2EventType.ackReceived),
+      'Konfirmasi penerimaan informasi',
+    );
+    expect(
+      localEventTypeLabel(Jaga2EventType.whereaboutsVerified),
+      'Verifikasi keberadaan warga',
+    );
+  });
   group('Peta: regresi review PR #7', () {
     testWidgets('okupansi belum diisi berbeda dari nol terverifikasi', (
       tester,
@@ -393,6 +940,22 @@ void main() {
         expect(find.byKey(const ValueKey('sync-now-feedback')), findsOneWidget);
         expect(find.textContaining('1 diterima'), findsOneWidget);
         expect(find.text('0 catatan tersimpan di perangkat'), findsOneWidget);
+
+        // Riwayat catatan lokal wajib bahasa awam, bukan enum mentah (AGENTS §9).
+        expect(find.text('ACK_RECEIVED'), findsNothing);
+        expect(find.text('TASK_STARTED'), findsNothing);
+        expect(find.text('pending'), findsNothing);
+        expect(find.text('Konfirmasi penerimaan informasi'), findsOneWidget);
+        expect(find.textContaining('Nomor catatan'), findsOneWidget);
+
+        // Kode rumah tangga internal tidak boleh tampil mentah (AGENTS §9).
+        Navigator.of(tester.element(find.text('Pusat Sinkronisasi'))).pop();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Keluarga'));
+        await tester.pumpAndSettle();
+        expect(find.text('Status Keluarga'), findsOneWidget);
+        expect(find.textContaining('RT02-HH08'), findsNothing);
+        expect(find.textContaining('Keluarga No. 08, RT 02'), findsWidgets);
       },
     );
 
@@ -519,9 +1082,26 @@ void main() {
 
         expect(find.textContaining('SIMULASI'), findsNothing);
         expect(find.textContaining('OP-01'), findsNothing);
-        expect(find.text('Ringkasan'), findsWidgets);
-        expect(find.text('7/12'), findsOneWidget);
-        await tester.scrollUntilVisible(find.text('Operasi Evakuasi'), 200);
+        expect(find.text('Ringkasan desa'), findsOneWidget);
+        final help = find.text('Perlu ditangani');
+        final info = find.text('Penerimaan informasi');
+        expect(
+          tester.getTopLeft(help).dy,
+          lessThan(tester.getTopLeft(info).dy),
+        );
+        expect(find.textContaining('7 dari 12 keluarga'), findsOneWidget);
+        expect(find.text('RT 01, Desa Tanjungreka'), findsNothing);
+        await tester.tap(find.text('Lihat bantuan'));
+        await tester.pumpAndSettle();
+        expect(find.text('Permintaan bantuan'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        final operation = find.text('Rincian operasi');
+        await tester.scrollUntilVisible(operation, 200);
+        await tester.pumpAndSettle();
+        await tester.tap(operation);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(find.text('Operasi Evakuasi'), 180);
         expect(find.text('Operasi Evakuasi'), findsOneWidget);
         expect(
           find.text('Referensi otoritas belum diverifikasi'),
@@ -529,7 +1109,10 @@ void main() {
         );
         expect(find.textContaining('Pemerintah Desa'), findsNothing);
         expect(find.text('Belum diketahui'), findsOneWidget);
-        expect(find.text('Pengunjung luar daftar'), findsOneWidget);
+        expect(
+          find.text('Jumlah pengunjung luar daftar belum tersedia.'),
+          findsOneWidget,
+        );
         expect(find.text('Aman'), findsNothing);
       },
     );
@@ -839,6 +1422,18 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('Tersimpan di HP'), findsOneWidget);
         expect(repo.capturedAcks, hasLength(1));
+        expect(
+          repo.capturedAcks.single.reportVersionId,
+          '10000000-0000-4000-8000-000000000031',
+        );
+        expect(
+          repo.capturedAcks.single.cycleId,
+          '10000000-0000-4000-8000-000000000041',
+        );
+        expect(
+          repo.capturedAcks.single.householdId,
+          '10000000-0000-4000-8000-000000000508',
+        );
         expect(repo.capturedAcks.single.channel, 'wa_reply');
         expect(repo.capturedAcks.single.confirmationMethod, 'self');
       },
@@ -881,8 +1476,15 @@ void main() {
           findsNothing,
         );
 
-        // Record outcome via modal sheet
+        // Wait for the accepted start and the new task version before recording an outcome.
         final outcomeBtn = find.byKey(const ValueKey('task-outcome-$taskId'));
+        expect(outcomeBtn, findsNothing);
+        await tester.tap(find.byTooltip('Pusat Sinkronisasi'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sinkronkan sekarang'));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
         expect(outcomeBtn, findsOneWidget);
         await tester.tap(outcomeBtn);
         await tester.pumpAndSettle();
@@ -893,6 +1495,16 @@ void main() {
         expect(find.textContaining('RT02-HH08'), findsNothing);
         expect(repo.capturedOutcomes, hasLength(1));
         expect(repo.capturedOutcomes.single.outcomeCode, 'DELIVERED');
+        expect(repo.capturedOutcomes.single.expectedVersion, 2);
+        expect(outcomeBtn, findsNothing);
+        await tester.tap(find.byTooltip('Pusat Sinkronisasi'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sinkronkan sekarang'));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(find.text('Hasil tercatat'), findsOneWidget);
+        expect(outcomeBtn, findsNothing);
 
         // Assisted household acknowledgement for OUTREACH task
         final assistedBtn = find.byKey(
@@ -969,6 +1581,36 @@ void main() {
         );
         expect(find.textContaining('Jarak garis lurus'), findsOneWidget);
         expect(find.textContaining('lokasi tidak disimpan'), findsOneWidget);
+        await tester.tap(find.text('Beranda'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('map-gps-fix-banner')), findsNothing);
+        expect(find.textContaining('Jarak garis lurus'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Panduan tanpa sumber terverifikasi tidak mengklaim atribusi atau tanggal',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Akses Publik'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Panduan'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Panduan Kesiapsiagaan Erupsi'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Panduan belum diverifikasi'), findsOneWidget);
+        expect(
+          find.textContaining('Panduan kesiapsiagaan komunitas'),
+          findsNothing,
+        );
+        expect(find.textContaining('Diperbarui'), findsNothing);
+        expect(find.text(jagaOfficialDisclaimer), findsOneWidget);
       },
     );
 
@@ -994,15 +1636,26 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
-        expect(find.text('RT 01, Desa Tanjungreka'), findsOneWidget);
-        expect(find.text('RT 02, Desa Tanjungreka'), findsOneWidget);
-        expect(find.text('Permintaan bantuan terbuka'), findsOneWidget);
+        final rtDetails = find.text('Rincian per RT');
+        await tester.scrollUntilVisible(rtDetails, 150);
+        await tester.pumpAndSettle();
+        await tester.tap(rtDetails);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('RT 01, Desa Tanjungreka'), findsOneWidget);
+        expect(find.textContaining('RT 02, Desa Tanjungreka'), findsOneWidget);
+        const manageKey = ValueKey('coordinator-manage-cycle');
+        final manage = find.byKey(manageKey);
+        final closeBtn = find.byKey(const ValueKey('cycle-close-button'));
+        expect(closeBtn, findsNothing);
+        await tester.scrollUntilVisible(manage, 150);
+        await tester.pumpAndSettle();
+        await tester.tap(manage);
+        await tester.pumpAndSettle();
 
         // Online supersede succeeds via executeAdmin
         final supersedeBtn = find.byKey(
           const ValueKey('cycle-supersede-button'),
         );
-        await tester.scrollUntilVisible(supersedeBtn, 200);
         await tester.ensureVisible(supersedeBtn);
         await tester.pumpAndSettle();
         await tester.tap(supersedeBtn);
@@ -1016,11 +1669,16 @@ void main() {
 
         // Offline close cycle must fail closed and retain its idempotencyKey
         repo.simulateOffline = true;
-        final closeBtn = find.byKey(const ValueKey('cycle-close-button'));
-        await tester.ensureVisible(closeBtn);
-        await tester.pumpAndSettle();
-        await tester.tap(closeBtn);
-        await tester.pumpAndSettle();
+        Future<void> confirmClose() async {
+          await tester.ensureVisible(closeBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(closeBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('cycle-close-confirm')));
+          await tester.pumpAndSettle();
+        }
+
+        await confirmClose();
 
         expect(
           find.byKey(const ValueKey('coordinator-cycle-error')),
@@ -1030,16 +1688,14 @@ void main() {
 
         // Retry same logical close command once online -> MUST reuse exact key
         repo.simulateOffline = false;
-        await tester.tap(closeBtn);
-        await tester.pumpAndSettle();
+        await confirmClose();
         expect(
           find.byKey(const ValueKey('coordinator-cycle-receipt')),
           findsOneWidget,
         );
 
-        // A new close call after success must generate a fresh key
-        await tester.tap(closeBtn);
-        await tester.pumpAndSettle();
+        // A new close call after success must generate a fresh key.
+        await confirmClose();
 
         final closeCommands = repo.capturedAdminCommands
             .where((c) => c.action == 'CLOSE_CYCLE')
@@ -1229,10 +1885,14 @@ void main() {
           findsOneWidget,
         );
 
-        // Provide authority ref and submit
+        // Provide authority ref and source, then submit
         await tester.enterText(
           find.byKey(const ValueKey('operation-authority-ref-field')),
           'BPBD-SK-2026-04',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('operation-authority-source-field')),
+          'BPBD Sleman',
         );
         await tester.ensureVisible(submitOpBtn);
         await tester.pumpAndSettle();

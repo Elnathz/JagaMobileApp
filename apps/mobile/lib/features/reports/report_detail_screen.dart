@@ -18,6 +18,66 @@ class ReportDetailScreen extends StatefulWidget {
 class _ReportDetailScreenState extends State<ReportDetailScreen> {
   String _selectedChannel = 'app';
   String _selectedMethod = 'self';
+  late final ReportVersionView? _viewedReport;
+  ReportAckContext? _viewedAck;
+  late final SessionState _openedSession;
+  late final AppMode _openedMode;
+  String? _viewedCycleId;
+  String? _viewedHouseholdId;
+  bool _ackContextInvalidated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final controller = widget.controller;
+    _viewedReport = widget.report ?? controller.latestReport;
+    _openedSession = controller.session;
+    _openedMode = controller.activeAppMode;
+    _captureAckContext();
+    controller.addListener(_captureAckContext);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_captureAckContext);
+    super.dispose();
+  }
+
+  // Capture each identity as soon as it is known. A partial snapshot can fill
+  // in, but it must never adopt a different cycle, household, or session.
+  void _captureAckContext() {
+    final report = _viewedReport;
+    if (report == null || _ackContextInvalidated) return;
+    final controller = widget.controller;
+    final session = controller.session;
+    final cycle = controller.activeCycle;
+    final households = controller.households;
+    final householdId = households.length == 1 ? households.single.id : null;
+    if (session.role != UserRole.warga ||
+        !session.isAuthenticated ||
+        session.accountId != _openedSession.accountId ||
+        session.membershipId != _openedSession.membershipId ||
+        session.communityId != _openedSession.communityId ||
+        session.scopeEpoch != _openedSession.scopeEpoch ||
+        session.dataMode != _openedSession.dataMode ||
+        controller.activeAppMode != _openedMode ||
+        controller.isPrivateScopeLocked ||
+        controller.mustChangePassword ||
+        households.length > 1 ||
+        (_viewedHouseholdId != null && householdId != _viewedHouseholdId) ||
+        (_viewedCycleId != null && cycle?.id != _viewedCycleId) ||
+        (cycle != null &&
+            (cycle.reportVersionId != report.id ||
+                cycle.mode != _openedMode ||
+                cycle.communityId != session.communityId ||
+                cycle.status != 'OPEN'))) {
+      _ackContextInvalidated = true;
+      return;
+    }
+    _viewedCycleId ??= cycle?.id;
+    _viewedHouseholdId ??= householdId;
+    _viewedAck ??= controller.acknowledgementContextFor(report);
+  }
 
   static const _ackChannels = <(String, String, String)>[
     ('app', 'self', 'Aplikasi ini'),
@@ -30,10 +90,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final currentReport = widget.report ?? widget.controller.latestReport;
-    final canAck =
-        widget.controller.session.role == UserRole.warga &&
-        !widget.controller.isPrivateScopeLocked;
+    final currentReport = _viewedReport;
 
     if (currentReport == null) {
       return Scaffold(
@@ -44,18 +101,42 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
       );
     }
 
-    final levelText =
-        (currentReport.levelRaw == null || currentReport.levelRaw!.isEmpty)
-        ? 'Tidak tersedia pada data ini'
-        : currentReport.levelRaw!;
-    final ownHousehold = widget.controller.households.isNotEmpty
-        ? widget.controller.households.first
-        : null;
-
+    final isLive = currentReport.dataMode == DataMode.live;
+    final hasOfficialReport =
+        isLive && currentReport.freshness != FreshnessState.unavailable;
+    final level = currentReport.levelRaw;
+    final levelText = isLive && level != null && level.trim().isNotEmpty
+        ? level
+        : 'Tidak tersedia pada data ini';
+    final recommendation = displayRecommendationText(
+      currentReport.recommendationRaw,
+      dataMode: currentReport.dataMode,
+    );
+    final controller = widget.controller;
     return AnimatedBuilder(
-      animation: widget.controller,
+      animation: controller,
       builder: (context, _) {
-        final confirmed = widget.controller.isInfoConfirmedLocally;
+        final viewedAck = _viewedAck;
+        final isResident =
+            controller.session.role == UserRole.warga &&
+            controller.isAuthenticated &&
+            !controller.isPrivateScopeLocked &&
+            !controller.mustChangePassword;
+        final canAck =
+            !_ackContextInvalidated &&
+            viewedAck != null &&
+            controller.acknowledgementContextFor(currentReport) == viewedAck;
+        final ownHousehold = canAck ? controller.households.single : null;
+        final confirmed =
+            ownHousehold != null &&
+            (ownHousehold.acknowledgedCurrentCycle ||
+                ownHousehold.hasPendingLocalAck);
+        final householdLabel = ownHousehold == null
+            ? 'keluarga Anda'
+            : displayHouseholdCode(ownHousehold.localCode);
+        final acknowledgementContext = hasOfficialReport
+            ? 'Berlaku untuk $householdLabel pada pembaruan ke-${currentReport.versionSeq}.'
+            : 'Berlaku untuk $householdLabel.';
         return Scaffold(
           appBar: AppBar(
             title: const Text('Detail Laporan'),
@@ -130,16 +211,21 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  'Pembaruan ke-${currentReport.versionSeq}',
-                                  style: tt.labelLarge?.copyWith(
-                                    color: c.primary,
+                              if (hasOfficialReport)
+                                Flexible(
+                                  child: Text(
+                                    'Pembaruan ke-${currentReport.versionSeq}',
+                                    style: tt.labelLarge?.copyWith(
+                                      color: c.primary,
+                                    ),
                                   ),
                                 ),
-                              ),
                               Text(
-                                freshnessLabel(currentReport.freshness),
+                                freshnessLabel(
+                                  hasOfficialReport
+                                      ? currentReport.freshness
+                                      : FreshnessState.unavailable,
+                                ),
                                 style: tt.bodySmall,
                               ),
                             ],
@@ -171,19 +257,11 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                               ],
                             ),
                           ),
-                          if (displayRecommendationText(
-                                currentReport.recommendationRaw,
-                              ) !=
-                              null) ...[
+                          if (recommendation != null) ...[
                             const SizedBox(height: 16),
                             Text('Arahan dan Imbauan', style: tt.titleMedium),
                             const SizedBox(height: 8),
-                            Text(
-                              displayRecommendationText(
-                                currentReport.recommendationRaw,
-                              )!,
-                              style: tt.bodyMedium,
-                            ),
+                            Text(recommendation, style: tt.bodyMedium),
                           ],
                           const SizedBox(height: 14),
                           SizedBox(
@@ -199,11 +277,13 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             ),
                           ),
                           JagaSourceFooter(
-                            sourceText: displaySourceText(
-                              currentReport.sourceLabel,
-                            ),
-                            asOfText: currentReport.fetchedAtUtc != null
-                                ? 'Diperbarui ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
+                            sourceText: isLive
+                                ? currentReport.sourceLabel
+                                : null,
+                            asOfText: !isLive
+                                ? 'Laporan resmi belum tersedia di JAGA.'
+                                : currentReport.fetchedAtUtc != null
+                                ? 'Data diambil ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
                                 : null,
                           ),
                         ],
@@ -212,6 +292,17 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                   ],
                 ),
               ),
+              if (isResident && !canAck) ...[
+                const SizedBox(height: 16),
+                JagaSectionCard(
+                  child: Text(
+                    !_ackContextInvalidated && viewedAck == null
+                        ? 'Konfirmasi belum tersedia. Buka kembali laporan jika belum muncul.'
+                        : 'Buka laporan terbaru sebelum mengonfirmasi.',
+                    style: tt.bodyMedium,
+                  ),
+                ),
+              ],
               if (canAck) ...[
                 const SizedBox(height: 16),
                 JagaSectionCard(
@@ -224,7 +315,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. Berlaku untuk ${ownHousehold != null ? displayHouseholdCode(ownHousehold.localCode, members: widget.controller.scopedResidents) : "keluarga Anda"} pada pembaruan ke-${currentReport.versionSeq}.',
+                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. $acknowledgementContext',
                         style: tt.bodyMedium,
                       ),
                       const SizedBox(height: 12),
@@ -240,8 +331,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             ),
                           ),
                           child: JagaStatusDot(
-                            label:
-                                ownHousehold?.acknowledgedCurrentCycle == true
+                            label: ownHousehold.acknowledgedCurrentCycle
                                 ? 'Sudah dikonfirmasi untuk pembaruan ini'
                                 : 'Tersimpan di HP, menunggu terkirim',
                             color: c.warningText,
@@ -277,8 +367,13 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             onPressed: widget.controller.isBusy
                                 ? null
                                 : () async {
+                                    if (!context.mounted ||
+                                        _ackContextInvalidated) {
+                                      return;
+                                    }
                                     final ok = await widget.controller
                                         .confirmInformationReceipt(
+                                          viewedContext: viewedAck,
                                           channel: _selectedChannel,
                                           confirmationMethod: _selectedMethod,
                                         );

@@ -48,16 +48,24 @@ class JagaLogoMark extends StatelessWidget {
   }
 }
 
-/// Fixture indicator intentionally hidden from end-user UI per AGENTS.md §9
-/// (Project Lead decision: no `SIMULASI` / `contoh` / `fiktif` clutter on
-/// public/resident screens; official PVMBG disclaimer remains mandatory).
+/// Visible fixture provenance in plain Indonesian (AGENTS.md §9).
+/// This does not indicate the operational drill namespace.
 class JagaSimulationBanner extends StatelessWidget {
   const JagaSimulationBanner({super.key, this.compact = false});
 
   final bool compact;
 
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.symmetric(vertical: compact ? 4 : 6),
+    child: Text(
+      'Mode latihan. Bukan data resmi.',
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: context.jaga.textSecondary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 }
 
 /// Cleans internal fixture/placeholder labels into honest plain Indonesian
@@ -71,25 +79,18 @@ String displaySourceText(String raw) {
     return 'Lokasi belum diverifikasi untuk penggunaan lapangan';
   }
   if (lower.contains('panduan contoh')) {
-    return 'Panduan kesiapsiagaan komunitas';
+    return 'Panduan belum diverifikasi';
   }
-  if (lower == 'fixture' ||
-      lower.contains('simulasi') ||
-      lower.contains('contoh') ||
-      lower.contains('fiktif') ||
-      lower.contains('sintetis')) {
+  if (_isFixtureText(raw)) {
     return 'Data belum diverifikasi';
   }
   return raw;
 }
 
-/// Strips internal synthetic-test wording from recommendation copy while
-/// keeping official PVMBG/BPBD recommendations verbatim.
-String? displayRecommendationText(String? raw) {
-  if (raw == null || raw.trim().isEmpty) return null;
-  final lower = raw.toLowerCase();
-  if (lower.contains('contoh sintetis') || lower.contains('uji aplikasi')) {
-    return 'Ikuti arahan resmi dari PVMBG dan BPBD setempat.';
+/// Show live recommendations verbatim and never present fixture advice.
+String? displayRecommendationText(String? raw, {required DataMode dataMode}) {
+  if (dataMode != DataMode.live || raw == null || raw.trim().isEmpty) {
+    return null;
   }
   return raw;
 }
@@ -97,38 +98,64 @@ String? displayRecommendationText(String? raw) {
 final RegExp _householdCodePattern = RegExp(r'^RT(\d+)-HH(\d+)$');
 
 /// Formats internal household codes (e.g. `RT02-HH08`) into plain Indonesian
-/// labels for residents and volunteers.
-String displayHouseholdCode(
-  String raw, {
-  List<ResidentView> members = const <ResidentView>[],
-}) {
+/// labels for residents and volunteers. No member name is inferred from a code.
+String displayHouseholdCode(String raw) {
   final trimmed = raw.trim();
   final match = _householdCodePattern.firstMatch(trimmed);
   if (match != null) {
     final rt = match.group(1)!;
     final hh = match.group(2)!;
-    if (members.isNotEmpty) {
-      return 'Keluarga ${members.first.displayName}, RT $rt';
-    }
     return 'Keluarga No. $hh, RT $rt';
   }
   return trimmed;
 }
 
+/// Plain-language label for a locally saved event status. Raw enum names must
+/// never reach the screen (AGENTS.md §9).
+String outboxStatusLabel(OutboxStatus status) => switch (status) {
+  OutboxStatus.pending => 'Menunggu terkirim',
+  OutboxStatus.relayed => 'Diteruskan, menunggu tanda terima',
+  OutboxStatus.syncing => 'Sedang dikirim',
+  OutboxStatus.synced => 'Sudah terkirim',
+  OutboxStatus.conflict => 'Perlu ditinjau',
+  OutboxStatus.rejected => 'Ditolak server',
+  OutboxStatus.reviewRequired => 'Perlu ditinjau',
+};
+
+/// Plain-language label for a locally saved event type. Raw wire names such as
+/// `TASK_STARTED` must never reach the screen (AGENTS.md §9).
+String localEventTypeLabel(Jaga2EventType type) => switch (type) {
+  Jaga2EventType.ackReceived => 'Konfirmasi penerimaan informasi',
+  Jaga2EventType.helpRequested => 'Permintaan pendampingan',
+  Jaga2EventType.taskStarted => 'Mulai tugas',
+  Jaga2EventType.taskOutcome => 'Hasil tugas',
+  Jaga2EventType.distributionRecorded => 'Catatan distribusi bantuan',
+  Jaga2EventType.whereaboutsReported => 'Laporan keberadaan warga',
+  Jaga2EventType.whereaboutsVerified => 'Verifikasi keberadaan warga',
+  Jaga2EventType.stayCheckedOut => 'Catatan keluar posko',
+  Jaga2EventType.visitorObserved => 'Catatan pengunjung',
+  Jaga2EventType.needObserved => 'Catatan kebutuhan warga',
+  Jaga2EventType.contingencyObserved => 'Catatan kondisi darurat',
+  Jaga2EventType.handoverObserved => 'Catatan serah terima',
+};
+
 String taskKindLabel(String kind) => switch (kind.toUpperCase()) {
   'OUTREACH' => 'Kunjungan warga',
   'ASSISTANCE' => 'Pendampingan warga',
+  'EVAC_SUPPORT' => 'Bantuan evakuasi',
   'CHECK_IN' => 'Pencatatan posko',
-  _ => kind,
+  _ => 'Jenis tugas belum diketahui',
 };
 
 String taskStatusLabel(String status, {bool hasPendingLocal = false}) {
   final base = switch (status.toUpperCase()) {
     'ASSIGNED' => hasPendingLocal ? 'Sedang dikerjakan' : 'Ditugaskan',
     'IN_PROGRESS' => 'Sedang dikerjakan',
+    'OUTCOME_RECORDED' => 'Hasil tercatat',
+    'REVIEWED' => 'Sudah ditinjau',
     'DONE' || 'COMPLETED' => 'Selesai',
-    'CANCELED' => 'Dibatalkan',
-    _ => status,
+    'CANCELLED' || 'CANCELED' => 'Dibatalkan',
+    _ => 'Status tugas belum diketahui',
   };
   return hasPendingLocal ? '$base · Menunggu terkirim' : base;
 }
@@ -138,7 +165,7 @@ String taskOutcomeLabel(String code) => switch (code.toUpperCase()) {
   'ASSISTED' => 'Pendampingan terlaksana',
   'FOLLOW_UP_REQUIRED' => 'Perlu tindak lanjut',
   'UNREACHABLE' => 'Belum dapat ditemui',
-  _ => code,
+  _ => 'Hasil tugas belum diketahui',
 };
 
 String helpRequestStatusLabel(String status, {bool isLocalPending = false}) {
@@ -147,8 +174,9 @@ String helpRequestStatusLabel(String status, {bool isLocalPending = false}) {
     'OPEN' => 'Sudah diterima · Menunggu ditangani',
     'ASSIGNED' || 'IN_PROGRESS' => 'Sedang ditangani relawan',
     'RESOLVED' => 'Selesai ditangani',
+    'CANCELLED' => 'Dibatalkan',
     'CLOSED' => 'Ditutup',
-    _ => 'Sudah diterima',
+    _ => 'Status bantuan belum diketahui',
   };
 }
 
@@ -157,13 +185,15 @@ String subjectKindLabel(String kind) => switch (kind.toLowerCase()) {
   'resident' => 'Warga',
   'request' => 'Permintaan',
   'task' => 'Tugas',
-  _ => kind,
+  _ => 'Pihak terkait belum diketahui',
 };
 
 final RegExp _fixtureOpPattern = RegExp(
   r'^(?:SIMULASI-)?OP-\d+$',
   caseSensitive: false,
 );
+
+final RegExp _demoWordPattern = RegExp(r'\bdemo\b');
 
 bool _isFixtureText(String raw) {
   final lower = raw.trim().toLowerCase();
@@ -172,6 +202,7 @@ bool _isFixtureText(String raw) {
       lower.contains('fiktif') ||
       lower.contains('contoh') ||
       lower.contains('sintetis') ||
+      _demoWordPattern.hasMatch(lower) ||
       _fixtureOpPattern.hasMatch(raw.trim());
 }
 
@@ -392,7 +423,7 @@ class JagaSectionCard extends StatelessWidget {
 class JagaSourceFooter extends StatelessWidget {
   const JagaSourceFooter({super.key, required this.sourceText, this.asOfText});
 
-  final String sourceText;
+  final String? sourceText;
   final String? asOfText;
 
   @override
@@ -402,10 +433,11 @@ class JagaSourceFooter extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Divider(color: c.borderHairline, height: 24),
-        Text(
-          'Sumber: ${displaySourceText(sourceText)}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+        if (sourceText case final source?)
+          Text(
+            'Sumber: ${displaySourceText(source)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         if (asOfText != null) ...[
           const SizedBox(height: 4),
           Text(asOfText!, style: Theme.of(context).textTheme.bodySmall),
