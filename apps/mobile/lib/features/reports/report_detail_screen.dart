@@ -44,13 +44,27 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
       );
     }
 
-    final levelText =
-        (currentReport.levelRaw == null || currentReport.levelRaw!.isEmpty)
-        ? 'Tidak tersedia pada data ini'
-        : currentReport.levelRaw!;
+    final isLive = currentReport.dataMode == DataMode.live;
+    final hasOfficialReport =
+        isLive && currentReport.freshness != FreshnessState.unavailable;
+    final level = currentReport.levelRaw;
+    final levelText = isLive && level != null && level.trim().isNotEmpty
+        ? level
+        : 'Tidak tersedia pada data ini';
+    final recommendation = displayRecommendationText(
+      currentReport.recommendationRaw,
+      dataMode: currentReport.dataMode,
+    );
     final ownHousehold = widget.controller.households.isNotEmpty
         ? widget.controller.households.first
         : null;
+
+    final householdLabel = ownHousehold == null
+        ? 'keluarga Anda'
+        : displayHouseholdCode(ownHousehold.localCode);
+    final acknowledgementContext = hasOfficialReport
+        ? 'Berlaku untuk $householdLabel pada pembaruan ke-${currentReport.versionSeq}.'
+        : 'Berlaku untuk $householdLabel.';
 
     return AnimatedBuilder(
       animation: widget.controller,
@@ -130,16 +144,21 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  'Pembaruan ke-${currentReport.versionSeq}',
-                                  style: tt.labelLarge?.copyWith(
-                                    color: c.primary,
+                              if (hasOfficialReport)
+                                Flexible(
+                                  child: Text(
+                                    'Pembaruan ke-${currentReport.versionSeq}',
+                                    style: tt.labelLarge?.copyWith(
+                                      color: c.primary,
+                                    ),
                                   ),
                                 ),
-                              ),
                               Text(
-                                freshnessLabel(currentReport.freshness),
+                                freshnessLabel(
+                                  hasOfficialReport
+                                      ? currentReport.freshness
+                                      : FreshnessState.unavailable,
+                                ),
                                 style: tt.bodySmall,
                               ),
                             ],
@@ -171,19 +190,11 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                               ],
                             ),
                           ),
-                          if (displayRecommendationText(
-                                currentReport.recommendationRaw,
-                              ) !=
-                              null) ...[
+                          if (recommendation != null) ...[
                             const SizedBox(height: 16),
                             Text('Arahan dan Imbauan', style: tt.titleMedium),
                             const SizedBox(height: 8),
-                            Text(
-                              displayRecommendationText(
-                                currentReport.recommendationRaw,
-                              )!,
-                              style: tt.bodyMedium,
-                            ),
+                            Text(recommendation, style: tt.bodyMedium),
                           ],
                           const SizedBox(height: 14),
                           SizedBox(
@@ -199,11 +210,13 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             ),
                           ),
                           JagaSourceFooter(
-                            sourceText: displaySourceText(
-                              currentReport.sourceLabel,
-                            ),
-                            asOfText: currentReport.fetchedAtUtc != null
-                                ? 'Diperbarui ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
+                            sourceText: isLive
+                                ? currentReport.sourceLabel
+                                : null,
+                            asOfText: !isLive
+                                ? 'Laporan resmi belum tersedia di JAGA.'
+                                : currentReport.fetchedAtUtc != null
+                                ? 'Data diambil ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
                                 : null,
                           ),
                         ],
@@ -224,7 +237,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. Berlaku untuk ${ownHousehold != null ? displayHouseholdCode(ownHousehold.localCode) : "keluarga Anda"} pada pembaruan ke-${currentReport.versionSeq}.',
+                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. $acknowledgementContext',
                         style: tt.bodyMedium,
                       ),
                       const SizedBox(height: 12),

@@ -73,23 +73,16 @@ String displaySourceText(String raw) {
   if (lower.contains('panduan contoh')) {
     return 'Panduan belum diverifikasi';
   }
-  if (lower == 'fixture' ||
-      lower.contains('simulasi') ||
-      lower.contains('contoh') ||
-      lower.contains('fiktif') ||
-      lower.contains('sintetis')) {
+  if (_isFixtureText(raw)) {
     return 'Data belum diverifikasi';
   }
   return raw;
 }
 
-/// Strips internal synthetic-test wording from recommendation copy while
-/// keeping official PVMBG/BPBD recommendations verbatim.
-String? displayRecommendationText(String? raw) {
-  if (raw == null || raw.trim().isEmpty) return null;
-  final lower = raw.toLowerCase();
-  if (lower.contains('contoh sintetis') || lower.contains('uji aplikasi')) {
-    return 'Ikuti arahan resmi dari PVMBG dan BPBD setempat.';
+/// Show live recommendations verbatim and never present fixture advice.
+String? displayRecommendationText(String? raw, {required DataMode dataMode}) {
+  if (dataMode != DataMode.live || raw == null || raw.trim().isEmpty) {
+    return null;
   }
   return raw;
 }
@@ -164,7 +157,7 @@ String taskOutcomeLabel(String code) => switch (code.toUpperCase()) {
   'ASSISTED' => 'Pendampingan terlaksana',
   'FOLLOW_UP_REQUIRED' => 'Perlu tindak lanjut',
   'UNREACHABLE' => 'Belum dapat ditemui',
-  _ => code,
+  _ => 'Hasil tugas belum diketahui',
 };
 
 String helpRequestStatusLabel(String status, {bool isLocalPending = false}) {
@@ -184,13 +177,15 @@ String subjectKindLabel(String kind) => switch (kind.toLowerCase()) {
   'resident' => 'Warga',
   'request' => 'Permintaan',
   'task' => 'Tugas',
-  _ => kind,
+  _ => 'Pihak terkait belum diketahui',
 };
 
 final RegExp _fixtureOpPattern = RegExp(
   r'^(?:SIMULASI-)?OP-\d+$',
   caseSensitive: false,
 );
+
+final RegExp _demoWordPattern = RegExp(r'\bdemo\b');
 
 bool _isFixtureText(String raw) {
   final lower = raw.trim().toLowerCase();
@@ -199,6 +194,7 @@ bool _isFixtureText(String raw) {
       lower.contains('fiktif') ||
       lower.contains('contoh') ||
       lower.contains('sintetis') ||
+      _demoWordPattern.hasMatch(lower) ||
       _fixtureOpPattern.hasMatch(raw.trim());
 }
 
@@ -419,7 +415,7 @@ class JagaSectionCard extends StatelessWidget {
 class JagaSourceFooter extends StatelessWidget {
   const JagaSourceFooter({super.key, required this.sourceText, this.asOfText});
 
-  final String sourceText;
+  final String? sourceText;
   final String? asOfText;
 
   @override
@@ -429,10 +425,11 @@ class JagaSourceFooter extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Divider(color: c.borderHairline, height: 24),
-        Text(
-          'Sumber: ${displaySourceText(sourceText)}',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+        if (sourceText case final source?)
+          Text(
+            'Sumber: ${displaySourceText(source)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         if (asOfText != null) ...[
           const SizedBox(height: 4),
           Text(asOfText!, style: Theme.of(context).textTheme.bodySmall),

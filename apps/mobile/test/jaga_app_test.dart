@@ -12,6 +12,7 @@ import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
+import 'package:jaga_mobile/features/reports/report_detail_screen.dart';
 import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -206,6 +207,112 @@ class _TwoHouseholdTasksRepository extends FakeJagaRepository {
 }
 
 void main() {
+  group('Provenance detail laporan', () {
+    Future<void> openReport(
+      WidgetTester tester,
+      DataMode mode,
+      String text, {
+      FreshnessState freshness = FreshnessState.stale,
+    }) async {
+      final repo = FakeJagaRepository();
+      final controller = AppController(repository: repo);
+      addTearDown(repo.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: JagaTheme.light(),
+          home: ReportDetailScreen(
+            controller: controller,
+            report: ReportVersionView(
+              id: 'test-report',
+              volcanoId: 'volcano',
+              volcanoName: 'Gunung Merapi',
+              versionSeq: 1,
+              sourceLabel: mode == DataMode.live
+                  ? 'MAGMA Indonesia, PVMBG'
+                  : 'Panduan demo',
+              freshness: freshness,
+              dataMode: mode,
+              levelRaw: 'Level II',
+              recommendationRaw: text,
+              fetchedAtUtc: DateTime.utc(2026, 12, 12, 1),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('waktu pengambilan bukan waktu pembaruan sumber', (
+      tester,
+    ) async {
+      await openReport(
+        tester,
+        DataMode.live,
+        'Ikuti arahan resmi dari petugas.',
+      );
+      expect(find.text('Data diambil 12/12 08:00 WIB'), findsOneWidget);
+      expect(find.text('Diperbarui 12/12 08:00 WIB'), findsNothing);
+      expect(find.text('Sumber: MAGMA Indonesia, PVMBG'), findsOneWidget);
+      expect(find.text('Pembaruan ke-1'), findsOneWidget);
+    });
+
+    testWidgets('laporan tidak tersedia tidak punya nomor pembaruan', (
+      tester,
+    ) async {
+      await openReport(
+        tester,
+        DataMode.live,
+        '',
+        freshness: FreshnessState.unavailable,
+      );
+      expect(find.text('Data tidak tersedia'), findsOneWidget);
+      expect(find.textContaining('Pembaruan ke-'), findsNothing);
+    });
+
+    testWidgets(
+      'data lokal tidak menampilkan arahan atau label sumber sebagai laporan resmi',
+      (tester) async {
+        for (final wording in [
+          'Arahan demo',
+          'Arahan fiktif',
+          'Arahan contoh',
+          'Arahan sintetis',
+          'Arahan SIMULASI',
+          'Arahan tanpa penanda',
+        ]) {
+          await openReport(tester, DataMode.fixture, wording);
+          expect(find.text(wording), findsNothing);
+          expect(find.textContaining('Panduan demo'), findsNothing);
+          expect(
+            find.text('Laporan resmi belum tersedia di JAGA.'),
+            findsOneWidget,
+          );
+          expect(find.text('Level II'), findsNothing);
+          expect(find.textContaining('Pembaruan ke-'), findsNothing);
+          expect(find.textContaining('12/12 08:00 WIB'), findsNothing);
+        }
+      },
+    );
+
+    testWidgets('rekomendasi resmi tidak diubah berdasarkan kata di dalamnya', (
+      tester,
+    ) async {
+      const official =
+          'Ikuti petunjuk petugas dan lihat contoh jalur pada peta resmi.';
+      await openReport(tester, DataMode.live, official);
+      expect(find.text(official), findsOneWidget);
+    });
+  });
+
+  test('label tidak dikenal tidak menampilkan kode internal', () {
+    expect(taskOutcomeLabel('OUTCOME_NEW'), 'Hasil tugas belum diketahui');
+    expect(subjectKindLabel('UNKNOWN_ENTITY'), 'Pihak terkait belum diketahui');
+    expect(
+      displayAuthoritySource('Otoritas demo'),
+      'Belum diverifikasi otoritas',
+    );
+  });
   testWidgets('Label keluarga tidak menebak nama dari daftar satu RT', (
     tester,
   ) async {

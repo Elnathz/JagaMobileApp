@@ -423,7 +423,10 @@ class AppController extends ChangeNotifier {
     final level = (report.levelRaw == null || report.levelRaw!.isEmpty)
         ? 'Tidak tersedia pada data ini'
         : report.levelRaw!;
-    final recommendation = displayRecommendationText(report.recommendationRaw);
+    final recommendation = displayRecommendationText(
+      report.recommendationRaw,
+      dataMode: report.dataMode,
+    );
     final url = Uri.tryParse(report.officialUrl?.trim() ?? '');
     final hasOfficialLink =
         report.sourceLabel.trim() == 'MAGMA Indonesia, PVMBG' &&
