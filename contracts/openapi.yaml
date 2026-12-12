@@ -2285,6 +2285,31 @@ components:
         closed_at:
           type: [string, "null"]
           format: date-time
+    BootstrapOperationTargetItemDto:
+      type: object
+      required:
+        [community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot, excluded_at]
+      properties:
+        community_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        household_id_snapshot:
+          type: string
+          format: uuid
+        area_id_snapshot:
+          type: string
+          format: uuid
+        in_initial_snapshot:
+          type: boolean
+        excluded_at:
+          type: [string, "null"]
+          format: date-time
     BootstrapSiteItemDto:
       type: object
       required:
@@ -2496,6 +2521,37 @@ components:
         read_at:
           type: [string, "null"]
           format: date-time
+    BootstrapPriorityAssessmentItemDto:
+      type: object
+      required:
+        [id, resident_id, rule_version, band, computed_band, reason_codes, is_override, override_reason, override_expires_at, assessed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        rule_version:
+          type: string
+        band:
+          type: string
+        computed_band:
+          type: string
+        reason_codes:
+          type: array
+          items:
+            type: string
+        is_override:
+          type: boolean
+        override_reason:
+          type: [string, "null"]
+        override_expires_at:
+          type: [string, "null"]
+          format: date-time
+        assessed_at:
+          type: string
+          format: date-time
     BootstrapPersonOperationStateItemDto:
       type: object
       required:
@@ -2650,7 +2706,7 @@ components:
     BootstrapSnapshotDto:
       type: object
       required:
-        [areas, households, cycles, acknowledgements, operations, sites, residents, person_operation_state, visitors, help_requests, tasks, stays, recovery_cases, contingency_journals, review_cases, inbox_items]
+        [areas, households, cycles, acknowledgements, operations, operation_targets, sites, residents, priority_assessments, person_operation_state, visitors, help_requests, tasks, stays, recovery_cases, contingency_journals, review_cases, inbox_items]
       properties:
         areas:
           type: array
@@ -2672,6 +2728,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BootstrapOperationItemDto"
+        operation_targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapOperationTargetItemDto"
         sites:
           type: array
           items:
@@ -2680,6 +2740,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BootstrapResidentItemDto"
+        priority_assessments:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapPriorityAssessmentItemDto"
         person_operation_state:
           type: array
           items:

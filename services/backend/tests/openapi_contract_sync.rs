@@ -1,6 +1,114 @@
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use jaga_backend::{
+    app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
+};
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Duration;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct TempDb {
+    admin_url: String,
+    db_name: String,
+    pool: PgPool,
+}
+
+impl TempDb {
+    async fn create() -> Self {
+        let _ = dotenvy::dotenv();
+        let base_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            "postgres://jaga:jaga_dev_local_only@127.0.0.1:5432/jaga_fixture".to_string()
+        });
+        let (prefix, _) = base_url
+            .rsplit_once('/')
+            .expect("DATABASE_URL must contain '/'");
+        let admin_url = format!("{prefix}/postgres");
+        let db_name = format!("jaga_test_{}", Uuid::new_v4().simple());
+        let test_url = format!("{prefix}/{db_name}");
+
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&admin_url)
+            .await
+            .expect("connect to postgres admin db");
+
+        sqlx::query(&format!(r#"CREATE DATABASE "{db_name}""#))
+            .execute(&admin_pool)
+            .await
+            .expect("create temp test database");
+        admin_pool.close().await;
+
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&test_url)
+            .await
+            .expect("connect to temp test database");
+
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("run migrations on temp test database");
+
+        Self {
+            admin_url,
+            db_name,
+            pool,
+        }
+    }
+
+    async fn cleanup(self) {
+        self.pool.close().await;
+        if let Ok(admin_pool) = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&self.admin_url)
+            .await
+        {
+            let _ = sqlx::query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+            )
+            .bind(&self.db_name)
+            .execute(&admin_pool)
+            .await;
+            let _ = sqlx::query(&format!(r#"DROP DATABASE IF EXISTS "{}""#, self.db_name))
+                .execute(&admin_pool)
+                .await;
+            admin_pool.close().await;
+        }
+    }
+}
+
+async fn send_req(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header("authorization", format!("Bearer {tok}"));
+    }
+    let req = if let Some(b) = body {
+        builder = builder.header("content-type", "application/json");
+        builder.body(Body::from(b.to_string())).unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, val)
+}
 
 fn load_openapi() -> String {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -46,6 +154,7 @@ struct PropertySpec {
     enum_values: Option<Vec<String>>,
     ref_schema: Option<String>,
     items_ref: Option<String>,
+    items_scalar_type: Option<String>,
 }
 
 fn parse_property_spec(lines: &[String]) -> PropertySpec {
@@ -53,13 +162,18 @@ fn parse_property_spec(lines: &[String]) -> PropertySpec {
     let mut enum_values = None;
     let mut ref_schema = None;
     let mut items_ref = None;
+    let mut items_scalar_type = None;
     for (i, line) in lines.iter().enumerate() {
         if let Some(rest) = line.strip_prefix("type:") {
-            let val = rest.trim();
-            if val.starts_with('[') {
-                allowed_types = parse_inline_list(val);
+            if lines.get(i.saturating_sub(1)).map(String::as_str) == Some("items:") && i > 0 {
+                items_scalar_type = Some(rest.trim().trim_matches('"').to_string());
             } else {
-                allowed_types = vec![val.trim_matches('"').to_string()];
+                let val = rest.trim();
+                if val.starts_with('[') {
+                    allowed_types = parse_inline_list(val);
+                } else {
+                    allowed_types = vec![val.trim_matches('"').to_string()];
+                }
             }
         } else if let Some(rest) = line.strip_prefix("enum:") {
             enum_values = Some(parse_inline_list(rest));
@@ -86,15 +200,13 @@ fn parse_property_spec(lines: &[String]) -> PropertySpec {
         enum_values,
         ref_schema,
         items_ref,
+        items_scalar_type,
     }
 }
 
-fn parse_schema_required_and_props(
-    block: &str,
-) -> (Vec<String>, BTreeMap<String, PropertySpec>, Vec<String>) {
+fn parse_schema_required_and_props(block: &str) -> (Vec<String>, BTreeMap<String, PropertySpec>) {
     let mut required = Vec::new();
     let mut raw_props: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut schema_meta = Vec::new();
     let mut in_required = false;
     let mut in_props = false;
     let mut current_prop: Option<String> = None;
@@ -119,10 +231,6 @@ fn parse_schema_required_and_props(
             in_required = false;
             in_props = true;
             current_prop = None;
-            continue;
-        }
-        if !in_required && !in_props {
-            schema_meta.push(trimmed.to_string());
             continue;
         }
         if in_required {
@@ -157,7 +265,7 @@ fn parse_schema_required_and_props(
         .into_iter()
         .map(|(k, lines)| (k, parse_property_spec(&lines)))
         .collect();
-    (required, props, schema_meta)
+    (required, props)
 }
 
 fn value_matches_json_type(val: &Value, expected: &str) -> bool {
@@ -181,7 +289,7 @@ fn validate_object_against_schema(
     let Some(obj) = value.as_object() else {
         return Err(format!("{schema_name}: expected JSON object"));
     };
-    let (required, props, _) =
+    let (required, props) =
         parse_schema_required_and_props(extract_schema_block(yaml, schema_name));
     for req in &required {
         if !obj.contains_key(req) {
@@ -220,30 +328,37 @@ fn validate_object_against_schema(
             for item in arr {
                 validate_object_against_schema(yaml, item_schema, item)?;
             }
+        } else if let (Some(scalar_ty), Some(arr)) = (&spec.items_scalar_type, v.as_array()) {
+            for item in arr {
+                if !value_matches_json_type(item, scalar_ty) {
+                    return Err(format!(
+                        "{schema_name}.{k}[]: value {item} does not match {scalar_ty}"
+                    ));
+                }
+            }
         }
     }
     Ok(())
 }
 
-#[test]
-fn openapi_bootstrap_snapshot_schemas_match_db_nullability_and_payload_types() {
+#[tokio::test]
+async fn openapi_bootstrap_and_sync_pull_actual_responses_match_schema() {
     let yaml = load_openapi();
 
-    // 1. Structural & type checks across BootstrapData -> BootstrapSnapshotDto -> all 16 item schemas
+    // 1. Structural check: BootstrapSnapshotDto declares all 18 typed collections (no free-form objects)
     let snap_block = extract_schema_block(&yaml, "BootstrapSnapshotDto");
-    assert!(
-        !snap_block.contains("additionalProperties: true"),
-        "BootstrapSnapshotDto must not use untyped additionalProperties: true"
-    );
-    let (snap_req, snap_props, _) = parse_schema_required_and_props(snap_block);
+    assert!(!snap_block.contains("additionalProperties: true"));
+    let (snap_req, snap_props) = parse_schema_required_and_props(snap_block);
     let expected_collections = [
         ("areas", "BootstrapAreaItemDto"),
         ("households", "BootstrapHouseholdItemDto"),
         ("cycles", "BootstrapCycleItemDto"),
         ("acknowledgements", "BootstrapAcknowledgementItemDto"),
         ("operations", "BootstrapOperationItemDto"),
+        ("operation_targets", "BootstrapOperationTargetItemDto"),
         ("sites", "BootstrapSiteItemDto"),
         ("residents", "BootstrapResidentItemDto"),
+        ("priority_assessments", "BootstrapPriorityAssessmentItemDto"),
         (
             "person_operation_state",
             "BootstrapPersonOperationStateItemDto",
@@ -268,164 +383,327 @@ fn openapi_bootstrap_snapshot_schemas_match_db_nullability_and_payload_types() {
         );
     }
 
-    // 2. Full fixture payload validation exercising nullable DB columns (`age_band: null`, `roster_source: null`, `change_seq: null`, etc.)
-    //    and non-null DB columns (`cycles.report_version_id`, `operations.volcano_id`, `operations.authority_ref`).
-    let uid = "00000000-0000-0000-0000-000000000001";
-    let ts = "2026-12-12T10:00:00Z";
-    let sample_bootstrap = json!({
-        "mode": "operational",
-        "data_mode": "fixture",
-        "epoch": 1,
-        "last_seq": 5,
-        "cursor": "eyJtb2RlIjoib3BlcmF0aW9uYWwifQ",
-        "server_time_utc": ts,
-        "active_cycle_id": uid,
-        "active_operation_id": null,
-        "session": {
-            "account_id": uid,
-            "membership_id": uid,
-            "community_id": uid,
-            "role": "coordinator",
-            "area_id": null,
-            "household_id": null,
-            "scope_epoch": 1
-        },
-        "counts": {
-            "open_help_requests": 1,
-            "unread_inbox_items": 1,
-            "open_reviews": 1
-        },
-        "snapshot": {
-            "areas": [{
-                "id": uid, "community_id": uid, "parent_id": null, "kind": "RT",
-                "label": "RT 01", "active": true, "version": 1, "updated_at": ts
-            }],
-            "households": [{
-                "id": uid, "community_id": uid, "area_id": uid, "local_code": "RT01-001",
-                "active": true, "version": 1, "roster_source": null, "updated_at": ts
-            }],
-            "cycles": [{
-                "id": uid, "community_id": uid, "mode": "operational", "report_version_id": uid,
-                "status": "OPEN", "version": 1, "local_note": null, "opened_at": ts,
-                "closed_at": null, "superseded_by": null
-            }],
-            "acknowledgements": [{
-                "id": uid, "community_id": uid, "cycle_id": uid, "household_id": uid,
-                "report_version_id": uid, "channel": "app", "confirmation_method": "self",
-                "actor_id": uid, "task_id": null, "client_at": null, "server_received_at": ts
-            }],
-            "operations": [{
-                "id": uid, "community_id": uid, "mode": "operational", "volcano_id": uid,
-                "authority_ref": "SK-01", "status": "OPEN", "version": 1,
-                "opened_at": null, "closed_at": null
-            }],
-            "sites": [{
-                "id": uid, "community_id": uid, "kind": "SHELTER", "label": "Posko A",
-                "state": "open", "capacity": null, "public_visible": true,
-                "version": 1, "reviewed_at": null
-            }],
-            "residents": [{
-                "id": uid, "community_id": uid, "household_id": uid, "area_id": uid,
-                "display_name": "Warga Contoh", "age_band": null, "active": true,
-                "assessed_at": null, "version": 1, "priority_band": "UNASSESSED", "updated_at": ts
-            }],
-            "person_operation_state": [{
-                "operation_id": uid, "resident_id": uid, "status": "UNKNOWN",
-                "version": 1, "conflict": false,
-                "last_verified_observation_id": null, "latest_report_observation_id": null,
-                "as_of": ts
-            }],
-            "visitors": [{
-                "id": uid, "operation_id": uid, "site_id": uid,
-                "minimal_label": "Tamu", "observation_code": "V-01",
-                "status": "RECORDED", "observed_at": ts
-            }],
-            "help_requests": [{
-                "id": uid, "community_id": uid, "mode": "operational", "subject_kind": "resident",
-                "household_id": null, "resident_id": uid, "cycle_id": null, "operation_id": uid,
-                "category": "mobility", "status": "OPEN", "version": 1,
-                "close_reason": null, "updated_at": ts
-            }],
-            "tasks": [{
-                "id": uid, "community_id": uid, "mode": "operational", "kind": "ASSISTANCE",
-                "request_id": uid, "subject_kind": "resident", "household_id": null,
-                "resident_id": uid, "cycle_id": null, "operation_id": uid,
-                "assignee_membership_id": uid, "status": "ASSIGNED",
-                "outcome": null, "version": 1, "updated_at": ts
-            }],
-            "stays": [{
-                "id": uid, "operation_id": uid, "resident_id": uid, "site_id": uid,
-                "arrival_observation_id": uid, "checkout_observation_id": null,
-                "opened_at": ts, "checked_out_at": null, "conflict": false
-            }],
-            "recovery_cases": [{
-                "case_id": uid, "mode": "operational", "source_operation_id": uid,
-                "original_help_id": null, "subject_kind": "resident", "subject_ref": "res:01",
-                "category": "mobility", "status": "OPEN", "assignee_ref": null,
-                "next_review_at": null, "version": 1, "created_at": ts, "updated_at": ts
-            }],
-            "contingency_journals": [{
-                "id": uid, "community_id": uid, "mode": "operational",
-                "authority_ref": "SK-KONT", "authority_source": "BPBD",
-                "authority_observed_at": ts, "actor_id": uid,
-                "status": "PROVISIONAL", "created_at": ts
-            }],
-            "review_cases": [{
-                "id": uid, "community_id": uid, "mode": "operational",
-                "kind": "whereabouts_conflict", "subject_kind": "resident", "subject_id": uid,
-                "status": "OPEN", "disposition": null, "disposition_reason": null,
-                "version": 1, "resolved_at": null
-            }],
-            "inbox_items": [{
-                "id": uid, "mode": "operational", "kind": "assignment",
-                "audience_role": null, "audience_area_id": null,
-                "ref_entity_kind": "task", "ref_entity_id": uid,
-                "change_seq": null, "created_at": ts, "read_at": null
-            }]
-        }
-    });
-    validate_object_against_schema(&yaml, "BootstrapData", &sample_bootstrap)
-        .expect("sample BootstrapData payload with nullable fields must satisfy OpenAPI schema");
+    // 2. Call the ACTUAL GET /api/v1/bootstrap and GET /api/v1/sync/pull handlers against TempDb
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let area_id = Uuid::new_v4();
+    let hh_id = Uuid::new_v4();
+    let res_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let rep_ver_id = Uuid::new_v4();
+    let cycle_id = Uuid::new_v4();
+    let op_id = Uuid::new_v4();
+    let site_id = Uuid::new_v4();
+    let coord_acc = Uuid::new_v4();
+    let coord_mem = Uuid::new_v4();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas Kontrak', TRUE)",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 01', TRUE)")
+        .bind(area_id)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for mode in ["operational", "drill"] {
+        sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, $2)")
+            .bind(community_id)
+            .bind(mode)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    // Leave households.roster_source = NULL and residents.age_band = NULL to test nullable DB columns end-to-end
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, roster_source, active) VALUES ($1, $2, $3, 'RT01-001', NULL, TRUE)")
+        .bind(hh_id)
+        .bind(community_id)
+        .bind(area_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga Null Band', NULL, TRUE)")
+        .bind(res_id)
+        .bind(community_id)
+        .bind(hh_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'coord_openapi', $2, FALSE)")
+        .bind(coord_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'coordinator', TRUE)")
+        .bind(coord_mem)
+        .bind(coord_acc)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-oa-01', 'fixture', 'Gunung OpenAPI')")
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO report_versions (id, volcano_id, mode, version_seq, content_hash, title, recommendation_raw, issued_at, source_url) VALUES ($1, $2, 'fixture', 1, decode(repeat('ab', 32), 'hex'), 'Laporan', 'Rekomendasi', NOW(), 'https://example.invalid')")
+        .bind(rep_ver_id)
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO info_cycles (id, community_id, mode, report_version_id, status, opened_by) VALUES ($1, $2, 'operational', $3, 'OPEN', $4)")
+        .bind(cycle_id)
+        .bind(community_id)
+        .bind(rep_ver_id)
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO cycle_households (community_id, cycle_id, household_id, area_id_snapshot, area_label_snapshot, household_code_snapshot) VALUES ($1, $2, $3, $4, 'RT 01', 'RT01-001')")
+        .bind(community_id)
+        .bind(cycle_id)
+        .bind(hh_id)
+        .bind(area_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO acknowledgements (id, community_id, cycle_id, household_id, report_version_id, event_id, channel, confirmation_method, actor_id) VALUES ($1, $2, $3, $4, $5, $6, 'app', 'self', $7)")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(cycle_id)
+        .bind(hh_id)
+        .bind(rep_ver_id)
+        .bind(Uuid::new_v4())
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko OA', 'open', NULL, TRUE, 'test')")
+        .bind(site_id)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, 'operational', $3, 'SK-OA-01', 'BPBD', NOW(), 'OPEN', $4)")
+        .bind(op_id)
+        .bind(community_id)
+        .bind(volcano_id)
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)")
+        .bind(community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .bind(hh_id)
+        .bind(area_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'UNKNOWN')")
+        .bind(community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let rule_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO priority_rule_sets (id, community_id, rule_version, status, effective_at, rules) VALUES ($1, $2, 'v1', 'approved', NOW(), '{}'::jsonb)")
+        .bind(rule_id)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, source) VALUES ($1, $2, $3, $4, 'ROUTINE', 'ROUTINE', ARRAY['baseline'], FALSE, 'staff_verified')")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(res_id)
+        .bind(rule_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let obs_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())")
+        .bind(obs_id)
+        .bind(community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .bind(site_id)
+        .bind(coord_acc)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .bind(site_id)
+        .bind(obs_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu OA', 'vis-01', $5, NOW(), 'UNMATCHED')")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(op_id)
+        .bind(site_id)
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let hr_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'mobility', 'OPEN', $5, $6)")
+        .bind(hr_id)
+        .bind(community_id)
+        .bind(res_id)
+        .bind(op_id)
+        .bind(coord_acc)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, request_id, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'ASSISTANCE', $3, 'resident', $4, $5, $6, 'ASSIGNED', $7)")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(hr_id)
+        .bind(res_id)
+        .bind(op_id)
+        .bind(coord_mem)
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO recovery_cases (id, community_id, mode, source_operation_id, subject_kind, subject_id, area_id, subject_ref, category, status, created_by) VALUES ($1, $2, 'operational', $3, 'resident', $4, $5, 'res:oa', 'mobility', 'OPEN', $6)")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(op_id)
+        .bind(res_id)
+        .bind(area_id)
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO contingency_journals (id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status) VALUES ($1, $2, 'operational', 'SK-OA-K', 'BPBD', NOW(), $3, 'PROVISIONAL')")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(coord_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, status) VALUES ($1, $2, 'operational', 'whereabouts_conflict', 'resident', $3, 'OPEN')")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(res_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO inbox_items (id, community_id, mode, kind, ref_entity_kind, ref_entity_id, change_seq) VALUES ($1, $2, 'operational', 'assignment', 'help_request', $3, NULL)")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(hr_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE community_seq SET next_seq = 2 WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_operation_id) VALUES ($1, 'operational', 1, 'help_request', $2, 'upsert', 1, $3)")
+        .bind(community_id)
+        .bind(hr_id)
+        .bind(op_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "coord_openapi", "password": pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "login: {login}");
+    let tok = login["data"]["access_token"].as_str().unwrap();
+
+    // Actual GET /api/v1/bootstrap response validated directly against OpenAPI
+    let (st, boot_resp) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bootstrap: {boot_resp}");
+    let actual_boot = &boot_resp["data"];
+    for (col, _) in expected_collections {
+        assert!(
+            !actual_boot["snapshot"][col].as_array().unwrap().is_empty(),
+            "expected non-empty snapshot.{col} in actual handler response"
+        );
+    }
+    validate_object_against_schema(&yaml, "BootstrapData", actual_boot).expect(
+        "actual GET /api/v1/bootstrap handler response must satisfy OpenAPI BootstrapData schema",
+    );
+
+    // Actual GET /api/v1/sync/pull response validated directly against OpenAPI
+    let (st, pull_resp) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sync/pull?mode=operational",
+        Some(tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "sync pull: {pull_resp}");
+    assert!(!pull_resp["data"]["items"].as_array().unwrap().is_empty());
+    validate_object_against_schema(&yaml, "SyncPullData", &pull_resp["data"]).expect(
+        "actual GET /api/v1/sync/pull handler response must satisfy OpenAPI SyncPullData schema",
+    );
 
     // 3. Negative schema validation cases (wrong type, non-nullable null, invalid enum, missing field)
-    let mut bad_type = sample_bootstrap.clone();
+    let mut bad_type = actual_boot.clone();
     bad_type["snapshot"]["residents"][0]["version"] = json!("wrong-string-type");
     assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_type).is_err());
 
-    let mut bad_null_cycle = sample_bootstrap.clone();
+    let mut bad_null_cycle = actual_boot.clone();
     bad_null_cycle["snapshot"]["cycles"][0]["report_version_id"] = Value::Null;
     assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_null_cycle).is_err());
 
-    let mut bad_null_op = sample_bootstrap.clone();
+    let mut bad_null_op = actual_boot.clone();
     bad_null_op["snapshot"]["operations"][0]["volcano_id"] = Value::Null;
     assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_null_op).is_err());
 
-    let mut bad_enum = sample_bootstrap.clone();
+    let mut bad_enum = actual_boot.clone();
     bad_enum["mode"] = json!("staging");
     assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_enum).is_err());
 
-    // 4. SyncPullData & SyncPullItemDto serialized from Rust DTOs must also pass OpenAPI schema validation
-    let pull_data = jaga_backend::api::sync_pull::SyncPullData {
-        mode: "operational".to_string(),
-        epoch: 1,
-        scope_epoch: 1,
-        last_seq: 1,
-        next_cursor: "c2".to_string(),
-        has_more: false,
-        items: vec![jaga_backend::api::sync_pull::SyncPullItemDto {
-            seq: 1,
-            entity_kind: "help_request".to_string(),
-            entity_id: uuid::Uuid::nil(),
-            op: "upsert".to_string(),
-            entity_version: Some(1),
-            scope_area_id: None,
-            scope_operation_id: None,
-            scope_site_id: None,
-            created_at: ts.to_string(),
-            entity: None,
-        }],
-    };
-    let pull_json = serde_json::to_value(&pull_data).unwrap();
-    validate_object_against_schema(&yaml, "SyncPullData", &pull_json)
-        .expect("serialized SyncPullData must match OpenAPI SyncPullData schema");
+    let mut missing_field = actual_boot.clone();
+    missing_field["snapshot"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation_targets");
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &missing_field).is_err());
+
+    temp.cleanup().await;
 }
