@@ -5,11 +5,13 @@ on:
     branches: [deployment, main]
     paths:
       - "services/backend/**"
+      - "contracts/**"
       - ".github/workflows/backend.yml"
   push:
     branches: [deployment, main]
     paths:
       - "services/backend/**"
+      - "contracts/**"
       - ".github/workflows/backend.yml"
   workflow_dispatch:
 
