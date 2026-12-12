@@ -59,7 +59,9 @@ class LocationService {
 
       final fix = await _source.currentFix(timeout: _timeout).timeout(_timeout);
       // An off-grid or non-finite coordinate is a failed fix, not a marker.
-      if (!isValidWgs84(latitude: fix.latitude, longitude: fix.longitude)) {
+      if (!isValidWgs84(latitude: fix.latitude, longitude: fix.longitude) ||
+          !fix.accuracyMeters.isFinite ||
+          fix.accuracyMeters < 0) {
         return const GeoFixResult.failed();
       }
       return GeoFixResult.available(fix);

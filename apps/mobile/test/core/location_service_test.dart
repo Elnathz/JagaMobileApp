@@ -50,10 +50,14 @@ class _FakeSource implements PositionSource {
   }
 }
 
-GeoFix fixAt({double latitude = -7.54, double longitude = 110.44}) => GeoFix(
+GeoFix fixAt({
+  double latitude = -7.54,
+  double longitude = 110.44,
+  double accuracyMeters = 12,
+}) => GeoFix(
   latitude: latitude,
   longitude: longitude,
-  accuracyMeters: 12,
+  accuracyMeters: accuracyMeters,
   capturedAtUtc: DateTime.utc(2026, 12, 10, 12),
 );
 
@@ -150,6 +154,16 @@ void main() {
         expect(result.hasFix, isFalse);
       },
     );
+
+    for (final accuracyMeters in [double.nan, double.infinity, -1.0]) {
+      test('rejects invalid accuracy metadata: $accuracyMeters', () async {
+        final source = _FakeSource(fix: fixAt(accuracyMeters: accuracyMeters));
+        final result = await LocationService(source: source).requestFix();
+
+        expect(result.status, GeoFixStatus.failed);
+        expect(result.fallbackToManualSelection, isTrue);
+      });
+    }
 
     test(
       'concurrent calls share one attempt and one permission prompt',
