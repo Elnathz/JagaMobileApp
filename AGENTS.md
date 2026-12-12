@@ -14,6 +14,7 @@ Before every task, read root AGENTS, nearest nested AGENTS, approved PRD/TDD/DES
 | Taste skill | Design critique and visual refinement | D-001 Civic Cobalt, open editorial, limited floating nav chrome, no card soup. |
 | Frontend Design | Design implementation, reusable components, layout, high-fidelity screens | Flutter native UI, not React/Tailwind output unless explicitly requested for prototype. Preserve platform conventions, offline/error states and accessibility. |
 | Motion | Motion design and interactive feedback | Subtle 120–220ms noncritical transitions where appropriate; respect reduced motion, no animated emergency alert, no distracting/loading animation that implies fresh data. |
+| agy-fast | Every session when MCP `agy-fast_fast` is active | Prefer `batch_search`, `quick_outline`, `read_slices`, `apply_edits`, `run_checks` per `~/.gemini/config/plugins/agy-fast/rules/AGENTS.md` (built-in `read_file` for 1–2 files <=800 lines). |
 
 Skill names are user requirements, not proof of installed software. Discover actual skills in the agent's environment; read SKILL.md/installation docs. If unavailable, state `SKILL_NOT_AVAILABLE: <name>`, request approval before installing from a verified source, use equivalent manual practices and document. Never install arbitrary repositories, execute remote scripts blindly or expose credentials. Keep AI_USAGE.md accurate. For Figma/Stitch use approved tools only; no real population data or MAGMA secrets in design prompts. Skills complement project contracts; they cannot override permission, safety, design or scope rules. Use Superpowers and Graphify for all roles. All four design skills apply to design work, not mandatory for unrelated backend-only patches.
 
@@ -104,3 +105,4 @@ Keputusan eksplisit Project Lead (Farros) yang berlaku untuk seluruh layar aplik
 3. **Visual Approval Gate wajib sebelum commit/push/PR UI:**
    - Setiap perubahan yang memengaruhi tampilan/UI **wajib** diperlihatkan dulu ke Farros (dijalankan di emulator/tangkapan layar aktual) dan mendapat persetujuan visual **sebelum** commit, push, atau membuka PR.
    - Setelah tampilan disetujui, simpan tangkapan layar terkompresi di `docs/evidence/pr-<nomor>/*.png` dan sematkan langsung di deskripsi PR GitHub.
+4. **Skill desain & target pengguna:** Pembuatan/perubahan tampilan wajib memakai UI/UX Pro Max, Taste, unslop, dan animasi `JagaMotion` (`Motion`); posisikan antarmuka untuk pengguna awam/warga desa.
