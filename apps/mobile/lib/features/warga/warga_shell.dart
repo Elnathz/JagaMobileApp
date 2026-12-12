@@ -106,8 +106,10 @@ class _WargaHomeTab extends StatelessWidget {
 
     const categories = <(String, String)>[
       ('mobility', 'Bantuan mobilitas dan kendaraan'),
-      ('care_support', 'Pendampingan lansia atau anak'),
+      ('transport', 'Kendaraan evakuasi atau jemputan'),
+      ('escort', 'Pendampingan lansia, disabilitas, atau anak'),
       ('information_access', 'Akses informasi titik kumpul'),
+      ('other', 'Kebutuhan pendampingan lainnya'),
     ];
 
     showModalBottomSheet<void>(
@@ -139,7 +141,7 @@ class _WargaHomeTab extends StatelessWidget {
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 16),
-                    Text('Subjek anggota keluarga', style: tt.labelLarge),
+                    Text('Untuk siapa bantuan ini?', style: tt.labelLarge),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -159,7 +161,7 @@ class _WargaHomeTab extends StatelessWidget {
                         if (ownHousehold != null)
                           ChoiceChip(
                             label: Text(
-                              'Rumah tangga ${ownHousehold.localCode}',
+                              displayHouseholdCode(ownHousehold.localCode),
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -237,6 +239,7 @@ class _WargaHomeTab extends StatelessWidget {
         ? controller.households.first
         : null;
     final members = controller.scopedResidents;
+    final helpRequests = controller.scopedHelpRequests;
     final communityLabel =
         controller.session.communityLabel ?? 'Komunitas terdaftar';
 
@@ -266,7 +269,7 @@ class _WargaHomeTab extends StatelessWidget {
                     Text('Beranda', style: tt.headlineMedium),
                     Text(
                       ownHousehold != null
-                          ? '${ownHousehold.areaLabel} · ${ownHousehold.localCode}'
+                          ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode)}'
                           : controller.roleDisplayName,
                       style: tt.bodySmall,
                     ),
@@ -330,7 +333,7 @@ class _WargaHomeTab extends StatelessWidget {
                         children: [
                           Text(
                             ownHousehold != null
-                                ? 'Rumah Tangga ${ownHousehold.localCode}'
+                                ? displayHouseholdCode(ownHousehold.localCode)
                                 : 'Anggota Keluarga',
                             style: tt.titleMedium,
                           ),
@@ -391,11 +394,75 @@ class _WargaHomeTab extends StatelessWidget {
               ],
             ),
           ),
+          if (!controller.isPrivateScopeLocked && helpRequests.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text('Permintaan Pendampingan', style: tt.titleMedium),
+            const SizedBox(height: 8),
+            for (final req in helpRequests)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: JagaSectionCard(
+                  padding: const EdgeInsets.all(14),
+                  radius: 18,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      JagaStatusDot(
+                        label: helpRequestStatusLabel(
+                          req.status,
+                          isLocalPending: req.isLocalPending,
+                        ),
+                        color: req.isLocalPending ? c.warningText : c.primary,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _helpCategoryLabel(req.category),
+                        style: tt.titleMedium,
+                      ),
+                      Text(
+                        displayHouseholdCode(req.subjectLabel),
+                        style: tt.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 14),
+          JagaSectionCard(
+            padding: const EdgeInsets.all(16),
+            radius: 20,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                JagaStatusDot(
+                  label: 'Kontak Darurat dan Kanal Resmi',
+                  color: c.dangerText,
+                ),
+                const SizedBox(height: 6),
+                Text('Panggilan Darurat Nasional: 112', style: tt.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Gunakan 112 atau kanal resmi PVMBG/BPBD untuk keadaan darurat jiwa. Nomor posko lokal hanya ditampilkan bila telah diverifikasi komunitas.',
+                  style: tt.bodySmall,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 }
+
+String _helpCategoryLabel(String code) => switch (code) {
+  'mobility' => 'Bantuan mobilitas dan kendaraan',
+  'transport' => 'Kendaraan evakuasi atau jemputan',
+  'escort' => 'Pendampingan lansia, disabilitas, atau anak',
+  'information_access' => 'Akses informasi titik kumpul',
+  'other' => 'Kebutuhan pendampingan lainnya',
+  _ => code,
+};
 
 class _FamilyTab extends StatelessWidget {
   const _FamilyTab({required this.controller});
@@ -430,7 +497,7 @@ class _FamilyTab extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             ownHousehold != null
-                ? '${ownHousehold.localCode}, ${ownHousehold.areaLabel}. Status kedatangan terpisah dari konfirmasi informasi.'
+                ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode)}. Status kedatangan terpisah dari konfirmasi informasi.'
                 : 'Status kedatangan terpisah dari konfirmasi informasi.',
             style: tt.bodyMedium,
           ),
