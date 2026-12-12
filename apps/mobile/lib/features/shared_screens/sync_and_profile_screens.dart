@@ -178,10 +178,14 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               JagaStatusDot(
-                                label: receipt.status.name,
-                                color: receipt.status == OutboxStatus.synced
-                                    ? c.successText
-                                    : c.warningText,
+                                label: outboxStatusLabel(receipt.status),
+                                color: switch (receipt.status) {
+                                  OutboxStatus.synced => c.successText,
+                                  OutboxStatus.conflict ||
+                                  OutboxStatus.rejected ||
+                                  OutboxStatus.reviewRequired => c.dangerText,
+                                  _ => c.warningText,
+                                },
                               ),
                               Text(
                                 formatUtcTimestamp(receipt.savedAtUtc),
@@ -190,10 +194,13 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          Text(receipt.type.wireName, style: tt.titleMedium),
+                          Text(
+                            localEventTypeLabel(receipt.type),
+                            style: tt.titleMedium,
+                          ),
                           const SizedBox(height: 4),
                           Text(
-                            'ID event ${receipt.eventId.substring(0, 8)}',
+                            'Nomor catatan ${receipt.eventId.substring(0, 8)}',
                             style: tt.bodySmall,
                           ),
                         ],
