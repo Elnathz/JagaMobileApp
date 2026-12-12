@@ -5,6 +5,7 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../inbox/inbox_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 class RelawanShell extends StatefulWidget {
@@ -256,6 +257,18 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                   ],
                 ),
               ),
+              JagaInboxHeaderButton(
+                unreadCount: controller.unreadInboxCount,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      InboxScreen(controller: controller),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
               IconButton.outlined(
                 tooltip: 'Pusat Sinkronisasi',
                 onPressed: () {

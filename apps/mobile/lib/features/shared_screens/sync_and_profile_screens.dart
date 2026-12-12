@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../inbox/inbox_screen.dart';
 
 class SyncCenterScreen extends StatefulWidget {
   const SyncCenterScreen({super.key, required this.controller});
@@ -44,7 +46,25 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         final sync = widget.controller.syncView;
         final receipts = widget.controller.recentReceipts;
         return Scaffold(
-          appBar: AppBar(title: const Text('Pusat Sinkronisasi')),
+          appBar: AppBar(
+            title: const Text('Pusat Sinkronisasi'),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: JagaInboxHeaderButton(
+                  unreadCount: widget.controller.unreadInboxCount,
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      jagaPageRoute<void>(
+                        context,
+                        InboxScreen(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
