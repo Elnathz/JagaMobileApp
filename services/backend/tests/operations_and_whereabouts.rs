@@ -1499,8 +1499,19 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
     assert_eq!(st, StatusCode::CREATED, "grant rt01: {g_resp}");
     let rt01_granted = login_and_provision(&app, "rt01_grant_chk", pw, 92).await;
 
-    // 3. Reject PII in evidence_ref (single word, name with space, phone numbers)
-    for bad_ref in ["Budi Santoso", "Siti", "081234567890", "0812-3456-7890"] {
+    // 3. Reject PII in evidence_ref (single word, name with space, phone numbers, prefix+phone)
+    for bad_ref in [
+        "Budi Santoso",
+        "Siti",
+        "081234567890",
+        "0812-3456-7890",
+        "ref-081234567890",
+        "doc-081234567890",
+        "doc:0812-3456-7890",
+        "ref_6281234567890",
+        "ev-08123456",
+        "wa:08123456789",
+    ] {
         let ev_pii = rt01_granted.sign_event(json!({
             "schema_version": 2,
             "event_id": Uuid::new_v4(),

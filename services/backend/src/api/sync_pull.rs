@@ -104,6 +104,7 @@ async fn hydrate_projection(
     community_id: Uuid,
     entity_kind: &str,
     entity_id: Uuid,
+    include_override_reason: bool,
 ) -> Result<Option<serde_json::Value>, AppError> {
     let val: Option<serde_json::Value> = match entity_kind {
         "cycle" => {
@@ -294,7 +295,7 @@ async fn hydrate_projection(
                     'computed_band', pa.computed_band,
                     'reason_codes', pa.reason_codes,
                     'is_override', pa.is_override,
-                    'override_reason', pa.override_reason,
+                    'override_reason', CASE WHEN $3::BOOL THEN pa.override_reason ELSE NULL END,
                     'override_expires_at', pa.override_expires_at,
                     'assessed_at', pa.assessed_at
                 )
@@ -305,6 +306,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
+            .bind(include_override_reason)
             .fetch_optional(&state.db)
             .await?
         }
@@ -745,7 +747,14 @@ pub async fn pull_sync_projections(
         let entity = if row.op == "delete" {
             None
         } else {
-            hydrate_projection(&state, member.community_id, &row.entity_kind, row.entity_id).await?
+            hydrate_projection(
+                &state,
+                member.community_id,
+                &row.entity_kind,
+                row.entity_id,
+                member.is_desa_coordinator() || member.is_rt_coordinator(),
+            )
+            .await?
         };
         items.push(SyncPullItemDto {
             seq: row.seq,
@@ -2173,7 +2182,7 @@ pub async fn get_bootstrap(
             'computed_band', pa.computed_band,
             'reason_codes', pa.reason_codes,
             'is_override', pa.is_override,
-            'override_reason', pa.override_reason,
+            'override_reason', CASE WHEN $2::BOOL OR $3::UUID IS NOT NULL THEN pa.override_reason ELSE NULL END,
             'override_expires_at', pa.override_expires_at,
             'assessed_at', pa.assessed_at
         )

@@ -1214,12 +1214,32 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .unwrap();
     let pa_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ASSISTANCE_PRIORITY', ARRAY['elderly'], FALSE, 'staff_verified')",
+        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, override_reason, override_expires_at, assessor_id, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ROUTINE', ARRAY['elderly'], TRUE, 'Catatan sensitif keluarga untuk koordinator', NOW() + INTERVAL '7 days', $5, 'staff_verified')",
     )
     .bind(pa_id)
     .bind(fix.community_id)
     .bind(fix.res_rt01)
     .bind(pa_rule_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let vol_mem_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM memberships WHERE community_id = $1 AND account_id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.volunteer.account_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_priority', $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(vol_mem_id)
+    .bind(area_rt01_id)
+    .bind(fix.coord.account_id)
     .execute(&temp.pool)
     .await
     .unwrap();
@@ -1247,6 +1267,10 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     assert!(!snap["residents"].as_array().unwrap().is_empty());
     assert_eq!(snap["priority_assessments"].as_array().unwrap().len(), 1);
     assert_eq!(snap["priority_assessments"][0]["id"], pa_id.to_string());
+    assert_eq!(
+        snap["priority_assessments"][0]["override_reason"],
+        "Catatan sensitif keluarga untuk koordinator"
+    );
     assert_eq!(snap["acknowledgements"].as_array().unwrap().len(), 1);
     assert_eq!(snap["acknowledgements"][0]["id"], ack_id.to_string());
     assert!(!snap["person_operation_state"]
@@ -1282,6 +1306,32 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
             .unwrap()[0]["id"],
         ack_id.to_string()
     );
+    assert!(
+        res_boot["data"]["snapshot"]["priority_assessments"][0]["override_reason"].is_null(),
+        "resident must not receive raw override_reason"
+    );
+
+    // Volunteer with grant receives priority_assessment without raw free-text override_reason
+    let (st, vol_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.volunteer.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol boot: {vol_boot}");
+    let vol_pas = vol_boot["data"]["snapshot"]["priority_assessments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(vol_pas.len(), 1);
+    assert_eq!(vol_pas[0]["id"], pa_id.to_string());
+    assert_eq!(vol_pas[0]["is_override"], true);
+    assert!(
+        vol_pas[0]["override_reason"].is_null(),
+        "volunteer snapshot must redact override_reason: {vol_pas:?}"
+    );
+    let vol_cursor = vol_boot["data"]["cursor"].as_str().unwrap().to_string();
 
     // Commit a new change AFTER bootstrap at seq2 = seq1 + 1
     let seq2 = seq1 + 1;
@@ -1318,7 +1368,27 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .await
     .unwrap();
 
-    // Sync pull from bootstrap cursor yields ONLY seq2 (no gaps, no duplicates)
+    let seq3 = seq2 + 1;
+    sqlx::query(
+        "UPDATE community_seq SET next_seq = $2 WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(fix.community_id)
+    .bind(seq3 + 1)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id) VALUES ($1, 'operational', $2, 'priority_assessment', $3, 'upsert', 1, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(seq3)
+    .bind(pa_id)
+    .bind(area_rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Sync pull from bootstrap cursor yields seq2 and seq3 (no gaps, no duplicates)
     let (st, pull_body) = send_req(
         &app,
         Method::GET,
@@ -1329,9 +1399,34 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .await;
     assert_eq!(st, StatusCode::OK, "sync pull: {pull_body}");
     let items = pull_body["data"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.len(), 2);
     assert_eq!(items[0]["seq"], seq2);
     assert_eq!(items[0]["entity_id"], hr_new.to_string());
+    assert_eq!(items[1]["seq"], seq3);
+    assert_eq!(
+        items[1]["entity"]["override_reason"],
+        "Catatan sensitif keluarga untuk koordinator"
+    );
+
+    // Volunteer sync/pull also redacts override_reason on hydrated priority_assessment
+    let (st, vol_pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?mode=operational&cursor={vol_cursor}"),
+        Some(&fix.volunteer.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol sync pull: {vol_pull}");
+    let vol_items = vol_pull["data"]["items"].as_array().unwrap();
+    let vol_pa_item = vol_items
+        .iter()
+        .find(|i| i["entity_kind"] == "priority_assessment")
+        .expect("volunteer sees priority_assessment delta");
+    assert!(
+        vol_pa_item["entity"]["override_reason"].is_null(),
+        "volunteer sync pull must redact override_reason: {vol_pa_item}"
+    );
 
     temp.cleanup().await;
 }

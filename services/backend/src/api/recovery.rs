@@ -256,6 +256,69 @@ async fn has_recovery_authority(
     Ok(false)
 }
 
+async fn has_recovery_authority_for_case_tx<'e, E>(
+    executor: E,
+    member: &ActiveMember,
+    mode: &str,
+    area_id: Option<Uuid>,
+    op_id: Uuid,
+    subject_kind: &str,
+    subject_id: Uuid,
+) -> Result<bool, AppError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    if member.can_manage_area(area_id) {
+        return Ok(true);
+    }
+    let allowed: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM staff_grants g
+            WHERE g.community_id = $1
+              AND g.membership_id = $2
+              AND g.mode = $3
+              AND g.revoked_at IS NULL
+              AND (g.expires_at IS NULL OR g.expires_at > NOW())
+              AND g.capability IN ('manage_recovery', 'manage_operation', 'review_conflict')
+              AND (g.area_id IS NULL OR g.area_id = $4)
+              AND (g.operation_id IS NULL OR g.operation_id = $5)
+              AND (
+                  g.site_id IS NULL
+                  OR EXISTS (
+                      SELECT 1 FROM shelter_stays ss
+                      WHERE ss.community_id = $1
+                        AND ss.operation_id = $5
+                        AND ss.site_id = g.site_id
+                        AND (
+                            ($6 = 'resident' AND ss.resident_id = $7)
+                            OR (
+                                $6 = 'household'
+                                AND EXISTS (
+                                    SELECT 1 FROM residents r
+                                    WHERE r.community_id = $1
+                                      AND r.id = ss.resident_id
+                                      AND r.household_id = $7
+                                )
+                            )
+                        )
+                  )
+              )
+        )
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(member.membership_id)
+    .bind(mode)
+    .bind(area_id)
+    .bind(op_id)
+    .bind(subject_kind)
+    .bind(subject_id)
+    .fetch_one(executor)
+    .await?;
+    Ok(allowed)
+}
+
 async fn resolve_subject_scope_tx(
     tx: &mut Transaction<'_, Postgres>,
     community_id: Uuid,
@@ -489,7 +552,7 @@ pub async fn list_recovery_cases(
               $5::BOOL
               OR ($6::UUID IS NOT NULL AND (rc.area_id = $6 OR rc.assignee_membership_id = $8))
               OR (
-                  $7::BOOL
+                  ($6::UUID IS NOT NULL OR $7::BOOL)
                   AND (
                       rc.assignee_membership_id = $8
                       OR EXISTS (
@@ -499,7 +562,7 @@ pub async fn list_recovery_cases(
                             AND g.mode = rc.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
+                            AND g.capability IN ('manage_recovery', 'manage_operation', 'review_conflict')
                             AND (g.area_id IS NULL OR g.area_id = rc.area_id)
                             AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
                             AND (
@@ -958,13 +1021,23 @@ pub async fn act_on_recovery_case(
         ));
     }
 
+    let subject_id: Uuid = sqlx::query_scalar(
+        "SELECT subject_id FROM recovery_cases WHERE community_id = $1 AND id = $2",
+    )
+    .bind(member.community_id)
+    .bind(case_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
     let is_assignee = case_row.assignee_membership_id == Some(member.membership_id);
-    let can_review_or_coord = has_recovery_authority(
-        &mut tx,
+    let can_review_or_coord = has_recovery_authority_for_case_tx(
+        &mut *tx,
         &member,
         &case_row.mode,
         case_row.area_id,
-        Some(case_row.source_operation_id),
+        case_row.source_operation_id,
+        &case_row.subject_kind,
+        subject_id,
     )
     .await?;
 
@@ -1244,19 +1317,33 @@ pub async fn list_recovery_case_history(
         ));
     }
 
-    let case_scope: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT area_id, assignee_membership_id FROM recovery_cases WHERE community_id = $1 AND id = $2",
-    )
-    .bind(member.community_id)
-    .bind(case_id)
-    .fetch_optional(&state.db)
-    .await?;
+    #[allow(clippy::type_complexity)]
+    let case_scope: Option<(String, Uuid, String, Uuid, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as(
+            "SELECT mode, source_operation_id, subject_kind, subject_id, area_id, assignee_membership_id FROM recovery_cases WHERE community_id = $1 AND id = $2",
+        )
+        .bind(member.community_id)
+        .bind(case_id)
+        .fetch_optional(&state.db)
+        .await?;
 
-    let Some((area_id, assignee_mem)) = case_scope else {
+    let Some((mode, source_op_id, subject_kind, subject_id, area_id, assignee_mem)) = case_scope
+    else {
         return Err(AppError::NotFound);
     };
 
-    if !member.can_manage_area(area_id) && assignee_mem != Some(member.membership_id) {
+    let has_authority = assignee_mem == Some(member.membership_id)
+        || has_recovery_authority_for_case_tx(
+            &state.db,
+            &member,
+            &mode,
+            area_id,
+            source_op_id,
+            &subject_kind,
+            subject_id,
+        )
+        .await?;
+    if !has_authority {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
             "Tidak berwenang melihat riwayat kasus pemulihan ini.".to_string(),
@@ -1439,6 +1526,15 @@ pub async fn transition_lifecycle_phase(
         }
     }
 
+    // Serialize per-(community_id, mode) phase transitions including the first-write insert
+    // when no row exists yet in `community_phases` so concurrent initializers cannot bypass
+    // optimistic concurrency checks.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('community_phase:' || $1::text || ':' || $2, 0))")
+        .bind(member.community_id)
+        .bind(mode)
+        .execute(&mut *tx)
+        .await?;
+
     let current_ver: Option<i64> = sqlx::query_scalar(
         "SELECT version FROM community_phases WHERE community_id = $1 AND mode = $2 FOR UPDATE",
     )
@@ -1464,37 +1560,75 @@ pub async fn transition_lifecycle_phase(
 
     let now = OffsetDateTime::now_utc();
     let new_ver = current_ver.unwrap_or(0) + 1;
-    let saved = sqlx::query_as::<_, PhaseDbRow>(
-        r#"
-        INSERT INTO community_phases (
-            community_id, mode, phase, authority_ref, authority_source,
-            authority_issued_at, operation_id, version, updated_by, updated_at
+    let saved = if let Some(expected_cur) = current_ver {
+        sqlx::query_as::<_, PhaseDbRow>(
+            r#"
+            UPDATE community_phases
+            SET phase = $3,
+                authority_ref = $4,
+                authority_source = $5,
+                authority_issued_at = $6,
+                operation_id = $7,
+                version = $8,
+                updated_by = $9,
+                updated_at = $10
+            WHERE community_id = $1
+              AND mode = $2
+              AND version = $11
+            RETURNING phase, authority_ref, authority_source, authority_issued_at, operation_id, version, updated_at
+            "#,
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        ON CONFLICT (community_id, mode) DO UPDATE SET
-            phase = EXCLUDED.phase,
-            authority_ref = EXCLUDED.authority_ref,
-            authority_source = EXCLUDED.authority_source,
-            authority_issued_at = EXCLUDED.authority_issued_at,
-            operation_id = EXCLUDED.operation_id,
-            version = EXCLUDED.version,
-            updated_by = EXCLUDED.updated_by,
-            updated_at = EXCLUDED.updated_at
-        RETURNING phase, authority_ref, authority_source, authority_issued_at, operation_id, version, updated_at
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(mode)
-    .bind(&req.phase)
-    .bind(auth_ref)
-    .bind(auth_source)
-    .bind(auth_issued_at)
-    .bind(req.operation_id)
-    .bind(new_ver)
-    .bind(member.account_id)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(&req.phase)
+        .bind(auth_ref)
+        .bind(auth_source)
+        .bind(auth_issued_at)
+        .bind(req.operation_id)
+        .bind(new_ver)
+        .bind(member.account_id)
+        .bind(now)
+        .bind(expected_cur)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "VERSION_CONFLICT",
+                "Versi fase bencana telah berubah; muat ulang sebelum melakukan transisi."
+                    .to_string(),
+            )
+        })?
+    } else {
+        sqlx::query_as::<_, PhaseDbRow>(
+            r#"
+            INSERT INTO community_phases (
+                community_id, mode, phase, authority_ref, authority_source,
+                authority_issued_at, operation_id, version, updated_by, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT (community_id, mode) DO NOTHING
+            RETURNING phase, authority_ref, authority_source, authority_issued_at, operation_id, version, updated_at
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(&req.phase)
+        .bind(auth_ref)
+        .bind(auth_source)
+        .bind(auth_issued_at)
+        .bind(req.operation_id)
+        .bind(new_ver)
+        .bind(member.account_id)
+        .bind(now)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "VERSION_CONFLICT",
+                "Fase bencana telah diinisialisasi oleh permintaan lain.".to_string(),
+            )
+        })?
+    };
 
     let phase_entity_id = req.operation_id.unwrap_or(member.community_id);
     let seq = append_scoped_change_tx(

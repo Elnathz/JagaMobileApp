@@ -1114,9 +1114,18 @@ async fn recovery_cases_list_isolates_residents_and_carryover_validates_help_rel
     assert_eq!(st, StatusCode::OK);
     assert_eq!(site_rec_list["data"]["items"].as_array().unwrap().len(), 0);
 
-    // Recovery action rejects PII / single-word evidence_ref
+    // Recovery action rejects PII / single-word / prefix+phone evidence_ref
     let c1_id = c1["data"]["case_id"].as_str().unwrap();
-    for bad_ev in ["Siti", "081234567890", "Budi Santoso"] {
+    for bad_ev in [
+        "Siti",
+        "081234567890",
+        "Budi Santoso",
+        "ref-081234567890",
+        "doc-081234567890",
+        "doc:0812-3456-7890",
+        "ref_6281234567890",
+        "ev-08123456",
+    ] {
         let (st, _) = send_req(
             &app,
             Method::POST,
@@ -1136,6 +1145,384 @@ async fn recovery_cases_list_isolates_residents_and_carryover_validates_help_rel
             "expected 422 for bad evidence_ref '{bad_ev}'"
         );
     }
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn recovery_manage_grant_consistency_and_phase_first_write_race() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let rt03_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res1_id = Uuid::new_v4();
+    let res3_id = Uuid::new_v4();
+    let desa_acc = Uuid::new_v4();
+    let desa_mem = Uuid::new_v4();
+    let op_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let site_a = Uuid::new_v4();
+    let site_b = Uuid::new_v4();
+
+    sqlx::query("INSERT INTO communities (id, label, active) VALUES ($1, 'Desa Grant Race', TRUE)")
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for mode in ["operational", "drill"] {
+        sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, $2)")
+            .bind(community_id)
+            .bind(mode)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (aid, lbl) in [(rt01_id, "RT 01"), (rt03_id, "RT 03")] {
+        sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', $3, TRUE)")
+            .bind(aid)
+            .bind(community_id)
+            .bind(lbl)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (hid, aid, code) in [
+        (hh01_id, rt01_id, "RT01-001"),
+        (hh03_id, rt03_id, "RT03-001"),
+    ] {
+        sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, $4, TRUE)")
+            .bind(hid)
+            .bind(community_id)
+            .bind(aid)
+            .bind(code)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    for (rid, hid, name) in [
+        (res1_id, hh01_id, "Warga Satu"),
+        (res3_id, hh03_id, "Warga Tiga"),
+    ] {
+        sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ADULT', TRUE)")
+            .bind(rid)
+            .bind(community_id)
+            .bind(hid)
+            .bind(name)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+    let pw = "JagaLocalPass#2026!";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'desa_race', $2, FALSE)")
+        .bind(desa_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'coordinator', TRUE)")
+        .bind(desa_mem)
+        .bind(desa_acc)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-race', 'fixture', 'Gunung Uji')")
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, 'operational', $3, 'SK-RACE', 'BPBD', NOW(), 'OPEN', $4)")
+        .bind(op_id)
+        .bind(community_id)
+        .bind(volcano_id)
+        .bind(desa_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (sid, lbl) in [(site_a, "Posko A"), (site_b, "Posko B")] {
+        sqlx::query("INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', $3, 'open', 20, TRUE, 'test')")
+            .bind(sid)
+            .bind(community_id)
+            .bind(lbl)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    let (_, desa_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "desa_race", "password": pw })),
+    )
+    .await;
+    let desa_tok = desa_login["data"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Concurrent first-write POST /api/v1/lifecycle/phase when community_phases row does not exist:
+    //    exactly one succeeds (v1) and one fails with 409 VERSION_CONFLICT.
+    let phase_body_1 = json!({
+        "mode": "operational",
+        "expected_version": 0,
+        "phase": "RESPONSE",
+        "authority_ref": "SK-RACE-01",
+        "authority_source": "BPBD",
+        "authority_issued_at": "2026-12-12T10:00:00Z",
+        "operation_id": op_id,
+        "reason": "Permintaan pertama"
+    });
+    let phase_body_2 = json!({
+        "mode": "operational",
+        "expected_version": 0,
+        "phase": "RECOVERY",
+        "authority_ref": "SK-RACE-02",
+        "authority_source": "BPBD",
+        "authority_issued_at": "2026-12-12T10:00:01Z",
+        "operation_id": op_id,
+        "reason": "Permintaan kedua bersamaan"
+    });
+    let ((st1, r1), (st2, r2)) = tokio::join!(
+        send_req(
+            &app,
+            Method::POST,
+            "/api/v1/lifecycle/phase",
+            Some(&desa_tok),
+            Some(phase_body_1)
+        ),
+        send_req(
+            &app,
+            Method::POST,
+            "/api/v1/lifecycle/phase",
+            Some(&desa_tok),
+            Some(phase_body_2)
+        ),
+    );
+    let ok_count = [st1, st2]
+        .into_iter()
+        .filter(|&s| s == StatusCode::OK)
+        .count();
+    let conflict_count = [st1, st2]
+        .into_iter()
+        .filter(|&s| s == StatusCode::CONFLICT)
+        .count();
+    assert_eq!(ok_count, 1, "expected 1 winner: ({st1} {r1}), ({st2} {r2})");
+    assert_eq!(
+        conflict_count, 1,
+        "expected 1 conflict: ({st1} {r1}), ({st2} {r2})"
+    );
+    let db_ver: i64 = sqlx::query_scalar(
+        "SELECT version FROM community_phases WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(db_ver, 1);
+
+    // 2. Consistent manage_recovery capability policy across list / history / actions
+    let (st, c_rt01) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(&desa_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "subject_kind": "resident",
+            "subject_id": res1_id,
+            "category": "mobility"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let c1_id = c_rt01["data"]["case_id"].as_str().unwrap().to_string();
+
+    let (st, c_rt03) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/recovery/cases",
+        Some(&desa_tok),
+        Some(json!({
+            "mode": "operational",
+            "source_operation_id": op_id,
+            "subject_kind": "resident",
+            "subject_id": res3_id,
+            "category": "medical"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let c3_id = c_rt03["data"]["case_id"].as_str().unwrap().to_string();
+
+    // Grant ONLY `manage_recovery` for RT 01 + op_id to a volunteer with NO assignment
+    let vol_acc = Uuid::new_v4();
+    let vol_mem = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_manage_rec', $2, FALSE)")
+        .bind(vol_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'volunteer', TRUE)")
+        .bind(vol_mem)
+        .bind(vol_acc)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_recovery', $4, $5, $6)")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(vol_mem)
+        .bind(rt01_id)
+        .bind(op_id)
+        .bind(desa_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (_, vol_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "vol_manage_rec", "password": pw })),
+    )
+    .await;
+    let vol_tok = vol_login["data"]["access_token"].as_str().unwrap();
+
+    // List sees ONLY RT 01 case (even without assignment)
+    let (st, list_res) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/recovery/cases?mode=operational",
+        Some(vol_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "list manage_recovery: {list_res}");
+    let list_items = list_res["data"]["items"].as_array().unwrap();
+    assert_eq!(list_items.len(), 1);
+    assert_eq!(list_items[0]["case_id"], c1_id);
+
+    // History succeeds on RT 01 and forbids RT 03
+    let (st, h1) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases/{c1_id}/history"),
+        Some(vol_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "history rt01: {h1}");
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases/{c3_id}/history"),
+        Some(vol_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Action succeeds on RT 01 and forbids RT 03
+    let (st, act1) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{c1_id}/actions"),
+        Some(vol_tok),
+        Some(json!({
+            "expected_version": 1,
+            "action": "RESOLVE",
+            "reason": "Selesai oleh pemegang grant manage_recovery",
+            "evidence_ref": "ba-serah-terima-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "action rt01: {act1}");
+    assert_eq!(act1["data"]["status"], "RESOLVED");
+
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{c3_id}/actions"),
+        Some(vol_tok),
+        Some(json!({
+            "expected_version": 1,
+            "action": "RESOLVE",
+            "reason": "Coba RT 03 di luar scope",
+            "evidence_ref": "ba-serah-terima-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Volunteer with site-scoped `manage_recovery` on site_a sees 0 cases before stay at site_a
+    let vol_site_acc = Uuid::new_v4();
+    let vol_site_mem = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_rec_site_a', $2, FALSE)")
+        .bind(vol_site_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'volunteer', TRUE)")
+        .bind(vol_site_mem)
+        .bind(vol_site_acc)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_recovery', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(community_id)
+        .bind(vol_site_mem)
+        .bind(site_a)
+        .bind(desa_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let (_, vol_site_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "vol_rec_site_a", "password": pw })),
+    )
+    .await;
+    let vol_site_tok = vol_site_login["data"]["access_token"].as_str().unwrap();
+
+    let (st, site_list_empty) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/recovery/cases?mode=operational",
+        Some(vol_site_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        site_list_empty["data"]["items"].as_array().unwrap().len(),
+        0
+    );
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases/{c1_id}/history"),
+        Some(vol_site_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
     temp.cleanup().await;
 }
