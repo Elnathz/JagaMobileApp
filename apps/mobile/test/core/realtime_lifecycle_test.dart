@@ -64,6 +64,7 @@ void main() {
   late int connectedFalse;
   late int lockedCalls;
   late int pullCount;
+  late List<int> appliedPullIds;
   Completer<void>? pullGate;
   late Future<String?> Function() tokenReader;
   late Future<String> Function() refreshReader;
@@ -76,6 +77,7 @@ void main() {
     connectedFalse = 0;
     lockedCalls = 0;
     pullCount = 0;
+    appliedPullIds = <int>[];
     pullGate = null;
     tokenReader = () async => 'token-123';
     refreshReader = () async => 'token-456';
@@ -83,9 +85,13 @@ void main() {
       transport: transport,
       readAccessToken: () => tokenReader(),
       refreshAfterUnauthorized: () => refreshReader(),
-      onPull: () {
-        pullCount++;
-        return pullGate?.future ?? Future<void>.value();
+      onPull: (isCurrent) {
+        final pullId = ++pullCount;
+        final pending = pullGate;
+        if (pending == null) return Future<void>.value();
+        return pending.future.then((_) {
+          if (isCurrent()) appliedPullIds.add(pullId);
+        });
       },
       notifier: notifier,
       onConnectionChanged: (connected) =>
@@ -149,6 +155,52 @@ void main() {
     pullGate!.complete();
     await settle();
   });
+
+  test(
+    'new session gets a separate pull while stale completion is fenced',
+    () async {
+      final oldPull = Completer<void>();
+      final newPull = Completer<void>();
+
+      controller.setAuthenticated(true, sessionIdentity: 'session-old');
+      await settle();
+      transport.emit(const SseFrame(heartbeat: true));
+      await settle();
+
+      pullGate = oldPull;
+      transport.emit(_hintFrame);
+      await settle();
+      expect(pullCount, 1);
+
+      controller.setAuthenticated(false);
+      controller.setAuthenticated(true, sessionIdentity: 'session-new');
+      await settle(15);
+      expect(transport.connectCount, 2);
+      transport.emit(const SseFrame(heartbeat: true));
+      await settle();
+
+      pullGate = newPull;
+      transport.emit(_hintFrame);
+      await settle();
+      expect(
+        pullCount,
+        2,
+        reason: 'the new session must not join the old session pull',
+      );
+
+      oldPull.complete();
+      await settle();
+      expect(
+        appliedPullIds,
+        isEmpty,
+        reason: 'a stale pull completion must not apply its result',
+      );
+
+      newPull.complete();
+      await settle();
+      expect(appliedPullIds, <int>[2]);
+    },
+  );
 
   test('comment/heartbeat frames refresh liveness without pulling', () async {
     controller.setAuthenticated(true);

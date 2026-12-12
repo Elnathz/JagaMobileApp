@@ -31,7 +31,7 @@ class RealtimeController {
     required SseTransport transport,
     required Future<String?> Function() readAccessToken,
     required Future<String> Function() refreshAfterUnauthorized,
-    required Future<void> Function() onPull,
+    required Future<void> Function(bool Function() isCurrent) onPull,
     RealtimeNotifier? notifier,
     void Function(bool connected)? onConnectionChanged,
     void Function()? onLocked,
@@ -63,7 +63,7 @@ class RealtimeController {
   final SseTransport _transport;
   final Future<String?> Function() _readAccessToken;
   final Future<String> Function() _refreshAfterUnauthorized;
-  final Future<void> Function() _onPull;
+  final Future<void> Function(bool Function() isCurrent) _onPull;
   final RealtimeNotifier _notifier;
   final void Function(bool connected)? _onConnectionChanged;
   final void Function()? _onLocked;
@@ -81,7 +81,7 @@ class RealtimeController {
   Timer? _reconnectTimer;
   Timer? _idleTimer;
   Timer? _fallbackTimer;
-  Future<void>? _pullInFlight;
+  final Map<int, Future<void>> _pullsInFlight = <int, Future<void>>{};
   Future<void> _cancelInFlight = Future<void>.value();
   bool _cancellationFailed = false;
 
@@ -237,7 +237,7 @@ class RealtimeController {
     final hint = RealtimeHint.fromFrame(frame);
     if (hint == null) return;
     _notifier.notifyReceivedUpdate();
-    unawaited(_pullSingleFlight());
+    unawaited(_pullSingleFlight(generation));
   }
 
   void _handleDone(int generation, int connection) {
@@ -350,19 +350,24 @@ class RealtimeController {
     _fallbackTimer = Timer(Duration(milliseconds: waitMs), () {
       _fallbackTimer = null;
       if (!_isCurrent(generation)) return;
-      if (!_connected) unawaited(_pullSingleFlight());
+      if (!_connected) unawaited(_pullSingleFlight(generation));
       _scheduleFallbackPoll(generation);
     });
   }
 
-  Future<void> _pullSingleFlight() {
-    final existing = _pullInFlight;
+  Future<void> _pullSingleFlight(int generation) {
+    if (!_isCurrent(generation)) return Future<void>.value();
+    final existing = _pullsInFlight[generation];
     if (existing != null) return existing;
+
     late final Future<void> attempt;
-    attempt = _onPull().whenComplete(() {
-      if (identical(_pullInFlight, attempt)) _pullInFlight = null;
-    });
-    _pullInFlight = attempt;
+    attempt = Future<void>.sync(() => _onPull(() => _isCurrent(generation)))
+        .whenComplete(() {
+          if (identical(_pullsInFlight[generation], attempt)) {
+            _pullsInFlight.remove(generation);
+          }
+        });
+    _pullsInFlight[generation] = attempt;
     return attempt;
   }
 

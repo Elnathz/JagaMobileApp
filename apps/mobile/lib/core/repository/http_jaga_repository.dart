@@ -54,10 +54,11 @@ class HttpJagaRepository implements JagaRepository {
           AppError<String>(failure: final failure) => throw failure,
         };
       },
-      onPull: () async {
-        // The durable scoped pull (`GET /sync/pull`) is not routed yet; the
-        // public snapshot refresh is the only real pull available, so a hint
-        // degrades to it instead of inventing a scoped cursor.
+      onPull: (isCurrent) async {
+        // A scoped cursor/projection consumer still depends on bootstrap. Until
+        // that exists, only refresh public data, and do not start it for a stale
+        // realtime generation.
+        if (!isCurrent()) return;
         await syncNow();
       },
       notifier: InAppRealtimeNotifier(_emitSync),
