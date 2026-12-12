@@ -744,9 +744,11 @@ paths:
       summary: Published public road graph snapshot (nodes, destinations, segments, restrictions)
       description: >-
         Sanitized read-only routing graph for published corridors (SIMULASI until official
-        authorization), strictly isolated by mode (operational vs drill). Segment status is null
-        if never restricted, or CLOSED | LIMITED | UNKNOWN | OPEN_REVIEWED (UNKNOWN =
-        expired/unresolved).
+        authorization), operational namespace only. Drill data is served solely through
+        authenticated, scoped endpoints. Nodes and segments tied to non-public sites are omitted
+        entirely, so hidden locations cannot be inferred from labels, coordinates, or geometry.
+        Segment status is null if never restricted, or CLOSED | LIMITED | UNKNOWN | OPEN_REVIEWED
+        (UNKNOWN = expired/unresolved or missing review_due).
       parameters:
         - name: community
           in: query
@@ -759,7 +761,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [operational, drill]
+            enum: [operational]
             default: operational
       responses:
         "200":
@@ -783,10 +785,11 @@ paths:
       security: []
       summary: Deterministic evacuation corridor route calculation (Dijkstra, no safety guarantee)
       description: >-
-        Read-only public route computation on published corridors, strictly isolated by mode
-        (operational vs drill, matching GET /api/v1/public/roads). Returns HTTP 200 for all domain
+        Read-only public route computation on published corridors in the operational namespace
+        only (drill requires an authenticated, scoped endpoint). Returns HTTP 200 for all domain
         route states including NO_ROUTE, REVIEW_REQUIRED, and STALE_GRAPH (never HTTP 409 for
-        stale graph). Never claims a route is safe.
+        stale graph). A start node must exist in the published graph and have
+        manual_start_allowed = TRUE. Never claims a route is safe.
       requestBody:
         required: true
         content:
@@ -1630,7 +1633,7 @@ components:
           type: string
         mode:
           type: string
-          enum: [operational, drill]
+          enum: [operational]
         data_mode:
           type: string
           enum: [fixture, live]
@@ -1664,7 +1667,7 @@ components:
           maxLength: 64
         mode:
           type: string
-          enum: [operational, drill]
+          enum: [operational]
           default: operational
         graph_version:
           type: integer
@@ -1862,6 +1865,9 @@ components:
         review_due:
           type: [string, "null"]
           format: date-time
+          description: >-
+            Required when decision is OPEN_REVIEWED (otherwise 422 INVALID_INPUT). A missing
+            review_due is always read back as UNKNOWN, never as a clean open state.
         source_ref:
           type: [string, "null"]
           maxLength: 120

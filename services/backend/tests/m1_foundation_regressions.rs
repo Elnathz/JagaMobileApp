@@ -161,7 +161,7 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
             "postgres://jaga:pass@127.0.0.1:5432/jaga_live",
         ),
         ("MAGMA_MODE", "live"),
-        ("MAGMA_BASE_URL", "https://magma.esdm.go.id/api"),
+        ("MAGMA_BASE_URL", "https://vsi.esdm.go.id/data"),
         ("MAGMA_APP_ID", "app-1"),
         ("MAGMA_SECRET_KEY", "secret-1"),
     ]);
@@ -177,10 +177,10 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         Err(ConfigError::MissingLiveConfig(_))
     ));
 
-    // Add paths/quotas with invalid TTL (< 3s) -> rejected.
-    env_map.insert("MAGMA_AUTH_PATH", "/v1/auth");
-    env_map.insert("MAGMA_VOLCANOES_PATH", "/v1/volcanoes");
-    env_map.insert("MAGMA_REPORTS_PATH", "/v1/reports");
+    // Add approved paths/quotas with invalid TTL (< 3s) -> rejected.
+    env_map.insert("MAGMA_AUTH_PATH", "/api/login/stakeholder");
+    env_map.insert("MAGMA_VOLCANOES_PATH", "/api/v2/volcano/list");
+    env_map.insert("MAGMA_REPORTS_PATH", "/api/v2/volcano/var");
     env_map.insert("MAGMA_QUOTA_PER_MINUTE", "10");
     env_map.insert("MAGMA_QUOTA_PER_DAY", "100");
     env_map.insert("MAGMA_CACHE_TTL_SECONDS", "2");
@@ -197,9 +197,21 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         Err(ConfigError::LiveGateUnverified("MAGMA_BASE_URL"))
     ));
 
-    // Valid G01/G06 config -> parses cleanly, redacts credentials in Debug, and still keeps
-    // live readiness fail-closed in M1 until the live adapter is wired.
-    env_map.insert("MAGMA_BASE_URL", "https://magma.esdm.go.id/api");
+    // Unapproved base origin or unapproved endpoint path -> rejected fail-closed.
+    env_map.insert("MAGMA_BASE_URL", "https://unapproved.esdm.go.id/data");
+    assert!(matches!(
+        Config::from_lookup(lookup_from_map(&env_map)),
+        Err(ConfigError::InvalidValue("MAGMA_BASE_URL", _))
+    ));
+    env_map.insert("MAGMA_BASE_URL", "https://vsi.esdm.go.id/data");
+    env_map.insert("MAGMA_AUTH_PATH", "/v1/unapproved-login");
+    assert!(matches!(
+        Config::from_lookup(lookup_from_map(&env_map)),
+        Err(ConfigError::InvalidValue("MAGMA_AUTH_PATH", _))
+    ));
+    env_map.insert("MAGMA_AUTH_PATH", "/api/login/stakeholder");
+
+    // Quota ceiling enforcement: 61/min and 5001/day rejected fail-closed; 60/min & 5000/day accepted.
     env_map.insert(
         "LEASE_SIGNING_KEY_ID",
         "10000000-0000-4000-8000-000000000098",
@@ -208,6 +220,20 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         "LEASE_SIGNING_KEY_HEX",
         "1111111111111111111111111111111111111111111111111111111111111111",
     );
+    env_map.insert("MAGMA_QUOTA_PER_MINUTE", "61");
+    assert!(matches!(
+        Config::from_lookup(lookup_from_map(&env_map)),
+        Err(ConfigError::InvalidValue("MAGMA_QUOTA_PER_MINUTE", _))
+    ));
+    env_map.insert("MAGMA_QUOTA_PER_MINUTE", "60");
+    env_map.insert("MAGMA_QUOTA_PER_DAY", "5001");
+    assert!(matches!(
+        Config::from_lookup(lookup_from_map(&env_map)),
+        Err(ConfigError::InvalidValue("MAGMA_QUOTA_PER_DAY", _))
+    ));
+    env_map.insert("MAGMA_QUOTA_PER_DAY", "5000");
+
+    // Valid G01/G06 config at exact boundary (60/min, 5000/day) -> parses cleanly & redacts secrets.
     let valid_live = Config::from_lookup(lookup_from_map(&env_map)).expect("valid live config");
     let debug_str = format!("{valid_live:?}");
     assert!(
@@ -220,14 +246,15 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         "Debug must redact database_url"
     );
     assert!(
-        !valid_live.is_live_gate_ready(),
-        "live_gate_ready must stay false until live adapter is wired"
+        valid_live.is_live_gate_ready(),
+        "live_gate_ready must be true once G01 verified and live adapter is wired"
     );
 
-    // /ready fails closed (503) on healthy DB even with AppState::from_config(&valid_live).
+    // /ready fails closed (503) when live_gate_ready is false (e.g. AppState::new in Live mode),
+    // and succeeds (200 OK) when fully verified live config is passed via AppState::from_config.
     let db = TempDb::create().await;
-    let unverified_live_app = build_router(AppState::from_config(db.pool.clone(), &valid_live));
-    let resp_live = unverified_live_app
+    let unverified_live_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Live));
+    let resp_unverified = unverified_live_app
         .oneshot(
             Request::builder()
                 .uri("/ready")
@@ -236,7 +263,19 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         )
         .await
         .expect("ready resp");
-    assert_eq!(resp_live.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(resp_unverified.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let verified_live_app = build_router(AppState::from_config(db.pool.clone(), &valid_live));
+    let resp_live = verified_live_app
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .expect("ready req"),
+        )
+        .await
+        .expect("ready resp");
+    assert_eq!(resp_live.status(), StatusCode::OK);
 
     // /ready returns 200 OK on fully migrated DB in Fixture mode.
     let fixture_app = build_router(AppState::new(db.pool.clone(), MagmaMode::Fixture));

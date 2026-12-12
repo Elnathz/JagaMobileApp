@@ -8,6 +8,8 @@ pub mod envelope;
 pub mod health;
 pub mod public;
 pub mod realtime;
+pub mod road_reports;
 pub mod roster;
+pub mod routing;
 pub mod sync;
 pub mod sync_pull;
