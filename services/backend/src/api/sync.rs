@@ -3376,6 +3376,7 @@ pub async fn pull_sync_changes(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
@@ -3406,6 +3407,7 @@ pub async fn pull_sync_changes(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)

@@ -550,6 +550,7 @@ pub async fn get_dashboard(
                                 AND g.mode = $3
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN (
                                     'verify_whereabouts',
                                     'contingency_record',

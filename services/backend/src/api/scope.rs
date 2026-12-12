@@ -172,6 +172,7 @@ where
                                 AND g.mode = $5
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation', 'contingency_record')
                                 -- Requested operation context (when provided) must be permitted by grant
                                 AND ($8::UUID IS NULL OR g.operation_id IS NULL OR g.operation_id = $8)
@@ -202,11 +203,6 @@ where
                                                           AND op.mode = $5
                                                     )
                                                 )
-                                            )
-                                            OR (
-                                                g.operation_id IS NULL
-                                                AND g.area_id IS NULL
-                                                AND g.capability IN ('manage_sites', 'manage_operation')
                                             )
                                             OR (
                                                 g.operation_id IS NULL
@@ -439,6 +435,7 @@ pub async fn compute_scoped_site_occupancy(
                     AND g.mode = op.mode
                     AND g.revoked_at IS NULL
                     AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                    AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                     AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation', 'contingency_record')
                     AND (g.site_id IS NULL OR g.site_id = ss.site_id)
                     AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
@@ -522,6 +519,7 @@ pub async fn compute_scoped_site_occupancy(
                         AND g.mode = $3
                         AND g.revoked_at IS NULL
                         AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                         AND g.capability IN (
                             'verify_whereabouts',
                             'contingency_record',
@@ -652,6 +650,7 @@ where
                                 AND g.mode = o.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN (
                                     'manage_operation',
                                     'verify_whereabouts',
@@ -809,6 +808,7 @@ where
                             AND g.mode = $3
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN (
                                 'verify_whereabouts',
                                 'contingency_record',
@@ -899,6 +899,7 @@ where
               AND g.mode = $3
               AND g.revoked_at IS NULL
               AND (g.expires_at IS NULL OR g.expires_at > NOW())
+              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
               AND g.capability IN (
                   'verify_whereabouts',
                   'contingency_record',
@@ -970,6 +971,7 @@ where
               AND g.mode = $3
               AND g.revoked_at IS NULL
               AND (g.expires_at IS NULL OR g.expires_at > NOW())
+              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
               AND g.capability IN (
                   'manage_operation',
                   'verify_whereabouts',

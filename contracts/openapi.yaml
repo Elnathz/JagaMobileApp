@@ -1115,6 +1115,12 @@ components:
     IssueGrantRequest:
       type: object
       required: [membership_id, capability]
+      description: >-
+        Grants are bounded by scope. Grants for `volunteer` memberships must set at
+        least one of `area_id`, `site_id`, or `operation_id`; an all-null scope is
+        rejected with 422 `INVALID_INPUT` so a legacy row can never act as a
+        community-wide wildcard. The only intentionally community-wide capability is
+        `verify_road_report`, documented in ROUTING_LIFECYCLE_CONTRACT.
       properties:
         membership_id:
           type: string

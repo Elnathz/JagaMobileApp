@@ -2942,3 +2942,255 @@ async fn bootstrap_and_sync_pull_null_area_inbox_active_op_and_site_grant_profil
 
     temp.cleanup().await;
 }
+
+/// Regression for review: an `IssueGrantRequest` with `area_id`/`site_id`/`operation_id`
+/// all NULL used to be accepted for volunteers, and each NULL dimension then behaved as a
+/// community-wide wildcard in every read predicate. Issuance must now fail closed.
+#[tokio::test]
+async fn issue_grant_rejects_volunteer_grant_without_any_scope() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let vol_mem: Uuid = sqlx::query_scalar(
+        "SELECT m.id FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.username_norm = 'vol_m3' AND m.community_id = $1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    // All three scope dimensions NULL -> 422 INVALID_INPUT.
+    let (st, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_mem,
+            "capability": "verify_whereabouts",
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unscoped volunteer grant must be rejected: {body}"
+    );
+    assert_eq!(body["error"]["code"], "INVALID_INPUT");
+
+    // Control: one explicit scope dimension is still accepted.
+    let (st, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": fix.site_a,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "scoped grant must still work: {body}"
+    );
+
+    temp.cleanup().await;
+}
+
+/// Regression for review: a grant row already present in the database with every scope
+/// dimension NULL (legacy data / direct SQL) must never act as a community-wide wildcard.
+/// Bootstrap and sync/pull must both keep resident roster and priority profile scoped.
+#[tokio::test]
+async fn legacy_unscoped_volunteer_grant_does_not_widen_bootstrap_or_sync_pull() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    // Give res_rt01 a priority profile so a grant-wildcard leak would be observable.
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO priority_rule_sets (id, community_id, rule_version, status, effective_at, rules) VALUES ($1, $2, 'v1-legacy-null', 'approved', NOW(), '{}'::jsonb)",
+    )
+    .bind(rule_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, assessor_id, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ASSISTANCE_PRIORITY', ARRAY['mobility_support'], FALSE, $5, 'staff_verified')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(rule_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Volunteer with area_id = NULL and NO tasks: the only thing that could open data is
+    // the legacy all-NULL grant row inserted directly below (issuance now rejects it).
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let acc = Uuid::new_v4();
+    let mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'legacy_vol_null', $2, FALSE)",
+    )
+    .bind(acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, 'volunteer', NULL, NULL, TRUE)",
+    )
+    .bind(mem)
+    .bind(acc)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for capability in ["verify_whereabouts", "review_priority"] {
+        sqlx::query(
+            "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, granted_by) VALUES ($1, $2, $3, 'operational', $4, $5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mem)
+        .bind(capability)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let (st, login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "legacy_vol_null", "password": pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok = login["data"]["access_token"].as_str().unwrap().to_string();
+
+    // Bootstrap: no roster, no households, no priority profile, no active operation.
+    let (st, boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        boot["data"]["active_operation_id"].is_null(),
+        "all-NULL grant must not open operation scope: {boot}"
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["residents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "all-NULL grant must not open community roster: {boot}"
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["households"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["priority_assessments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "all-NULL review_priority grant must not open priority profile: {boot}"
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["areas"].as_array().unwrap().len(),
+        0
+    );
+
+    // sync/pull: a resident change inside RT01 must not be emitted either.
+    let cursor = boot["data"]["cursor"].as_str().unwrap().to_string();
+    let next_seq: i64 = sqlx::query_scalar(
+        "INSERT INTO community_seq (community_id, mode, epoch, next_seq) VALUES ($1, 'operational', 1, 2) ON CONFLICT (community_id, mode) DO UPDATE SET next_seq = community_seq.next_seq + 1 RETURNING next_seq - 1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id) VALUES ($1, 'operational', $2, 'resident', $3, 'upsert', 2, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(next_seq)
+    .bind(fix.res_rt01)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "pull: {pull}");
+    let leaked = pull["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| {
+            item["entity_kind"] == "resident" && item["entity_id"] == fix.res_rt01.to_string()
+        });
+    assert!(
+        !leaked,
+        "all-NULL grant must not emit resident change across scope: {pull}"
+    );
+
+    // Sanity: the seeded fixture really had a roster/profile the grant could have exposed.
+    let (st, coord_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!coord_boot["data"]["snapshot"]["residents"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!coord_boot["data"]["snapshot"]["priority_assessments"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    temp.cleanup().await;
+}

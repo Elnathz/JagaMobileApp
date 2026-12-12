@@ -330,6 +330,7 @@ async fn hydrate_operation_dto(
                             AND g.mode = $7
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN (
                                 'manage_operation',
                                 'verify_whereabouts',
@@ -1294,6 +1295,7 @@ pub async fn list_operation_targets(
                             AND g.mode = $12
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('manage_operation', 'verify_whereabouts', 'manage_sites')
                             AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
                             AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
@@ -1450,6 +1452,7 @@ pub async fn list_operation_whereabouts(
                             AND g.mode = $10
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('manage_operation', 'verify_whereabouts', 'manage_sites')
                             AND (g.operation_id IS NULL OR g.operation_id = w.operation_id)
                             AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
@@ -1556,6 +1559,7 @@ pub async fn list_operation_stays(
                   AND g.mode = $3
                   AND g.revoked_at IS NULL
                   AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                  AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                   AND g.capability IN ('manage_operation', 'verify_whereabouts', 'manage_sites')
                   AND (g.operation_id IS NULL OR g.operation_id = $4)
                   AND ($5::UUID IS NULL OR g.site_id IS NULL OR g.site_id = $5)
@@ -1625,6 +1629,7 @@ pub async fn list_operation_stays(
                             AND g.mode = $10
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('manage_sites', 'verify_whereabouts', 'manage_operation')
                             AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
                             AND (g.site_id IS NULL OR g.site_id = ss.site_id)
@@ -1796,6 +1801,7 @@ pub async fn list_visitors(
                         AND g.mode = $2
                         AND g.revoked_at IS NULL
                         AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                         AND g.capability IN (
                             'verify_whereabouts',
                             'contingency_record',
@@ -2250,6 +2256,7 @@ pub async fn get_operational_map(
                                 AND g.mode = $7
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN (
                                     'manage_operation',
                                     'verify_whereabouts',

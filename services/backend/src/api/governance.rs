@@ -1359,6 +1359,7 @@ pub async fn create_handover(
                   AND g.mode = $3
                   AND g.revoked_at IS NULL
                   AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                  AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                   AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
                   AND (g.area_id IS NULL OR g.area_id = $4)
                   AND (g.operation_id IS NULL OR ($5::UUID IS NOT NULL AND g.operation_id = $5))
@@ -1419,6 +1420,7 @@ pub async fn create_handover(
                             AND g.mode = rc.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
                             AND (g.area_id IS NULL OR g.area_id = rc.area_id)
                             AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)

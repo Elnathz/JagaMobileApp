@@ -258,7 +258,7 @@ async fn has_road_verify_authority<'e, E: sqlx::PgExecutor<'e>>(
     mode: &str,
 ) -> Result<bool, AppError> {
     member
-        .has_scoped_capability_exec(exec, "verify_road_report", Some(mode), None, None, None)
+        .has_community_wide_capability_exec(exec, "verify_road_report", Some(mode))
         .await
 }
 

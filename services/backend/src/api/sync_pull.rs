@@ -307,6 +307,7 @@ async fn hydrate_projection(
                               AND g_fp.mode = $5
                               AND g_fp.revoked_at IS NULL
                               AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
+                              AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                               AND g_fp.capability = 'review_priority'
                               AND ($6::UUID IS NULL OR h.area_id = $6)
                               AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
@@ -344,6 +345,7 @@ async fn hydrate_projection(
                               AND g_fp.mode = $5
                               AND g_fp.revoked_at IS NULL
                               AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
+                              AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                               AND g_fp.capability = 'review_priority'
                               AND ($6::UUID IS NULL OR h.area_id = $6)
                               AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
@@ -381,6 +383,7 @@ async fn hydrate_projection(
                               AND g_fp.mode = $5
                               AND g_fp.revoked_at IS NULL
                               AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
+                              AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                               AND g_fp.capability = 'review_priority'
                               AND ($6::UUID IS NULL OR h.area_id = $6)
                               AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
@@ -799,6 +802,7 @@ pub async fn pull_sync_projections(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability = 'review_priority'
                                 AND ($4::UUID IS NULL OR c.scope_area_id IS NULL OR c.scope_area_id = $4)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
@@ -828,6 +832,7 @@ pub async fn pull_sync_projections(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND (
                                     (c.entity_kind IN ('resident', 'household') AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation'))
                                     OR (c.entity_kind NOT IN ('resident', 'household') AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation', 'manage_sites', 'manage_recovery', 'review_conflict'))
@@ -1246,6 +1251,7 @@ pub async fn get_bootstrap(
                         AND g.mode = hr.mode
                         AND g.revoked_at IS NULL
                         AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                        AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                         AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                         AND ($4::uuid IS NULL OR COALESCE(h.area_id, h_res.area_id) = $4)
                         AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
@@ -1598,6 +1604,7 @@ pub async fn get_bootstrap(
                       AND g_fp.mode = $7
                       AND g_fp.revoked_at IS NULL
                       AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
+                      AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                       AND g_fp.capability = 'review_priority'
                       AND ($5::UUID IS NULL OR h.area_id = $5)
                       AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
@@ -1635,6 +1642,7 @@ pub async fn get_bootstrap(
                       AND g_fp.mode = $7
                       AND g_fp.revoked_at IS NULL
                       AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
+                      AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                       AND g_fp.capability = 'review_priority'
                       AND ($5::UUID IS NULL OR h.area_id = $5)
                       AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
@@ -1672,6 +1680,7 @@ pub async fn get_bootstrap(
                       AND g_fp.mode = $7
                       AND g_fp.revoked_at IS NULL
                       AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
+                      AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                       AND g_fp.capability = 'review_priority'
                       AND ($5::UUID IS NULL OR h.area_id = $5)
                       AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
@@ -1713,6 +1722,7 @@ pub async fn get_bootstrap(
                             AND g.mode = $7
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
                             AND ($5::UUID IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
@@ -1828,6 +1838,7 @@ pub async fn get_bootstrap(
                             AND g.mode = hr.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                             AND ($6::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $6)
                             AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
@@ -1946,6 +1957,7 @@ pub async fn get_bootstrap(
                             AND g.mode = o.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'manage_operation')
                             AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
                             AND (g.site_id IS NULL OR g.site_id = ss.site_id)
@@ -2063,6 +2075,7 @@ pub async fn get_bootstrap(
                             AND g.mode = $6
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.area_id = a.id
                       )
                       OR EXISTS (
@@ -2132,6 +2145,7 @@ pub async fn get_bootstrap(
                             AND g.mode = $7
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
                             AND ($5::UUID IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
@@ -2240,6 +2254,7 @@ pub async fn get_bootstrap(
                             AND g.mode = ic.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                             AND ($6::UUID IS NULL OR h.area_id = $6)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
@@ -2317,6 +2332,7 @@ pub async fn get_bootstrap(
                             AND g.mode = o.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'manage_operation')
                             AND ($6::UUID IS NULL OR h.area_id = $6)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
@@ -2450,6 +2466,7 @@ pub async fn get_bootstrap(
                             AND g.mode = rc.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('manage_recovery', 'manage_operation', 'review_conflict')
                             AND (g.area_id IS NULL OR g.area_id = COALESCE(rc.area_id, h.area_id, h_res.area_id))
                             AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
@@ -2636,6 +2653,7 @@ pub async fn get_bootstrap(
                             AND g.mode = o.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'manage_operation')
                             AND ($6::UUID IS NULL OR ot.area_id_snapshot = $6)
                             AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
@@ -2722,6 +2740,7 @@ pub async fn get_bootstrap(
                             AND g.mode = $7
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability = 'review_priority'
                             AND ($5::UUID IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
