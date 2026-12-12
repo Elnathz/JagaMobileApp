@@ -1062,29 +1062,26 @@ class FakeJagaRepository implements JagaRepository {
       expectedVersion: command.expectedVersion,
       payload: const <String, dynamic>{},
     );
-    if (command.mode == _session.appMode) {
-      _tasks = _tasks
-          .map(
-            (t) => t.id == command.taskId
-                ? TaskView(
-                    id: t.id,
-                    kind: t.kind,
-                    subjectKind: t.subjectKind,
-                    subjectId: t.subjectId,
-                    subjectLabel: t.subjectLabel,
-                    status: t.status,
-                    version: t.version,
-                    requestId: t.requestId,
-                    assignedToMe: t.assignedToMe,
-                    hasPendingLocalUpdate: true,
-                  )
-                : t,
-          )
-          .toList();
-      _emitAll();
-    }
+    if (command.mode == _session.appMode) _markTaskPending(task);
     return receipt;
   });
+
+  void _markTaskPending(TaskView task) {
+    final index = _tasks.indexWhere((entry) => entry.id == task.id);
+    _tasks[index] = TaskView(
+      id: task.id,
+      kind: task.kind,
+      subjectKind: task.subjectKind,
+      subjectId: task.subjectId,
+      subjectLabel: task.subjectLabel,
+      status: task.status,
+      version: task.version,
+      requestId: task.requestId,
+      assignedToMe: task.assignedToMe,
+      hasPendingLocalUpdate: true,
+    );
+    _emitAll();
+  }
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueTaskOutcome(
@@ -1102,7 +1099,26 @@ class FakeJagaRepository implements JagaRepository {
     ).where((t) => t.id == command.taskId).firstOrNull;
     if (task == null) throw AppFailure.notFound();
 
-    return _recordFakeEvent(
+    final hasPendingTaskEvent = _currentAccountOutbox.any(
+      (entry) =>
+          entry.mode == command.mode &&
+          entry.subjectId == command.taskId &&
+          (entry.receipt.type == Jaga2EventType.taskStarted ||
+              entry.receipt.type == Jaga2EventType.taskOutcome) &&
+          (entry.receipt.status == OutboxStatus.pending ||
+              entry.receipt.status == OutboxStatus.relayed),
+    );
+    // Other modes stay isolated and are staged for review by fixture sync.
+    if (command.mode == _session.appMode &&
+        (task.status != 'IN_PROGRESS' ||
+            task.version != command.expectedVersion ||
+            hasPendingTaskEvent)) {
+      throw AppFailure.conflict(
+        code: 'TASK_NOT_READY',
+        userMessage: 'Tugas belum bisa diperbarui. Sinkronkan dulu.',
+      );
+    }
+    final receipt = _recordFakeEvent(
       type: Jaga2EventType.taskOutcome,
       mode: command.mode,
       subjectKind: SubjectKind.task,
@@ -1110,6 +1126,8 @@ class FakeJagaRepository implements JagaRepository {
       expectedVersion: command.expectedVersion,
       payload: <String, dynamic>{'outcome': command.outcomeCode},
     );
+    if (command.mode == _session.appMode) _markTaskPending(task);
+    return receipt;
   });
 
   @override
