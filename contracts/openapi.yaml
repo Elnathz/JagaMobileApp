@@ -2134,6 +2134,94 @@ components:
         open_reviews:
           type: integer
           format: int64
+    BootstrapAreaItemDto:
+      type: object
+      required:
+        [id, community_id, parent_id, kind, label, active, version, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: [string, "null"]
+          format: uuid
+        kind:
+          type: string
+        label:
+          type: string
+        active:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapHouseholdItemDto:
+      type: object
+      required:
+        [id, community_id, area_id, local_code, active, version, roster_source, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        local_code:
+          type: string
+        active:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        roster_source:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapAcknowledgementItemDto:
+      type: object
+      required:
+        [id, community_id, cycle_id, household_id, report_version_id, channel, confirmation_method, actor_id, task_id, client_at, server_received_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        cycle_id:
+          type: string
+          format: uuid
+        household_id:
+          type: string
+          format: uuid
+        report_version_id:
+          type: string
+          format: uuid
+        channel:
+          type: string
+        confirmation_method:
+          type: string
+        actor_id:
+          type: string
+          format: uuid
+        task_id:
+          type: [string, "null"]
+          format: uuid
+        client_at:
+          type: [string, "null"]
+          format: date-time
+        server_received_at:
+          type: string
+          format: date-time
     BootstrapCycleItemDto:
       type: object
       required:
@@ -2408,15 +2496,178 @@ components:
         read_at:
           type: [string, "null"]
           format: date-time
+    BootstrapPersonOperationStateItemDto:
+      type: object
+      required:
+        [operation_id, resident_id, status, version, conflict, last_verified_observation_id, latest_report_observation_id, as_of]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        conflict:
+          type: boolean
+        last_verified_observation_id:
+          type: [string, "null"]
+          format: uuid
+        latest_report_observation_id:
+          type: [string, "null"]
+          format: uuid
+        as_of:
+          type: string
+          format: date-time
+    BootstrapVisitorItemDto:
+      type: object
+      required:
+        [id, operation_id, site_id, minimal_label, observation_code, status, observed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        minimal_label:
+          type: string
+        observation_code:
+          type: string
+        status:
+          type: string
+        observed_at:
+          type: string
+          format: date-time
+    BootstrapRecoveryCaseItemDto:
+      type: object
+      required:
+        [case_id, mode, source_operation_id, original_help_id, subject_kind, subject_ref, category, status, assignee_ref, next_review_at, version, created_at, updated_at]
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        source_operation_id:
+          type: string
+          format: uuid
+        original_help_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+        subject_ref:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+        assignee_ref:
+          type: [string, "null"]
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapContingencyJournalItemDto:
+      type: object
+      required:
+        [id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        authority_ref:
+          type: string
+        authority_source:
+          type: string
+        authority_observed_at:
+          type: string
+          format: date-time
+        actor_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    BootstrapReviewCaseItemDto:
+      type: object
+      required:
+        [id, community_id, mode, kind, subject_kind, subject_id, status, disposition, disposition_reason, version, resolved_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        subject_kind:
+          type: string
+        subject_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        disposition:
+          type: [string, "null"]
+        disposition_reason:
+          type: [string, "null"]
+        version:
+          type: integer
+          format: int64
+        resolved_at:
+          type: [string, "null"]
+          format: date-time
     BootstrapSnapshotDto:
       type: object
       required:
-        [cycles, operations, sites, residents, help_requests, tasks, stays, inbox_items]
+        [areas, households, cycles, acknowledgements, operations, sites, residents, person_operation_state, visitors, help_requests, tasks, stays, recovery_cases, contingency_journals, review_cases, inbox_items]
       properties:
+        areas:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapAreaItemDto"
+        households:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapHouseholdItemDto"
         cycles:
           type: array
           items:
             $ref: "#/components/schemas/BootstrapCycleItemDto"
+        acknowledgements:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapAcknowledgementItemDto"
         operations:
           type: array
           items:
@@ -2429,6 +2680,14 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BootstrapResidentItemDto"
+        person_operation_state:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapPersonOperationStateItemDto"
+        visitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapVisitorItemDto"
         help_requests:
           type: array
           items:
@@ -2441,6 +2700,18 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BootstrapStayItemDto"
+        recovery_cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapRecoveryCaseItemDto"
+        contingency_journals:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapContingencyJournalItemDto"
+        review_cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapReviewCaseItemDto"
         inbox_items:
           type: array
           items:

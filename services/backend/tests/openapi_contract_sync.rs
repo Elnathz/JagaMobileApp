@@ -142,6 +142,34 @@ fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
     let (snap_req, snap_props) = parse_schema_required_and_props(snap_block);
     let expected_collections = [
         (
+            "areas",
+            "BootstrapAreaItemDto",
+            &[
+                "id",
+                "community_id",
+                "parent_id",
+                "kind",
+                "label",
+                "active",
+                "version",
+                "updated_at",
+            ][..],
+        ),
+        (
+            "households",
+            "BootstrapHouseholdItemDto",
+            &[
+                "id",
+                "community_id",
+                "area_id",
+                "local_code",
+                "active",
+                "version",
+                "roster_source",
+                "updated_at",
+            ][..],
+        ),
+        (
             "cycles",
             "BootstrapCycleItemDto",
             &[
@@ -155,6 +183,23 @@ fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
                 "opened_at",
                 "closed_at",
                 "superseded_by",
+            ][..],
+        ),
+        (
+            "acknowledgements",
+            "BootstrapAcknowledgementItemDto",
+            &[
+                "id",
+                "community_id",
+                "cycle_id",
+                "household_id",
+                "report_version_id",
+                "channel",
+                "confirmation_method",
+                "actor_id",
+                "task_id",
+                "client_at",
+                "server_received_at",
             ][..],
         ),
         (
@@ -202,6 +247,33 @@ fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
                 "version",
                 "priority_band",
                 "updated_at",
+            ][..],
+        ),
+        (
+            "person_operation_state",
+            "BootstrapPersonOperationStateItemDto",
+            &[
+                "operation_id",
+                "resident_id",
+                "status",
+                "version",
+                "conflict",
+                "last_verified_observation_id",
+                "latest_report_observation_id",
+                "as_of",
+            ][..],
+        ),
+        (
+            "visitors",
+            "BootstrapVisitorItemDto",
+            &[
+                "id",
+                "operation_id",
+                "site_id",
+                "minimal_label",
+                "observation_code",
+                "status",
+                "observed_at",
             ][..],
         ),
         (
@@ -260,6 +332,57 @@ fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
             ][..],
         ),
         (
+            "recovery_cases",
+            "BootstrapRecoveryCaseItemDto",
+            &[
+                "case_id",
+                "mode",
+                "source_operation_id",
+                "original_help_id",
+                "subject_kind",
+                "subject_ref",
+                "category",
+                "status",
+                "assignee_ref",
+                "next_review_at",
+                "version",
+                "created_at",
+                "updated_at",
+            ][..],
+        ),
+        (
+            "contingency_journals",
+            "BootstrapContingencyJournalItemDto",
+            &[
+                "id",
+                "community_id",
+                "mode",
+                "authority_ref",
+                "authority_source",
+                "authority_observed_at",
+                "actor_id",
+                "status",
+                "created_at",
+            ][..],
+        ),
+        (
+            "review_cases",
+            "BootstrapReviewCaseItemDto",
+            &[
+                "id",
+                "community_id",
+                "mode",
+                "kind",
+                "subject_kind",
+                "subject_id",
+                "status",
+                "disposition",
+                "disposition_reason",
+                "version",
+                "resolved_at",
+            ][..],
+        ),
+        (
             "inbox_items",
             "BootstrapInboxItemDto",
             &[
@@ -299,7 +422,38 @@ fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
         let expected_set: BTreeSet<&str> = expected_fields.iter().copied().collect();
         assert_eq!(req_set, expected_set, "{item_schema} required mismatch");
         assert_eq!(prop_set, expected_set, "{item_schema} properties mismatch");
+        for (prop_name, prop_lines) in &item_props {
+            assert!(
+                prop_lines.iter().any(|l| l.starts_with("type:")),
+                "{item_schema}.{prop_name} must declare explicit type"
+            );
+        }
     }
+
+    // Spot-check nullability & enum declarations against PR #28 SQL jsonb_build_object output
+    let (_, ack_props) = parse_schema_required_and_props(extract_schema_block(
+        &yaml,
+        "BootstrapAcknowledgementItemDto",
+    ));
+    assert!(ack_props["task_id"]
+        .iter()
+        .any(|l| l.contains(r#"[string, "null"]"#)));
+    assert!(ack_props["client_at"]
+        .iter()
+        .any(|l| l.contains(r#"[string, "null"]"#)));
+    let (_, site_props) =
+        parse_schema_required_and_props(extract_schema_block(&yaml, "BootstrapSiteItemDto"));
+    assert!(site_props["capacity"]
+        .iter()
+        .any(|l| l.contains(r#"[integer, "null"]"#)));
+    assert!(site_props["public_visible"]
+        .iter()
+        .any(|l| l == "type: boolean"));
+    let (_, cyc_props) =
+        parse_schema_required_and_props(extract_schema_block(&yaml, "BootstrapCycleItemDto"));
+    assert!(cyc_props["mode"]
+        .iter()
+        .any(|l| l == "enum: [operational, drill]"));
 
     // 3. SyncPullData & SyncPullItemDto stay aligned with Rust serialization DTOs
     let pull_data = jaga_backend::api::sync_pull::SyncPullData {
