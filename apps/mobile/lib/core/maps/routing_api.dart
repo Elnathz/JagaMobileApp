@@ -38,7 +38,11 @@ class RoutingApi {
     }
 
     final data = _asMap(envelope.data, envelope.requestId);
-    final snapshot = RoadSnapshot._fromJson(data, envelope.requestId);
+    final snapshot = RoadSnapshot._fromJson(
+      data,
+      community: community,
+      requestId: envelope.requestId,
+    );
     if (snapshot.mode != mode || snapshot.dataMode != expectedDataMode) {
       throw AppFailure.malformedPayload(requestId: envelope.requestId);
     }
@@ -62,6 +66,13 @@ class RoutingApi {
         userMessage: 'Pilih wilayah untuk menghitung rute.',
       );
     }
+    if (snapshot.community != community) {
+      throw AppFailure.conflict(
+        code: 'ROUTE_COMMUNITY_CHANGED',
+        userMessage: 'Wilayah berubah. Muat ulang data koridor sebelum rute.',
+      );
+    }
+
     final start = snapshot.nodes.where((node) => node.id == startNodeId);
     if (start.length != 1 || !start.single.manualStartAllowed) {
       throw AppFailure.validation(
@@ -96,9 +107,19 @@ class RoutingApi {
 
     final result = RouteResult._fromJson(
       _asMap(envelope.data, envelope.requestId),
-      envelope.requestId,
+      community: community,
+      requestId: envelope.requestId,
     );
     if (result.mode != snapshot.mode || result.dataMode != snapshot.dataMode) {
+      throw AppFailure.malformedPayload(requestId: envelope.requestId);
+    }
+    if (result.status == RouteStatus.available &&
+        result.edgeIds.isEmpty &&
+        !_isValidZeroDistanceResult(
+          result: result,
+          startNode: start.single,
+          destinationNodeId: destination.single.nodeId,
+        )) {
       throw AppFailure.malformedPayload(requestId: envelope.requestId);
     }
     if (result.status == RouteStatus.available &&
@@ -110,6 +131,21 @@ class RoutingApi {
       );
     }
     return result;
+  }
+
+  bool _isValidZeroDistanceResult({
+    required RouteResult result,
+    required RoadNode startNode,
+    required String destinationNodeId,
+  }) {
+    if (startNode.id != destinationNodeId ||
+        result.distanceMeters != 0 ||
+        result.geometry.length != 1) {
+      return false;
+    }
+    final point = result.geometry.single;
+    return point.latitude == startNode.latitude &&
+        point.longitude == startNode.longitude;
   }
 }
 
@@ -184,6 +220,7 @@ enum RouteStatus {
 
 class RoadSnapshot {
   const RoadSnapshot({
+    required this.community,
     required this.graphVersion,
     required this.routingRevision,
     required this.asOfUtc,
@@ -195,6 +232,7 @@ class RoadSnapshot {
     required this.segments,
   });
 
+  final String community;
   final int graphVersion;
   final int routingRevision;
   final DateTime asOfUtc;
@@ -205,13 +243,18 @@ class RoadSnapshot {
   final List<RoutingDestination> destinations;
   final List<RoadSegment> segments;
 
-  factory RoadSnapshot._fromJson(Map<String, dynamic> json, String? requestId) {
+  factory RoadSnapshot._fromJson(
+    Map<String, dynamic> json, {
+    required String community,
+    required String? requestId,
+  }) {
     final mode = _appMode(_requiredString(json, 'mode', requestId), requestId);
     final dataMode = _dataMode(
       _requiredString(json, 'data_mode', requestId),
       requestId,
     );
     return RoadSnapshot(
+      community: community,
       graphVersion: _positiveInt(json, 'graph_version', requestId),
       routingRevision: _positiveInt(json, 'routing_revision', requestId),
       asOfUtc: _requiredDate(json, 'as_of', requestId),
@@ -387,6 +430,7 @@ class RoutePoint {
 
 class RouteResult {
   const RouteResult({
+    required this.community,
     required this.status,
     required this.reason,
     required this.edgeIds,
@@ -401,6 +445,7 @@ class RouteResult {
     required this.dataMode,
   });
 
+  final String community;
   final RouteStatus status;
   final String? reason;
   final List<String> edgeIds;
@@ -417,18 +462,30 @@ class RouteResult {
   /// This contract explicitly forbids a safety guarantee.
   bool get isSafetyGuarantee => false;
 
-  bool get canDisplayPolyline =>
+  bool canDisplayPolylineFor({
+    required RoadSnapshot currentSnapshot,
+    required DateTime serverNowUtc,
+  }) =>
       status == RouteStatus.available &&
       edgeIds.isNotEmpty &&
-      geometry.length >= 2;
+      geometry.length >= 2 &&
+      validUntilUtc != null &&
+      !serverNowUtc.isBefore(computedAtUtc) &&
+      serverNowUtc.isBefore(validUntilUtc!) &&
+      matchesSnapshot(currentSnapshot);
 
   bool matchesSnapshot(RoadSnapshot snapshot) =>
+      community == snapshot.community &&
       graphVersion == snapshot.graphVersion &&
       routingRevision == snapshot.routingRevision &&
       mode == snapshot.mode &&
       dataMode == snapshot.dataMode;
 
-  factory RouteResult._fromJson(Map<String, dynamic> json, String? requestId) {
+  factory RouteResult._fromJson(
+    Map<String, dynamic> json, {
+    required String community,
+    required String? requestId,
+  }) {
     if (_requiredBool(json, 'is_safety_guarantee', requestId)) {
       throw AppFailure.malformedPayload(requestId: requestId);
     }
@@ -440,18 +497,20 @@ class RouteResult {
     final geometry = _asList(json, 'geometry', requestId)
         .map((point) => RoutePoint._fromJson(point, requestId))
         .toList(growable: false);
-    if (status == RouteStatus.available &&
-        (edgeIds.isEmpty || geometry.length < 2)) {
-      throw AppFailure.malformedPayload(requestId: requestId);
-    }
     final distance = _optionalInt(json, 'distance_m', requestId);
     if (distance != null && distance < 0) {
       throw AppFailure.malformedPayload(requestId: requestId);
     }
-    if (status == RouteStatus.available && distance == null) {
+    final hasPathGeometry =
+        edgeIds.isNotEmpty && geometry.length >= 2 && distance != 0;
+    final isZeroDistanceShape =
+        edgeIds.isEmpty && geometry.length == 1 && distance == 0;
+    if (status == RouteStatus.available &&
+        (distance == null || (!hasPathGeometry && !isZeroDistanceShape))) {
       throw AppFailure.malformedPayload(requestId: requestId);
     }
     return RouteResult(
+      community: community,
       status: status,
       reason: _optionalString(json, 'reason', requestId),
       edgeIds: edgeIds,

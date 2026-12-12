@@ -56,9 +56,12 @@ Map<String, Object?> _node({
   'manual_start_allowed': manualStartAllowed,
 };
 
-Map<String, Object?> _destination({bool eligible = true}) => {
+Map<String, Object?> _destination({
+  bool eligible = true,
+  String nodeId = '10000000-0000-4000-8000-000000000002',
+}) => {
   'site_id': _siteId,
-  'node_id': '10000000-0000-4000-8000-000000000002',
+  'node_id': nodeId,
   'label': 'Posko Simulasi',
   'kind': 'SHELTER',
   'state': 'open',
@@ -77,15 +80,19 @@ Map<String, Object?> _snapshot({
   bool destinationEligible = true,
   Object? latitude = -7.5,
   Object? segmentStatus,
+  int routingRevision = 8,
+  String destinationNodeId = '10000000-0000-4000-8000-000000000002',
 }) => {
   'graph_version': 3,
-  'routing_revision': 8,
+  'routing_revision': routingRevision,
   'as_of': '2026-12-12T08:59:00Z',
   'source_ref': 'SIMULASI:fixture-graph-v1',
   'mode': mode,
   'data_mode': dataMode,
   'nodes': [_node(manualStartAllowed: manualStartAllowed, lat: latitude)],
-  'destinations': [_destination(eligible: destinationEligible)],
+  'destinations': [
+    _destination(eligible: destinationEligible, nodeId: destinationNodeId),
+  ],
   'segments': [
     {
       'segment_id': _edgeId,
@@ -109,18 +116,24 @@ Map<String, Object?> _route({
   int graphVersion = 3,
   int routingRevision = 8,
   bool safetyGuarantee = false,
+  List<String>? edgeIds,
+  List<Object?>? geometry,
+  int? distanceMeters,
+  String? validUntil = '2026-12-12T09:15:00Z',
 }) => {
   'status': status,
   'reason': status == 'AVAILABLE' ? null : 'Tidak ada jalur pada graph ini.',
-  'edge_ids': status == 'AVAILABLE' ? [_edgeId] : <String>[],
-  'geometry': status == 'AVAILABLE'
-      ? [_point(), _point(lat: -7.51, lon: 110.41)]
-      : <Object?>[],
-  'distance_m': status == 'AVAILABLE' ? 500 : null,
+  'edge_ids': edgeIds ?? (status == 'AVAILABLE' ? [_edgeId] : <String>[]),
+  'geometry':
+      geometry ??
+      (status == 'AVAILABLE'
+          ? [_point(), _point(lat: -7.51, lon: 110.41)]
+          : <Object?>[]),
+  'distance_m': distanceMeters ?? (status == 'AVAILABLE' ? 500 : null),
   'graph_version': graphVersion,
   'routing_revision': routingRevision,
   'computed_at': '2026-12-12T09:00:00Z',
-  'valid_until': '2026-12-12T09:15:00Z',
+  'valid_until': validUntil,
   'source_ref': 'SIMULASI:fixture-graph-v1',
   'mode': mode,
   'data_mode': dataMode,
@@ -148,6 +161,7 @@ void main() {
           expectedDataMode: DataMode.fixture,
         );
 
+        expect(snapshot.community, 'sim-desa');
         expect(snapshot.graphVersion, 3);
         expect(snapshot.routingRevision, 8);
         expect(snapshot.dataMode, DataMode.fixture);
@@ -161,6 +175,33 @@ void main() {
         });
       },
     );
+
+    test('rejects a snapshot reused for another community', () async {
+      final harness = _api([_snapshot()]);
+      final snapshot = await harness.api.fetchSnapshot(
+        community: 'sim-desa',
+        mode: AppMode.operational,
+        expectedDataMode: DataMode.fixture,
+      );
+
+      await expectLater(
+        harness.api.calculateRoute(
+          community: 'other-community',
+          snapshot: snapshot,
+          startNodeId: _nodeId,
+          destinationSiteId: _siteId,
+          profile: TravelProfile.walk,
+        ),
+        throwsA(
+          isA<AppFailure>().having(
+            (failure) => failure.code,
+            'code',
+            'ROUTE_COMMUNITY_CHANGED',
+          ),
+        ),
+      );
+      expect(harness.adapter.requests, hasLength(1));
+    });
 
     test('calculates from a selected graph node without sending GPS', () async {
       final harness = _api([_snapshot(), _route()]);
@@ -179,7 +220,13 @@ void main() {
       );
 
       expect(route.status, RouteStatus.available);
-      expect(route.canDisplayPolyline, isTrue);
+      expect(
+        route.canDisplayPolylineFor(
+          currentSnapshot: snapshot,
+          serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
+        ),
+        isTrue,
+      );
       expect(route.isSafetyGuarantee, isFalse);
       expect(route.matchesSnapshot(snapshot), isTrue);
       expect(harness.adapter.requests[1].data, {
@@ -192,6 +239,118 @@ void main() {
         'profile': 'WALK',
       });
     });
+
+    test(
+      'accepts a zero-distance route only at the selected destination node',
+      () async {
+        final harness = _api([
+          _snapshot(destinationNodeId: _nodeId),
+          _route(
+            edgeIds: const [],
+            geometry: [_point()],
+            distanceMeters: 0,
+            validUntil: null,
+          ),
+        ]);
+        final snapshot = await harness.api.fetchSnapshot(
+          community: 'sim-desa',
+          mode: AppMode.operational,
+          expectedDataMode: DataMode.fixture,
+        );
+
+        final route = await harness.api.calculateRoute(
+          community: 'sim-desa',
+          snapshot: snapshot,
+          startNodeId: _nodeId,
+          destinationSiteId: _siteId,
+          profile: TravelProfile.walk,
+        );
+
+        expect(route.status, RouteStatus.available);
+        expect(route.edgeIds, isEmpty);
+        expect(route.geometry, hasLength(1));
+        expect(route.distanceMeters, 0);
+        expect(route.validUntilUtc, isNull);
+        expect(
+          route.canDisplayPolylineFor(
+            currentSnapshot: snapshot,
+            serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'rejects a zero-distance result unless start equals destination',
+      () async {
+        final harness = _api([
+          _snapshot(),
+          _route(
+            edgeIds: const [],
+            geometry: [_point()],
+            distanceMeters: 0,
+            validUntil: null,
+          ),
+        ]);
+        final snapshot = await harness.api.fetchSnapshot(
+          community: 'sim-desa',
+          mode: AppMode.operational,
+          expectedDataMode: DataMode.fixture,
+        );
+
+        await expectLater(
+          harness.api.calculateRoute(
+            community: 'sim-desa',
+            snapshot: snapshot,
+            startNodeId: _nodeId,
+            destinationSiteId: _siteId,
+            profile: TravelProfile.walk,
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      },
+    );
+
+    test(
+      'does not display a route from an old revision or after expiry',
+      () async {
+        final harness = _api([_snapshot(), _route()]);
+        final snapshot = await harness.api.fetchSnapshot(
+          community: 'sim-desa',
+          mode: AppMode.operational,
+          expectedDataMode: DataMode.fixture,
+        );
+        final route = await harness.api.calculateRoute(
+          community: 'sim-desa',
+          snapshot: snapshot,
+          startNodeId: _nodeId,
+          destinationSiteId: _siteId,
+          profile: TravelProfile.walk,
+        );
+        final newerSnapshot = await _api([_snapshot(routingRevision: 9)]).api
+            .fetchSnapshot(
+              community: 'sim-desa',
+              mode: AppMode.operational,
+              expectedDataMode: DataMode.fixture,
+            );
+
+        expect(
+          route.canDisplayPolylineFor(
+            currentSnapshot: newerSnapshot,
+            serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
+          ),
+          isFalse,
+        );
+        expect(
+          route.canDisplayPolylineFor(
+            currentSnapshot: snapshot,
+            serverNowUtc: DateTime.utc(2026, 12, 12, 9, 15),
+          ),
+          isFalse,
+        );
+      },
+    );
 
     test('represents no-route as a result, not a fabricated path', () async {
       final harness = _api([_snapshot(), _route(status: 'NO_ROUTE')]);
@@ -210,7 +369,13 @@ void main() {
       );
 
       expect(route.status, RouteStatus.noRoute);
-      expect(route.canDisplayPolyline, isFalse);
+      expect(
+        route.canDisplayPolylineFor(
+          currentSnapshot: snapshot,
+          serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
+        ),
+        isFalse,
+      );
       expect(route.geometry, isEmpty);
       expect(route.distanceMeters, isNull);
     });
@@ -250,6 +415,7 @@ void main() {
       );
 
       final drillSnapshot = RoadSnapshot(
+        community: 'sim-desa',
         graphVersion: 1,
         routingRevision: 1,
         asOfUtc: DateTime.utc(2026, 12, 12),
