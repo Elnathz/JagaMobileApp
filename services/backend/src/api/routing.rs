@@ -977,45 +977,43 @@ pub async fn calculate_public_route(
     }
 
     // Paths touching UNKNOWN / expired OPEN_REVIEWED segments (tier >= 2) are never emitted as
-    // `AVAILABLE` navigable routes; `status = "REVIEW_REQUIRED"` and `valid_until = None` signal
-    // that field-officer verification is required before the corridor is usable.
-    let (status, reason, valid_until) = if final_tier >= 2 || valid_until.is_some_and(|d| d <= now)
-    {
-        (
+    // navigable routes: omit edge_ids, geometry, distance_m, and valid_until fail-closed.
+    let data = if final_tier >= 2 || valid_until.is_some_and(|d| d <= now) {
+        empty_route_result(
             "REVIEW_REQUIRED",
-            Some(
-                "Rute melewati ruas dengan kondisi belum terverifikasi ulang atau melewati batas tinjau; verifikasi petugas diperlukan."
-                    .to_string(),
-            ),
-            None,
-        )
-    } else if final_tier == 1 {
-        (
-            "AVAILABLE",
-            Some(
-                "Rute melewati ruas dengan akses terbatas; ikuti arahan petugas lapangan."
-                    .to_string(),
-            ),
-            valid_until,
+            "Rute melewati ruas dengan kondisi belum terverifikasi ulang atau melewati batas tinjau; verifikasi petugas diperlukan.",
+            &graph,
+            data_mode,
+            now,
         )
     } else {
-        ("AVAILABLE", None, valid_until)
-    };
+        let (reason, valid_until) = if final_tier == 1 {
+            (
+                Some(
+                    "Rute melewati ruas dengan akses terbatas; ikuti arahan petugas lapangan."
+                        .to_string(),
+                ),
+                valid_until,
+            )
+        } else {
+            (None, valid_until)
+        };
 
-    let data = RouteCalculateData {
-        status,
-        reason,
-        edge_ids,
-        geometry,
-        distance_m: Some(total_distance_m),
-        graph_version: graph.graph_version,
-        routing_revision: graph.routing_revision,
-        computed_at: format_utc(now),
-        valid_until: valid_until.map(format_utc),
-        source_ref: graph.source_ref,
-        mode: graph.mode,
-        data_mode,
-        is_safety_guarantee: false,
+        RouteCalculateData {
+            status: "AVAILABLE",
+            reason,
+            edge_ids,
+            geometry,
+            distance_m: Some(total_distance_m),
+            graph_version: graph.graph_version,
+            routing_revision: graph.routing_revision,
+            computed_at: format_utc(now),
+            valid_until: valid_until.map(format_utc),
+            source_ref: graph.source_ref,
+            mode: graph.mode,
+            data_mode,
+            is_safety_guarantee: false,
+        }
     };
 
     Ok((

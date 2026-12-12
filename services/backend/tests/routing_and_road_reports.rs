@@ -1256,6 +1256,64 @@ async fn expired_open_reviewed_valid_until_one_way_stale_graph_version_and_idemp
         expired_route["data"]["valid_until"].is_null(),
         "REVIEW_REQUIRED route must not advertise valid_until"
     );
+    assert!(
+        expired_route["data"]["edge_ids"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "REVIEW_REQUIRED must not expose navigable edge_ids: {expired_route}"
+    );
+    assert!(
+        expired_route["data"]["geometry"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "REVIEW_REQUIRED must not expose navigable geometry: {expired_route}"
+    );
+    assert!(
+        expired_route["data"]["distance_m"].is_null(),
+        "REVIEW_REQUIRED must not expose distance_m: {expired_route}"
+    );
+
+    // Explicit UNKNOWN (OPEN_REVIEWED with review_due = NULL) without clean alternative also omits path payload
+    sqlx::query(
+        "UPDATE road_restrictions SET review_due = NULL WHERE graph_id = $1 AND segment_id IN ($2, $3)",
+    )
+    .bind(graph_id)
+    .bind(fix.op_seg_ab)
+    .bind(fix.op_seg_ac)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, unknown_route) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/public/routes/calculate",
+        None,
+        None,
+        Some(json!({
+            "community": "komunitas-contoh",
+            "mode": "operational",
+            "graph_version": 1,
+            "routing_revision": 1,
+            "start_node_id": fix.op_node_a,
+            "destination_site_id": fix.site_a_id,
+            "profile": "WALK"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(unknown_route["data"]["status"], "REVIEW_REQUIRED");
+    assert!(unknown_route["data"]["edge_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(unknown_route["data"]["geometry"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(unknown_route["data"]["distance_m"].is_null());
+    assert!(unknown_route["data"]["valid_until"].is_null());
 
     // Update seg_ab restriction to future review_due -> returns AVAILABLE with valid_until != null
     sqlx::query(
