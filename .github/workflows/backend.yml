@@ -1,0 +1,90 @@
+name: backend
+
+on:
+  pull_request:
+    branches: [deployment, main]
+    paths:
+      - "services/backend/**"
+      - "contracts/**"
+      - ".github/workflows/backend.yml"
+  push:
+    branches: [deployment, main]
+    paths:
+      - "services/backend/**"
+      - "contracts/**"
+      - ".github/workflows/backend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: services/backend
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: jaga
+          POSTGRES_PASSWORD: jaga_ci_local_only
+          POSTGRES_DB: jaga_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jaga -d jaga_fixture"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgres://jaga:jaga_ci_local_only@127.0.0.1:5432/jaga_fixture
+      CARGO_TERM_COLOR: always
+
+    steps:
+      # This repository is a SHA-256 object-format repo, but a plain `git init`
+      # defaults to SHA-1, which makes checkout fail with
+      # "mismatched algorithms: client sha1; server sha256".
+      # Runs before checkout, so it cannot use the services/backend default.
+      - name: Configure git object format
+        working-directory: .
+        run: git config --global init.defaultObjectFormat sha256
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            services/backend/target
+          key: backend-${{ runner.os }}-${{ hashFiles('services/backend/Cargo.lock') }}
+          restore-keys: backend-${{ runner.os }}-
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
