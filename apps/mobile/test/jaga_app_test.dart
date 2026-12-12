@@ -214,6 +214,58 @@ class _TwoHouseholdTasksRepository extends FakeJagaRepository {
 }
 
 void main() {
+  testWidgets('konfirmasi siap setelah siklus yang cocok selesai dimuat', (
+    tester,
+  ) async {
+    final repo = _ChangingCycleRepository();
+    addTearDown(repo.dispose);
+    addTearDown(repo.cycles.close);
+    await tester.pumpWidget(_wrapApp(repo));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Masuk'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('login-account-field')),
+      'warga',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('login-password-field')),
+      'simulasi-jaga-2026',
+    );
+    await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lihat detail laporan'));
+    await tester.pumpAndSettle();
+
+    final button = find.byKey(const ValueKey('confirm-ack-button'));
+    expect(button, findsNothing);
+    const reportId = '10000000-0000-4000-8000-000000000031';
+    const cycleId = '10000000-0000-4000-8000-000000000041';
+    repo.cycles.add(
+      const CycleView(
+        id: cycleId,
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportId,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 7,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(button, findsOneWidget);
+    await tester.scrollUntilVisible(button, 150);
+    await tester.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(repo.capturedAcks, hasLength(1));
+    expect(repo.capturedAcks.single.cycleId, cycleId);
+    expect(repo.capturedAcks.single.reportVersionId, reportId);
+    expect(find.text('Tersimpan di HP, menunggu terkirim'), findsOneWidget);
+  });
+
   testWidgets('konfirmasi menolak tombol lama saat siklus laporan berganti', (
     tester,
   ) async {
@@ -287,6 +339,25 @@ void main() {
         version: 1,
       ),
     );
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(repo.capturedAcks, isEmpty);
+
+    // Even replaying the original cycle must not reactivate an old callback.
+    repo.cycles.add(
+      const CycleView(
+        id: 'cycle-a',
+        communityId: '10000000-0000-4000-8000-000000000001',
+        mode: AppMode.operational,
+        reportVersionId: reportA,
+        status: 'OPEN',
+        snapshotHouseholdCount: 12,
+        confirmedHouseholdCount: 7,
+        version: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    submitOldReport();
     await tester.pumpAndSettle();
     expect(button, findsNothing);
     expect(repo.capturedAcks, isEmpty);

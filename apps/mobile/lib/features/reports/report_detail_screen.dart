@@ -19,16 +19,64 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   String _selectedChannel = 'app';
   String _selectedMethod = 'self';
   late final ReportVersionView? _viewedReport;
-  late final ReportAckContext? _viewedAck;
+  ReportAckContext? _viewedAck;
+  late final SessionState _openedSession;
+  late final AppMode _openedMode;
+  String? _viewedCycleId;
+  String? _viewedHouseholdId;
+  bool _ackContextInvalidated = false;
 
   @override
   void initState() {
     super.initState();
-    _viewedReport = widget.report ?? widget.controller.latestReport;
+    final controller = widget.controller;
+    _viewedReport = widget.report ?? controller.latestReport;
+    _openedSession = controller.session;
+    _openedMode = controller.activeAppMode;
+    _captureAckContext();
+    controller.addListener(_captureAckContext);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_captureAckContext);
+    super.dispose();
+  }
+
+  // Capture each identity as soon as it is known. A partial snapshot can fill
+  // in, but it must never adopt a different cycle, household, or session.
+  void _captureAckContext() {
     final report = _viewedReport;
-    _viewedAck = report == null
-        ? null
-        : widget.controller.acknowledgementContextFor(report);
+    if (report == null || _ackContextInvalidated) return;
+    final controller = widget.controller;
+    final session = controller.session;
+    final cycle = controller.activeCycle;
+    final households = controller.households;
+    final householdId = households.length == 1 ? households.single.id : null;
+    if (session.role != UserRole.warga ||
+        !session.isAuthenticated ||
+        session.accountId != _openedSession.accountId ||
+        session.membershipId != _openedSession.membershipId ||
+        session.communityId != _openedSession.communityId ||
+        session.scopeEpoch != _openedSession.scopeEpoch ||
+        session.dataMode != _openedSession.dataMode ||
+        controller.activeAppMode != _openedMode ||
+        controller.isPrivateScopeLocked ||
+        controller.mustChangePassword ||
+        households.length > 1 ||
+        (_viewedHouseholdId != null && householdId != _viewedHouseholdId) ||
+        (_viewedCycleId != null && cycle?.id != _viewedCycleId) ||
+        (cycle != null &&
+            (cycle.reportVersionId != report.id ||
+                cycle.mode != _openedMode ||
+                cycle.communityId != session.communityId ||
+                cycle.status != 'OPEN'))) {
+      _ackContextInvalidated = true;
+      return;
+    }
+    _viewedCycleId ??= cycle?.id;
+    _viewedHouseholdId ??= householdId;
+    _viewedAck ??= controller.acknowledgementContextFor(report);
   }
 
   static const _ackChannels = <(String, String, String)>[
@@ -75,6 +123,7 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
             !controller.isPrivateScopeLocked &&
             !controller.mustChangePassword;
         final canAck =
+            !_ackContextInvalidated &&
             viewedAck != null &&
             controller.acknowledgementContextFor(currentReport) == viewedAck;
         final ownHousehold = canAck ? controller.households.single : null;
@@ -247,7 +296,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                 const SizedBox(height: 16),
                 JagaSectionCard(
                   child: Text(
-                    'Buka laporan terbaru sebelum mengonfirmasi.',
+                    !_ackContextInvalidated && viewedAck == null
+                        ? 'Konfirmasi belum tersedia. Buka kembali laporan jika belum muncul.'
+                        : 'Buka laporan terbaru sebelum mengonfirmasi.',
                     style: tt.bodyMedium,
                   ),
                 ),
@@ -316,6 +367,10 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             onPressed: widget.controller.isBusy
                                 ? null
                                 : () async {
+                                    if (!context.mounted ||
+                                        _ackContextInvalidated) {
+                                      return;
+                                    }
                                     final ok = await widget.controller
                                         .confirmInformationReceipt(
                                           viewedContext: viewedAck,
