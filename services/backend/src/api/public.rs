@@ -137,7 +137,7 @@ pub async fn list_public_volcanoes(
         FROM public_volcanoes
         WHERE mode = $1
         ORDER BY name ASC
-        LIMIT 50
+        LIMIT 200
         "#,
     )
     .bind(state.magma_mode.as_str())
