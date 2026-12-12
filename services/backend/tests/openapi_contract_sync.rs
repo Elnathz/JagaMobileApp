@@ -1,3 +1,4 @@
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -39,9 +40,61 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn parse_schema_required_and_props(block: &str) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+#[derive(Debug, Clone)]
+struct PropertySpec {
+    allowed_types: Vec<String>,
+    enum_values: Option<Vec<String>>,
+    ref_schema: Option<String>,
+    items_ref: Option<String>,
+}
+
+fn parse_property_spec(lines: &[String]) -> PropertySpec {
+    let mut allowed_types = Vec::new();
+    let mut enum_values = None;
+    let mut ref_schema = None;
+    let mut items_ref = None;
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(rest) = line.strip_prefix("type:") {
+            let val = rest.trim();
+            if val.starts_with('[') {
+                allowed_types = parse_inline_list(val);
+            } else {
+                allowed_types = vec![val.trim_matches('"').to_string()];
+            }
+        } else if let Some(rest) = line.strip_prefix("enum:") {
+            enum_values = Some(parse_inline_list(rest));
+        } else if let Some(rest) = line.strip_prefix("$ref:") {
+            if lines.get(i.saturating_sub(1)).map(String::as_str) != Some("items:") || i == 0 {
+                let r = rest.trim().trim_matches('"');
+                if let Some(name) = r.strip_prefix("#/components/schemas/") {
+                    ref_schema = Some(name.to_string());
+                }
+            }
+        } else if line == "items:" {
+            if let Some(next) = lines.get(i + 1) {
+                if let Some(rest) = next.strip_prefix("$ref:") {
+                    let r = rest.trim().trim_matches('"');
+                    if let Some(name) = r.strip_prefix("#/components/schemas/") {
+                        items_ref = Some(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    PropertySpec {
+        allowed_types,
+        enum_values,
+        ref_schema,
+        items_ref,
+    }
+}
+
+fn parse_schema_required_and_props(
+    block: &str,
+) -> (Vec<String>, BTreeMap<String, PropertySpec>, Vec<String>) {
     let mut required = Vec::new();
-    let mut props: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut raw_props: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut schema_meta = Vec::new();
     let mut in_required = false;
     let mut in_props = false;
     let mut current_prop: Option<String> = None;
@@ -68,6 +121,10 @@ fn parse_schema_required_and_props(block: &str) -> (Vec<String>, BTreeMap<String
             current_prop = None;
             continue;
         }
+        if !in_required && !in_props {
+            schema_meta.push(trimmed.to_string());
+            continue;
+        }
         if in_required {
             if trimmed.starts_with('[') {
                 required.extend(parse_inline_list(trimmed));
@@ -84,11 +141,11 @@ fn parse_schema_required_and_props(block: &str) -> (Vec<String>, BTreeMap<String
                 && trimmed.ends_with(':')
             {
                 let name = trimmed.trim_end_matches(':').to_string();
-                props.entry(name.clone()).or_default();
+                raw_props.entry(name.clone()).or_default();
                 current_prop = Some(name);
             } else if line.starts_with("          ") {
                 if let Some(prop) = &current_prop {
-                    props
+                    raw_props
                         .entry(prop.clone())
                         .or_default()
                         .push(trimmed.to_string());
@@ -96,366 +153,258 @@ fn parse_schema_required_and_props(block: &str) -> (Vec<String>, BTreeMap<String
             }
         }
     }
-    (required, props)
+    let props = raw_props
+        .into_iter()
+        .map(|(k, lines)| (k, parse_property_spec(&lines)))
+        .collect();
+    (required, props, schema_meta)
+}
+
+fn value_matches_json_type(val: &Value, expected: &str) -> bool {
+    match expected {
+        "string" => val.is_string(),
+        "integer" => val.is_i64() || val.is_u64(),
+        "number" => val.is_number(),
+        "boolean" => val.is_boolean(),
+        "array" => val.is_array(),
+        "object" => val.is_object(),
+        "null" => val.is_null(),
+        _ => false,
+    }
+}
+
+fn validate_object_against_schema(
+    yaml: &str,
+    schema_name: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let Some(obj) = value.as_object() else {
+        return Err(format!("{schema_name}: expected JSON object"));
+    };
+    let (required, props, _) =
+        parse_schema_required_and_props(extract_schema_block(yaml, schema_name));
+    for req in &required {
+        if !obj.contains_key(req) {
+            return Err(format!("{schema_name}: missing required property '{req}'"));
+        }
+    }
+    for (k, v) in obj {
+        let Some(spec) = props.get(k) else {
+            return Err(format!("{schema_name}: unexpected property '{k}'"));
+        };
+        if let Some(ref_name) = &spec.ref_schema {
+            validate_object_against_schema(yaml, ref_name, v)?;
+            continue;
+        }
+        if spec.allowed_types.is_empty() {
+            return Err(format!("{schema_name}.{k}: missing explicit OpenAPI type"));
+        }
+        if !spec
+            .allowed_types
+            .iter()
+            .any(|t| value_matches_json_type(v, t))
+        {
+            return Err(format!(
+                "{schema_name}.{k}: value {v} does not match {:?}",
+                spec.allowed_types
+            ));
+        }
+        if let (Some(enums), Some(s)) = (&spec.enum_values, v.as_str()) {
+            if !enums.iter().any(|e| e == s) {
+                return Err(format!(
+                    "{schema_name}.{k}: enum value '{s}' not in {enums:?}"
+                ));
+            }
+        }
+        if let (Some(item_schema), Some(arr)) = (&spec.items_ref, v.as_array()) {
+            for item in arr {
+                validate_object_against_schema(yaml, item_schema, item)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
-fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
+fn openapi_bootstrap_snapshot_schemas_match_db_nullability_and_payload_types() {
     let yaml = load_openapi();
 
-    // 1. BootstrapData requires snapshot and references BootstrapSnapshotDto
-    let boot_block = extract_schema_block(&yaml, "BootstrapData");
-    let (boot_req, boot_props) = parse_schema_required_and_props(boot_block);
-    for field in [
-        "mode",
-        "data_mode",
-        "epoch",
-        "last_seq",
-        "cursor",
-        "server_time_utc",
-        "session",
-        "counts",
-        "snapshot",
-    ] {
-        assert!(
-            boot_req.iter().any(|r| r == field),
-            "BootstrapData missing required field {field}"
-        );
-        assert!(
-            boot_props.contains_key(field),
-            "BootstrapData missing property {field}"
-        );
-    }
-    assert!(
-        boot_props["snapshot"]
-            .iter()
-            .any(|l| l.contains("#/components/schemas/BootstrapSnapshotDto")),
-        "BootstrapData.snapshot must $ref BootstrapSnapshotDto"
-    );
-
-    // 2. BootstrapSnapshotDto must reference typed item schemas (no free-form additionalProperties)
+    // 1. Structural & type checks across BootstrapData -> BootstrapSnapshotDto -> all 16 item schemas
     let snap_block = extract_schema_block(&yaml, "BootstrapSnapshotDto");
     assert!(
         !snap_block.contains("additionalProperties: true"),
         "BootstrapSnapshotDto must not use untyped additionalProperties: true"
     );
-    let (snap_req, snap_props) = parse_schema_required_and_props(snap_block);
+    let (snap_req, snap_props, _) = parse_schema_required_and_props(snap_block);
     let expected_collections = [
-        (
-            "areas",
-            "BootstrapAreaItemDto",
-            &[
-                "id",
-                "community_id",
-                "parent_id",
-                "kind",
-                "label",
-                "active",
-                "version",
-                "updated_at",
-            ][..],
-        ),
-        (
-            "households",
-            "BootstrapHouseholdItemDto",
-            &[
-                "id",
-                "community_id",
-                "area_id",
-                "local_code",
-                "active",
-                "version",
-                "roster_source",
-                "updated_at",
-            ][..],
-        ),
-        (
-            "cycles",
-            "BootstrapCycleItemDto",
-            &[
-                "id",
-                "community_id",
-                "mode",
-                "report_version_id",
-                "status",
-                "version",
-                "local_note",
-                "opened_at",
-                "closed_at",
-                "superseded_by",
-            ][..],
-        ),
-        (
-            "acknowledgements",
-            "BootstrapAcknowledgementItemDto",
-            &[
-                "id",
-                "community_id",
-                "cycle_id",
-                "household_id",
-                "report_version_id",
-                "channel",
-                "confirmation_method",
-                "actor_id",
-                "task_id",
-                "client_at",
-                "server_received_at",
-            ][..],
-        ),
-        (
-            "operations",
-            "BootstrapOperationItemDto",
-            &[
-                "id",
-                "community_id",
-                "mode",
-                "volcano_id",
-                "authority_ref",
-                "status",
-                "version",
-                "opened_at",
-                "closed_at",
-            ][..],
-        ),
-        (
-            "sites",
-            "BootstrapSiteItemDto",
-            &[
-                "id",
-                "community_id",
-                "kind",
-                "label",
-                "state",
-                "capacity",
-                "public_visible",
-                "version",
-                "reviewed_at",
-            ][..],
-        ),
-        (
-            "residents",
-            "BootstrapResidentItemDto",
-            &[
-                "id",
-                "community_id",
-                "household_id",
-                "area_id",
-                "display_name",
-                "age_band",
-                "active",
-                "assessed_at",
-                "version",
-                "priority_band",
-                "updated_at",
-            ][..],
-        ),
+        ("areas", "BootstrapAreaItemDto"),
+        ("households", "BootstrapHouseholdItemDto"),
+        ("cycles", "BootstrapCycleItemDto"),
+        ("acknowledgements", "BootstrapAcknowledgementItemDto"),
+        ("operations", "BootstrapOperationItemDto"),
+        ("sites", "BootstrapSiteItemDto"),
+        ("residents", "BootstrapResidentItemDto"),
         (
             "person_operation_state",
             "BootstrapPersonOperationStateItemDto",
-            &[
-                "operation_id",
-                "resident_id",
-                "status",
-                "version",
-                "conflict",
-                "last_verified_observation_id",
-                "latest_report_observation_id",
-                "as_of",
-            ][..],
         ),
-        (
-            "visitors",
-            "BootstrapVisitorItemDto",
-            &[
-                "id",
-                "operation_id",
-                "site_id",
-                "minimal_label",
-                "observation_code",
-                "status",
-                "observed_at",
-            ][..],
-        ),
-        (
-            "help_requests",
-            "BootstrapHelpRequestItemDto",
-            &[
-                "id",
-                "community_id",
-                "mode",
-                "subject_kind",
-                "household_id",
-                "resident_id",
-                "cycle_id",
-                "operation_id",
-                "category",
-                "status",
-                "version",
-                "close_reason",
-                "updated_at",
-            ][..],
-        ),
-        (
-            "tasks",
-            "BootstrapTaskItemDto",
-            &[
-                "id",
-                "community_id",
-                "mode",
-                "kind",
-                "request_id",
-                "subject_kind",
-                "household_id",
-                "resident_id",
-                "cycle_id",
-                "operation_id",
-                "assignee_membership_id",
-                "status",
-                "outcome",
-                "version",
-                "updated_at",
-            ][..],
-        ),
-        (
-            "stays",
-            "BootstrapStayItemDto",
-            &[
-                "id",
-                "operation_id",
-                "resident_id",
-                "site_id",
-                "arrival_observation_id",
-                "checkout_observation_id",
-                "opened_at",
-                "checked_out_at",
-                "conflict",
-            ][..],
-        ),
-        (
-            "recovery_cases",
-            "BootstrapRecoveryCaseItemDto",
-            &[
-                "case_id",
-                "mode",
-                "source_operation_id",
-                "original_help_id",
-                "subject_kind",
-                "subject_ref",
-                "category",
-                "status",
-                "assignee_ref",
-                "next_review_at",
-                "version",
-                "created_at",
-                "updated_at",
-            ][..],
-        ),
-        (
-            "contingency_journals",
-            "BootstrapContingencyJournalItemDto",
-            &[
-                "id",
-                "community_id",
-                "mode",
-                "authority_ref",
-                "authority_source",
-                "authority_observed_at",
-                "actor_id",
-                "status",
-                "created_at",
-            ][..],
-        ),
-        (
-            "review_cases",
-            "BootstrapReviewCaseItemDto",
-            &[
-                "id",
-                "community_id",
-                "mode",
-                "kind",
-                "subject_kind",
-                "subject_id",
-                "status",
-                "disposition",
-                "disposition_reason",
-                "version",
-                "resolved_at",
-            ][..],
-        ),
-        (
-            "inbox_items",
-            "BootstrapInboxItemDto",
-            &[
-                "id",
-                "mode",
-                "kind",
-                "audience_role",
-                "audience_area_id",
-                "ref_entity_kind",
-                "ref_entity_id",
-                "change_seq",
-                "created_at",
-                "read_at",
-            ][..],
-        ),
+        ("visitors", "BootstrapVisitorItemDto"),
+        ("help_requests", "BootstrapHelpRequestItemDto"),
+        ("tasks", "BootstrapTaskItemDto"),
+        ("stays", "BootstrapStayItemDto"),
+        ("recovery_cases", "BootstrapRecoveryCaseItemDto"),
+        ("contingency_journals", "BootstrapContingencyJournalItemDto"),
+        ("review_cases", "BootstrapReviewCaseItemDto"),
+        ("inbox_items", "BootstrapInboxItemDto"),
     ];
-
-    for (col, item_schema, expected_fields) in expected_collections {
-        assert!(
-            snap_req.iter().any(|r| r == col),
-            "BootstrapSnapshotDto missing required collection {col}"
-        );
-        assert!(
-            snap_props
-                .get(col)
-                .map(|lines| lines
-                    .iter()
-                    .any(|l| l.contains(&format!("#/components/schemas/{item_schema}"))))
-                .unwrap_or(false),
+    let expected_cols_set: BTreeSet<&str> = expected_collections.iter().map(|(c, _)| *c).collect();
+    let snap_req_set: BTreeSet<&str> = snap_req.iter().map(String::as_str).collect();
+    assert_eq!(snap_req_set, expected_cols_set);
+    for (col, item_schema) in expected_collections {
+        assert_eq!(
+            snap_props[col].items_ref.as_deref(),
+            Some(item_schema),
             "BootstrapSnapshotDto.{col} must $ref {item_schema}"
         );
-
-        let item_block = extract_schema_block(&yaml, item_schema);
-        let (item_req, item_props) = parse_schema_required_and_props(item_block);
-        let req_set: BTreeSet<&str> = item_req.iter().map(String::as_str).collect();
-        let prop_set: BTreeSet<&str> = item_props.keys().map(String::as_str).collect();
-        let expected_set: BTreeSet<&str> = expected_fields.iter().copied().collect();
-        assert_eq!(req_set, expected_set, "{item_schema} required mismatch");
-        assert_eq!(prop_set, expected_set, "{item_schema} properties mismatch");
-        for (prop_name, prop_lines) in &item_props {
-            assert!(
-                prop_lines.iter().any(|l| l.starts_with("type:")),
-                "{item_schema}.{prop_name} must declare explicit type"
-            );
-        }
     }
 
-    // Spot-check nullability & enum declarations against PR #28 SQL jsonb_build_object output
-    let (_, ack_props) = parse_schema_required_and_props(extract_schema_block(
-        &yaml,
-        "BootstrapAcknowledgementItemDto",
-    ));
-    assert!(ack_props["task_id"]
-        .iter()
-        .any(|l| l.contains(r#"[string, "null"]"#)));
-    assert!(ack_props["client_at"]
-        .iter()
-        .any(|l| l.contains(r#"[string, "null"]"#)));
-    let (_, site_props) =
-        parse_schema_required_and_props(extract_schema_block(&yaml, "BootstrapSiteItemDto"));
-    assert!(site_props["capacity"]
-        .iter()
-        .any(|l| l.contains(r#"[integer, "null"]"#)));
-    assert!(site_props["public_visible"]
-        .iter()
-        .any(|l| l == "type: boolean"));
-    let (_, cyc_props) =
-        parse_schema_required_and_props(extract_schema_block(&yaml, "BootstrapCycleItemDto"));
-    assert!(cyc_props["mode"]
-        .iter()
-        .any(|l| l == "enum: [operational, drill]"));
+    // 2. Full fixture payload validation exercising nullable DB columns (`age_band: null`, `roster_source: null`, `change_seq: null`, etc.)
+    //    and non-null DB columns (`cycles.report_version_id`, `operations.volcano_id`, `operations.authority_ref`).
+    let uid = "00000000-0000-0000-0000-000000000001";
+    let ts = "2026-12-12T10:00:00Z";
+    let sample_bootstrap = json!({
+        "mode": "operational",
+        "data_mode": "fixture",
+        "epoch": 1,
+        "last_seq": 5,
+        "cursor": "eyJtb2RlIjoib3BlcmF0aW9uYWwifQ",
+        "server_time_utc": ts,
+        "active_cycle_id": uid,
+        "active_operation_id": null,
+        "session": {
+            "account_id": uid,
+            "membership_id": uid,
+            "community_id": uid,
+            "role": "coordinator",
+            "area_id": null,
+            "household_id": null,
+            "scope_epoch": 1
+        },
+        "counts": {
+            "open_help_requests": 1,
+            "unread_inbox_items": 1,
+            "open_reviews": 1
+        },
+        "snapshot": {
+            "areas": [{
+                "id": uid, "community_id": uid, "parent_id": null, "kind": "RT",
+                "label": "RT 01", "active": true, "version": 1, "updated_at": ts
+            }],
+            "households": [{
+                "id": uid, "community_id": uid, "area_id": uid, "local_code": "RT01-001",
+                "active": true, "version": 1, "roster_source": null, "updated_at": ts
+            }],
+            "cycles": [{
+                "id": uid, "community_id": uid, "mode": "operational", "report_version_id": uid,
+                "status": "OPEN", "version": 1, "local_note": null, "opened_at": ts,
+                "closed_at": null, "superseded_by": null
+            }],
+            "acknowledgements": [{
+                "id": uid, "community_id": uid, "cycle_id": uid, "household_id": uid,
+                "report_version_id": uid, "channel": "app", "confirmation_method": "self",
+                "actor_id": uid, "task_id": null, "client_at": null, "server_received_at": ts
+            }],
+            "operations": [{
+                "id": uid, "community_id": uid, "mode": "operational", "volcano_id": uid,
+                "authority_ref": "SK-01", "status": "OPEN", "version": 1,
+                "opened_at": null, "closed_at": null
+            }],
+            "sites": [{
+                "id": uid, "community_id": uid, "kind": "SHELTER", "label": "Posko A",
+                "state": "open", "capacity": null, "public_visible": true,
+                "version": 1, "reviewed_at": null
+            }],
+            "residents": [{
+                "id": uid, "community_id": uid, "household_id": uid, "area_id": uid,
+                "display_name": "Warga Contoh", "age_band": null, "active": true,
+                "assessed_at": null, "version": 1, "priority_band": "UNASSESSED", "updated_at": ts
+            }],
+            "person_operation_state": [{
+                "operation_id": uid, "resident_id": uid, "status": "UNKNOWN",
+                "version": 1, "conflict": false,
+                "last_verified_observation_id": null, "latest_report_observation_id": null,
+                "as_of": ts
+            }],
+            "visitors": [{
+                "id": uid, "operation_id": uid, "site_id": uid,
+                "minimal_label": "Tamu", "observation_code": "V-01",
+                "status": "RECORDED", "observed_at": ts
+            }],
+            "help_requests": [{
+                "id": uid, "community_id": uid, "mode": "operational", "subject_kind": "resident",
+                "household_id": null, "resident_id": uid, "cycle_id": null, "operation_id": uid,
+                "category": "mobility", "status": "OPEN", "version": 1,
+                "close_reason": null, "updated_at": ts
+            }],
+            "tasks": [{
+                "id": uid, "community_id": uid, "mode": "operational", "kind": "ASSISTANCE",
+                "request_id": uid, "subject_kind": "resident", "household_id": null,
+                "resident_id": uid, "cycle_id": null, "operation_id": uid,
+                "assignee_membership_id": uid, "status": "ASSIGNED",
+                "outcome": null, "version": 1, "updated_at": ts
+            }],
+            "stays": [{
+                "id": uid, "operation_id": uid, "resident_id": uid, "site_id": uid,
+                "arrival_observation_id": uid, "checkout_observation_id": null,
+                "opened_at": ts, "checked_out_at": null, "conflict": false
+            }],
+            "recovery_cases": [{
+                "case_id": uid, "mode": "operational", "source_operation_id": uid,
+                "original_help_id": null, "subject_kind": "resident", "subject_ref": "res:01",
+                "category": "mobility", "status": "OPEN", "assignee_ref": null,
+                "next_review_at": null, "version": 1, "created_at": ts, "updated_at": ts
+            }],
+            "contingency_journals": [{
+                "id": uid, "community_id": uid, "mode": "operational",
+                "authority_ref": "SK-KONT", "authority_source": "BPBD",
+                "authority_observed_at": ts, "actor_id": uid,
+                "status": "PROVISIONAL", "created_at": ts
+            }],
+            "review_cases": [{
+                "id": uid, "community_id": uid, "mode": "operational",
+                "kind": "whereabouts_conflict", "subject_kind": "resident", "subject_id": uid,
+                "status": "OPEN", "disposition": null, "disposition_reason": null,
+                "version": 1, "resolved_at": null
+            }],
+            "inbox_items": [{
+                "id": uid, "mode": "operational", "kind": "assignment",
+                "audience_role": null, "audience_area_id": null,
+                "ref_entity_kind": "task", "ref_entity_id": uid,
+                "change_seq": null, "created_at": ts, "read_at": null
+            }]
+        }
+    });
+    validate_object_against_schema(&yaml, "BootstrapData", &sample_bootstrap)
+        .expect("sample BootstrapData payload with nullable fields must satisfy OpenAPI schema");
 
-    // 3. SyncPullData & SyncPullItemDto stay aligned with Rust serialization DTOs
+    // 3. Negative schema validation cases (wrong type, non-nullable null, invalid enum, missing field)
+    let mut bad_type = sample_bootstrap.clone();
+    bad_type["snapshot"]["residents"][0]["version"] = json!("wrong-string-type");
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_type).is_err());
+
+    let mut bad_null_cycle = sample_bootstrap.clone();
+    bad_null_cycle["snapshot"]["cycles"][0]["report_version_id"] = Value::Null;
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_null_cycle).is_err());
+
+    let mut bad_null_op = sample_bootstrap.clone();
+    bad_null_op["snapshot"]["operations"][0]["volcano_id"] = Value::Null;
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_null_op).is_err());
+
+    let mut bad_enum = sample_bootstrap.clone();
+    bad_enum["mode"] = json!("staging");
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &bad_enum).is_err());
+
+    // 4. SyncPullData & SyncPullItemDto serialized from Rust DTOs must also pass OpenAPI schema validation
     let pull_data = jaga_backend::api::sync_pull::SyncPullData {
         mode: "operational".to_string(),
         epoch: 1,
@@ -472,36 +421,11 @@ fn openapi_bootstrap_snapshot_schemas_are_typed_and_consistent() {
             scope_area_id: None,
             scope_operation_id: None,
             scope_site_id: None,
-            created_at: "2026-12-12T00:00:00Z".to_string(),
+            created_at: ts.to_string(),
             entity: None,
         }],
     };
     let pull_json = serde_json::to_value(&pull_data).unwrap();
-    let pull_keys: BTreeSet<&str> = pull_json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    let (_, pull_props) =
-        parse_schema_required_and_props(extract_schema_block(&yaml, "SyncPullData"));
-    let pull_schema_keys: BTreeSet<&str> = pull_props.keys().map(String::as_str).collect();
-    assert_eq!(
-        pull_keys, pull_schema_keys,
-        "SyncPullData mismatch with openapi.yaml"
-    );
-
-    let item_keys: BTreeSet<&str> = pull_json["items"][0]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    let (_, item_props) =
-        parse_schema_required_and_props(extract_schema_block(&yaml, "SyncPullItemDto"));
-    let item_schema_keys: BTreeSet<&str> = item_props.keys().map(String::as_str).collect();
-    assert_eq!(
-        item_keys, item_schema_keys,
-        "SyncPullItemDto mismatch with openapi.yaml"
-    );
+    validate_object_against_schema(&yaml, "SyncPullData", &pull_json)
+        .expect("serialized SyncPullData must match OpenAPI SyncPullData schema");
 }

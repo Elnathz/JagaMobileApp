@@ -2182,7 +2182,7 @@ components:
           type: integer
           format: int64
         roster_source:
-          type: string
+          type: [string, "null"]
         updated_at:
           type: string
           format: date-time
@@ -2237,7 +2237,7 @@ components:
           type: string
           enum: [operational, drill]
         report_version_id:
-          type: [string, "null"]
+          type: string
           format: uuid
         status:
           type: string
@@ -2270,10 +2270,10 @@ components:
           type: string
           enum: [operational, drill]
         volcano_id:
-          type: [string, "null"]
+          type: string
           format: uuid
         authority_ref:
-          type: [string, "null"]
+          type: string
         status:
           type: string
         version:
@@ -2333,7 +2333,7 @@ components:
         display_name:
           type: string
         age_band:
-          type: string
+          type: [string, "null"]
         active:
           type: boolean
         assessed_at:
@@ -2488,7 +2488,7 @@ components:
           type: string
           format: uuid
         change_seq:
-          type: integer
+          type: [integer, "null"]
           format: int64
         created_at:
           type: string
