@@ -272,7 +272,8 @@ class SyncApi {
     }
     if ((changes.isNotEmpty && lastSequence != changes.last.sequence) ||
         (changes.isEmpty && lastSequence != lastCommittedSequence) ||
-        (hasMore && (changes.isEmpty || nextCursor == cursor)) ||
+        (hasMore && changes.isEmpty) ||
+        (changes.isNotEmpty && nextCursor == cursor) ||
         nextCursor.trim().isEmpty) {
       throw _malformed(envelope.requestId);
     }

@@ -535,6 +535,51 @@ void main() {
       },
     );
 
+    test(
+      'rejects a populated final page that does not advance its cursor',
+      () async {
+        final adapter = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 1,
+              'scope_epoch': 8,
+              'last_seq': 2,
+              'next_cursor': 'opaque-current-cursor',
+              'has_more': false,
+              'items': [
+                {
+                  'seq': 2,
+                  'entity_kind': 'task',
+                  'entity_id': '20000000-0000-4000-8000-000000000001',
+                  'op': 'upsert',
+                  'entity_version': 2,
+                  'scope_area_id': null,
+                  'scope_operation_id': null,
+                  'scope_site_id': null,
+                  'created_at': '2026-12-12T09:00:00Z',
+                  'entity': {'id': 'task-1', 'status': 'ASSIGNED'},
+                },
+              ],
+            }),
+          ),
+        );
+
+        await expectLater(
+          SyncApi(_client(adapter)).pullPage(
+            cursor: 'opaque-current-cursor',
+            mode: AppMode.operational,
+            accessToken: 'access-token',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 8,
+            expectedEpoch: 1,
+            lastCommittedSequence: 1,
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      },
+    );
+
     test('requires the durable epoch before accepting a pull page', () async {
       final adapter = _SyncAdapter(
         (_) async => _json(
