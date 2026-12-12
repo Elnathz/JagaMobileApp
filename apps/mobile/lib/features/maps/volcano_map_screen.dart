@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/maps/geo_math.dart';
+import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
@@ -39,6 +41,8 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   bool _showVolcanoLayer = true;
   bool _showShelterLayer = true;
   bool _showAssemblyLayer = true;
+  bool _isLocating = false;
+  GeoFixResult? _lastLocationResult;
   String? _selectedSiteId;
   String? _selectedVolcanoId;
 
@@ -73,6 +77,44 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
       _showListFallback = !_showListFallback;
       _hasTileError = false;
     });
+  }
+
+  Future<void> _requestLocationOnce() async {
+    if (_isLocating) return;
+    setState(() => _isLocating = true);
+    try {
+      final result = await widget.controller.requestOneShotLocation();
+      if (!mounted) return;
+      setState(() => _lastLocationResult = result);
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
+  }
+
+  String _locationFallbackMessage(GeoFixStatus status) => switch (status) {
+    GeoFixStatus.permissionDenied || GeoFixStatus.permissionDeniedForever =>
+      'Izin lokasi ditolak. Pilih titik posko atau wilayah secara manual pada daftar/peta.',
+    GeoFixStatus.serviceDisabled =>
+      'Layanan GPS perangkat nonaktif. Gunakan pemilihan titik manual.',
+    GeoFixStatus.timeout =>
+      'Waktu pencarian lokasi habis. Gunakan pemilihan titik manual.',
+    GeoFixStatus.failed =>
+      'Lokasi sementara tidak tersedia. Gunakan pemilihan titik manual.',
+    GeoFixStatus.available => '',
+  };
+
+  String? _transientDistanceLine(double? targetLat, double? targetLon) {
+    final res = _lastLocationResult;
+    if (res == null || !res.hasFix || targetLat == null || targetLon == null) {
+      return null;
+    }
+    final meters = haversineMeters(
+      fromLatitude: res.fix!.latitude,
+      fromLongitude: res.fix!.longitude,
+      toLatitude: targetLat,
+      toLongitude: targetLon,
+    );
+    return 'Jarak garis lurus ~${formatDistanceMeters(meters)} (bukan radius aman · lokasi tidak disimpan)';
   }
 
   @override
@@ -305,6 +347,13 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
             ),
           ),
           IconButton.outlined(
+            key: const ValueKey('map-locate-once-button'),
+            tooltip: 'Gunakan lokasi sekali',
+            onPressed: _isLocating ? null : _requestLocationOnce,
+            icon: const Icon(Icons.gps_fixed_outlined),
+          ),
+          const SizedBox(width: 8),
+          IconButton.outlined(
             key: const ValueKey('map-legend-button'),
             tooltip: 'Legenda peta',
             onPressed: () => _openLegend(context),
@@ -334,34 +383,70 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         const SizedBox(height: 10),
       ],
       if (!showList) ...[
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              FilterChip(
-                key: const ValueKey('layer-volcano-chip'),
-                label: const Text('Gunung api'),
-                selected: _showVolcanoLayer,
-                onSelected: (v) => setState(() => _showVolcanoLayer = v),
-              ),
-              const SizedBox(width: 8),
-              FilterChip(
-                key: const ValueKey('layer-shelter-chip'),
-                label: const Text('Posko'),
-                selected: _showShelterLayer,
-                onSelected: (v) => setState(() => _showShelterLayer = v),
-              ),
-              const SizedBox(width: 8),
-              FilterChip(
-                key: const ValueKey('layer-assembly-chip'),
-                label: const Text('Titik kumpul'),
-                selected: _showAssemblyLayer,
-                onSelected: (v) => setState(() => _showAssemblyLayer = v),
-              ),
-            ],
-          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilterChip(
+              key: const ValueKey('layer-volcano-chip'),
+              label: const Text('Gunung api'),
+              selected: _showVolcanoLayer,
+              onSelected: (v) => setState(() => _showVolcanoLayer = v),
+            ),
+            FilterChip(
+              key: const ValueKey('layer-shelter-chip'),
+              label: const Text('Posko'),
+              selected: _showShelterLayer,
+              onSelected: (v) => setState(() => _showShelterLayer = v),
+            ),
+            FilterChip(
+              key: const ValueKey('layer-assembly-chip'),
+              label: const Text('Titik kumpul'),
+              selected: _showAssemblyLayer,
+              onSelected: (v) => setState(() => _showAssemblyLayer = v),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
+      ],
+      if (_lastLocationResult != null) ...[
+        if (_lastLocationResult!.fallbackToManualSelection)
+          Container(
+            key: const ValueKey('map-gps-fallback-banner'),
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.warningTint,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.warningText.withValues(alpha: 0.4)),
+            ),
+            child: JagaStatusDot(
+              label: _locationFallbackMessage(_lastLocationResult!.status),
+              color: c.warningText,
+            ),
+          )
+        else
+          Container(
+            key: const ValueKey('map-gps-fix-banner'),
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.infoTint,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.infoText.withValues(alpha: 0.35)),
+            ),
+            child: JagaStatusDot(
+              label:
+                  _transientDistanceLine(
+                    selectedSite?.latitude ?? primaryVolcano?.latitude,
+                    selectedSite?.longitude ?? primaryVolcano?.longitude,
+                  ) ??
+                  'Lokasi sementara dibaca sekali (tidak disimpan atau dilacak).',
+              color: c.infoText,
+            ),
+          ),
       ],
       if (hasUnverifiedCoords) ...[
         Container(
@@ -383,7 +468,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         ),
       ],
     ];
-    const padding = EdgeInsets.fromLTRB(20, 12, 20, 104);
+    const padding = EdgeInsets.fromLTRB(20, 12, 20, 120);
     if (showList) {
       return SafeArea(
         bottom: false,
@@ -427,7 +512,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   const SizedBox(height: 8),
                   Text(_siteDetail(site), style: tt.bodyMedium),
                   const SizedBox(height: 6),
-                  Text(site.sourceLabel, style: tt.bodySmall),
+                  Text(
+                    displaySourceText(site.sourceLabel),
+                    style: tt.bodySmall,
+                  ),
                 ],
               ),
             );
@@ -442,7 +530,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         children: [
           ...header,
           SizedBox(
-            height: 390,
+            height: 340,
             child: Container(
               key: const ValueKey('interactive-flutter-map-container'),
               width: double.infinity,
@@ -595,7 +683,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   const SizedBox(height: 4),
                   Text(_siteDetail(selectedSite), style: tt.bodyMedium),
                   const SizedBox(height: 4),
-                  Text(selectedSite.sourceLabel, style: tt.bodySmall),
+                  Text(
+                    displaySourceText(selectedSite.sourceLabel),
+                    style: tt.bodySmall,
+                  ),
                 ],
               ),
             ),

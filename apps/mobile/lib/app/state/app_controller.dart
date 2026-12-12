@@ -1,10 +1,15 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
+import '../../core/errors/app_failure.dart';
 import '../../core/errors/app_result.dart';
+import '../../core/maps/location_service.dart';
+import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import '../../core/repository/jaga_repository.dart';
+import '../../shared/widgets/jaga_widgets.dart';
 
 typedef PasswordChangeHandler =
     Future<AppResult<void>> Function({
@@ -12,7 +17,22 @@ typedef PasswordChangeHandler =
       required String newPassword,
     });
 
-/// Presentation-layer state coordinator backed exclusively by [JagaRepository].
+typedef ShareTextHandler = Future<void> Function(String text);
+
+typedef ReportAckContext = ({
+  String accountId,
+  String? membershipId,
+  String communityId,
+  int scopeEpoch,
+  DataMode dataMode,
+  AppMode mode,
+  String cycleId,
+  String reportVersionId,
+  String householdId,
+});
+
+/// Presentation-layer state coordinator backed exclusively by [JagaRepository]
+/// and [LocationService].
 ///
 /// Widgets must never talk to Drift SQLite or HTTP directly; all reads come
 /// from [JagaRepository] streams and all mutations delegate to [JagaRepository]
@@ -20,14 +40,18 @@ typedef PasswordChangeHandler =
 class AppController extends ChangeNotifier {
   AppController({
     required this.repository,
+    this.locationService,
     this.passwordChangeHandler,
+    this.shareTextHandler,
     this.enableOnlineMapTiles = false,
   }) {
     _bindStreams();
   }
 
   final JagaRepository repository;
+  final LocationService? locationService;
   final PasswordChangeHandler? passwordChangeHandler;
+  final ShareTextHandler? shareTextHandler;
   final bool enableOnlineMapTiles;
 
   final List<StreamSubscription<dynamic>> _subscriptions =
@@ -45,6 +69,7 @@ class AppController extends ChangeNotifier {
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
   ReportVersionView? _latestReport;
+  List<ReportVersionView> _currentReports = const <ReportVersionView>[];
   List<GuideItemView> _guides = const <GuideItemView>[];
   List<SiteView> _sites = const <SiteView>[];
   CycleView? _activeCycle;
@@ -96,6 +121,7 @@ class AppController extends ChangeNotifier {
 
   List<VolcanoView> get publicVolcanoes => _volcanoes;
   ReportVersionView? get latestReport => _latestReport;
+  List<ReportVersionView> get currentReports => _currentReports;
   List<GuideItemView> get publicGuides => _guides;
   List<SiteView> get publicSites => _sites;
   CycleView? get activeCycle => _activeCycle;
@@ -114,9 +140,43 @@ class AppController extends ChangeNotifier {
 
   AppMode get activeAppMode => _isDrillMode ? AppMode.drill : _session.appMode;
 
-  bool get isInfoConfirmedLocally => _households.any(
-    (h) => h.hasPendingLocalAck || h.acknowledgedCurrentCycle,
-  );
+  ReportAckContext? acknowledgementContextFor(ReportVersionView report) =>
+      _acknowledgementContext(report.id, report.dataMode);
+
+  ReportAckContext? _acknowledgementContext(
+    String reportId,
+    DataMode dataMode,
+  ) {
+    final cycle = _activeCycle;
+    final accountId = _session.accountId;
+    final communityId = _session.communityId;
+    final mode = activeAppMode;
+    if (_session.role != UserRole.warga ||
+        accountId == null ||
+        communityId == null ||
+        isPrivateScopeLocked ||
+        mustChangePassword ||
+        _session.dataMode != dataMode ||
+        cycle == null ||
+        cycle.communityId != communityId ||
+        cycle.mode != mode ||
+        cycle.status != 'OPEN' ||
+        cycle.reportVersionId != reportId ||
+        _households.length != 1) {
+      return null;
+    }
+    return (
+      accountId: accountId,
+      membershipId: _session.membershipId,
+      communityId: communityId,
+      scopeEpoch: _session.scopeEpoch,
+      dataMode: dataMode,
+      mode: mode,
+      cycleId: cycle.id,
+      reportVersionId: reportId,
+      householdId: _households.single.id,
+    );
+  }
 
   bool get canVerifyWhereabouts =>
       !isPrivateScopeLocked &&
@@ -134,10 +194,7 @@ class AppController extends ChangeNotifier {
   String get scopeSummary {
     if (_session.isGuest) return 'Informasi publik tanpa akun';
     final community = _session.communityLabel ?? 'Komunitas terdaftar';
-    final modeLabel = _session.dataMode == DataMode.fixture
-        ? 'Mode SIMULASI'
-        : 'Mode Live';
-    return '$community · $roleDisplayName · $modeLabel';
+    return '$community · $roleDisplayName';
   }
 
   void _bindStreams() {
@@ -162,6 +219,10 @@ class AppController extends ChangeNotifier {
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
+    listen(
+      repository.watchCurrentReports(),
+      (value) => _currentReports = value,
+    );
     listen(repository.watchPublicGuides(), (value) => _guides = value);
     listen(repository.watchPublicSites(), (value) => _sites = value);
     listen(repository.watchActiveCycle(), (value) => _activeCycle = value);
@@ -201,6 +262,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Transient one-shot location fix on explicit user action (WBS 2.16 / FR19).
+  /// Coordinates stay strictly in memory and are never logged or persisted.
+  Future<GeoFixResult> requestOneShotLocation() async {
+    try {
+      return await locationService?.requestFix() ?? const GeoFixResult.failed();
+    } on Exception {
+      return const GeoFixResult.failed();
+    }
+  }
+
   Future<bool> signIn({
     required String username,
     required String password,
@@ -227,6 +298,9 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return false;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
     } catch (_) {
       _lastError = 'Tidak dapat memproses masuk saat ini. Coba lagi nanti.';
       return false;
@@ -240,6 +314,8 @@ class AppController extends ChangeNotifier {
     required String currentPassword,
     required String newPassword,
   }) async {
+    // Client-side UX policy check (12+ chars, non-identical); server remains
+    // authoritative via `JagaRepository.changePassword`.
     if (currentPassword.isEmpty ||
         newPassword.length < 12 ||
         newPassword == currentPassword) {
@@ -248,22 +324,20 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    final handler = passwordChangeHandler;
-    if (handler == null) {
-      _lastError =
-          'Penggantian kata sandi memerlukan koneksi ke endpoint server aktif (belum terhubung pada mode simulasi).';
-      notifyListeners();
-      return false;
-    }
 
     _isBusy = true;
     _lastError = null;
     notifyListeners();
     try {
-      final result = await handler(
-        currentPassword: currentPassword,
-        newPassword: newPassword,
-      );
+      final result = passwordChangeHandler != null
+          ? await passwordChangeHandler!(
+              currentPassword: currentPassword,
+              newPassword: newPassword,
+            )
+          : await repository.changePassword(
+              currentPassword: currentPassword,
+              newPassword: newPassword,
+            );
       switch (result) {
         case AppSuccess<void>():
           _passwordChangedLocally = true;
@@ -272,6 +346,9 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return false;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
     } catch (_) {
       _lastError = 'Gagal menyimpan kata sandi baru. Coba lagi saat online.';
       return false;
@@ -301,6 +378,9 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return false;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
     } catch (_) {
       _lastError = 'Gagal memproses keluar akun.';
       return false;
@@ -323,6 +403,9 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return false;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
     } catch (_) {
       _lastError = 'Gagal memperbarui data dari server.';
       return false;
@@ -346,6 +429,9 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return null;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return null;
     } catch (_) {
       _lastError = 'Sinkronisasi gagal dijalankan. Catatan lokal tetap aman.';
       return null;
@@ -373,10 +459,92 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<bool> confirmInformationReceipt() async {
+  /// Builds strictly sanitized public report text with zero PII (WBS 2.04 / FR07).
+  String buildSanitizedPublicShareText(ReportVersionView report) {
+    if (report.dataMode == DataMode.fixture) {
+      return '${report.volcanoName}\n'
+          'Laporan resmi belum tersedia di JAGA.\n'
+          '$jagaOfficialDisclaimer';
+    }
+    final level = (report.levelRaw == null || report.levelRaw!.isEmpty)
+        ? 'Tidak tersedia pada data ini'
+        : report.levelRaw!;
+    final recommendation = displayRecommendationText(
+      report.recommendationRaw,
+      dataMode: report.dataMode,
+    );
+    final url = Uri.tryParse(report.officialUrl?.trim() ?? '');
+    final hasOfficialLink =
+        report.sourceLabel.trim() == 'MAGMA Indonesia, PVMBG' &&
+        url != null &&
+        url.scheme == 'https' &&
+        url.host == 'magma.esdm.go.id' &&
+        url.port == 443 &&
+        !url.authority.contains('@') &&
+        !url.hasQuery &&
+        !url.hasFragment;
+    return [
+      '${report.volcanoName} (Pembaruan ke-${report.versionSeq})',
+      'Status aktivitas: $level',
+      freshnessLabel(report.freshness),
+      if (report.issuedAtUtc case final issued?)
+        'Terbit: ${formatUtcTimestamp(issued)}',
+      if (report.updatedAtUtc case final updated?)
+        'Diperbarui oleh sumber: ${formatUtcTimestamp(updated)}',
+      if (report.fetchedAtUtc case final fetched?)
+        'Data diambil: ${formatUtcTimestamp(fetched)}',
+      'Sumber: ${displaySourceText(report.sourceLabel)}',
+      if (hasOfficialLink) 'Tautan sumber: $url',
+      if (recommendation != null && recommendation.isNotEmpty)
+        'Arahan: $recommendation',
+      jagaOfficialDisclaimer,
+    ].join('\n');
+  }
+
+  Future<bool> sharePublicReport(ReportVersionView report) async {
+    _lastError = null;
+    final text = buildSanitizedPublicShareText(report);
+    try {
+      if (shareTextHandler != null) {
+        await shareTextHandler!(text);
+      } else {
+        await Share.share(text);
+      }
+      return true;
+    } catch (_) {
+      _lastError = 'Gagal membuka menu berbagi informasi publik.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> confirmInformationReceipt({
+    String channel = 'app',
+    String confirmationMethod = 'self',
+    String? householdId,
+    String? taskId,
+    ReportAckContext? viewedContext,
+  }) async {
+    if (_session.role == UserRole.warga &&
+        (viewedContext == null ||
+            _acknowledgementContext(
+                  viewedContext.reportVersionId,
+                  viewedContext.dataMode,
+                ) !=
+                viewedContext)) {
+      _lastError = 'Buka laporan terbaru sebelum mengonfirmasi.';
+      notifyListeners();
+      return false;
+    }
+    if (viewedContext != null && _session.role != UserRole.warga) {
+      _lastError = 'Buka laporan terbaru sebelum mengonfirmasi.';
+      notifyListeners();
+      return false;
+    }
     final cycle = _activeCycle;
-    final household = _households.isNotEmpty ? _households.first : null;
-    if (cycle == null || household == null) {
+    final mode = activeAppMode;
+    final targetHouseholdId = viewedContext?.householdId ?? householdId;
+    if (cycle == null || targetHouseholdId == null) {
       _lastError = 'Siklus informasi atau data rumah tangga tidak tersedia.';
       notifyListeners();
       return false;
@@ -389,10 +557,11 @@ class AppController extends ChangeNotifier {
         AckCommand(
           cycleId: cycle.id,
           reportVersionId: cycle.reportVersionId,
-          householdId: household.id,
-          channel: 'in_app',
-          confirmationMethod: 'self_in_app',
-          mode: activeAppMode,
+          householdId: targetHouseholdId,
+          channel: channel,
+          confirmationMethod: confirmationMethod,
+          taskId: taskId,
+          mode: mode,
         ),
       );
       switch (result) {
@@ -403,6 +572,9 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return false;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
     } catch (_) {
       _lastError = 'Catatan konfirmasi gagal disimpan di perangkat.';
       return false;
@@ -439,8 +611,79 @@ class AppController extends ChangeNotifier {
           _lastError = failure.userMessage;
           return false;
       }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
     } catch (_) {
       _lastError = 'Permintaan pendampingan gagal disimpan.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> startTask(TaskView task) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueTaskStart(
+        TaskStartCommand(
+          taskId: task.id,
+          expectedVersion: task.version,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _recentReceipts.insert(0, receipt);
+          return true;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
+    } catch (_) {
+      _lastError = 'Gagal mencatat mulai tugas di perangkat.';
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> recordTaskOutcome({
+    required TaskView task,
+    required String outcomeCode,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueTaskOutcome(
+        TaskOutcomeCommand(
+          taskId: task.id,
+          expectedVersion: task.version,
+          outcomeCode: outcomeCode,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _recentReceipts.insert(0, receipt);
+          return true;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
+    } catch (_) {
+      _lastError = 'Gagal mencatat hasil lapangan di perangkat.';
       return false;
     } finally {
       _isBusy = false;
@@ -491,6 +734,9 @@ class AppController extends ChangeNotifier {
             _lastError = failure.userMessage;
         }
       }
+      return recorded;
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
       return recorded;
     } catch (_) {
       _lastError = 'Catatan kedatangan gagal disimpan.';
