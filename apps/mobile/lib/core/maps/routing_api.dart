@@ -41,6 +41,7 @@ class RoutingApi {
     final snapshot = RoadSnapshot._fromJson(
       data,
       community: community,
+      serverTimeUtc: envelope.serverTimeUtc,
       requestId: envelope.requestId,
     );
     if (snapshot.mode != mode || snapshot.dataMode != expectedDataMode) {
@@ -108,6 +109,7 @@ class RoutingApi {
     final result = RouteResult._fromJson(
       _asMap(envelope.data, envelope.requestId),
       community: community,
+      serverTimeUtc: envelope.serverTimeUtc,
       requestId: envelope.requestId,
     );
     if (result.mode != snapshot.mode || result.dataMode != snapshot.dataMode) {
@@ -224,6 +226,7 @@ class RoadSnapshot {
     required this.graphVersion,
     required this.routingRevision,
     required this.asOfUtc,
+    required this.serverTimeUtc,
     required this.sourceRef,
     required this.mode,
     required this.dataMode,
@@ -236,6 +239,9 @@ class RoadSnapshot {
   final int graphVersion;
   final int routingRevision;
   final DateTime asOfUtc;
+
+  /// UTC server clock from the envelope that delivered this snapshot.
+  final DateTime serverTimeUtc;
   final String sourceRef;
   final AppMode mode;
   final DataMode dataMode;
@@ -246,6 +252,7 @@ class RoadSnapshot {
   factory RoadSnapshot._fromJson(
     Map<String, dynamic> json, {
     required String community,
+    required DateTime serverTimeUtc,
     required String? requestId,
   }) {
     final mode = _appMode(_requiredString(json, 'mode', requestId), requestId);
@@ -258,6 +265,7 @@ class RoadSnapshot {
       graphVersion: _positiveInt(json, 'graph_version', requestId),
       routingRevision: _positiveInt(json, 'routing_revision', requestId),
       asOfUtc: _requiredDate(json, 'as_of', requestId),
+      serverTimeUtc: serverTimeUtc,
       sourceRef: _requiredString(json, 'source_ref', requestId),
       mode: mode,
       dataMode: dataMode,
@@ -439,6 +447,7 @@ class RouteResult {
     required this.graphVersion,
     required this.routingRevision,
     required this.computedAtUtc,
+    required this.serverTimeUtc,
     required this.validUntilUtc,
     required this.sourceRef,
     required this.mode,
@@ -454,6 +463,9 @@ class RouteResult {
   final int graphVersion;
   final int routingRevision;
   final DateTime computedAtUtc;
+
+  /// UTC server clock from the envelope that delivered this route result.
+  final DateTime serverTimeUtc;
   final DateTime? validUntilUtc;
   final String sourceRef;
   final AppMode mode;
@@ -462,6 +474,9 @@ class RouteResult {
   /// This contract explicitly forbids a safety guarantee.
   bool get isSafetyGuarantee => false;
 
+  /// [serverNowUtc] must come from a trusted server-time anchor, never the
+  /// device wall clock. It cannot predate the server time returned with this
+  /// result or the current snapshot.
   bool canDisplayPolylineFor({
     required RoadSnapshot currentSnapshot,
     required DateTime serverNowUtc,
@@ -470,6 +485,8 @@ class RouteResult {
       edgeIds.isNotEmpty &&
       geometry.length >= 2 &&
       validUntilUtc != null &&
+      !serverNowUtc.isBefore(serverTimeUtc) &&
+      !serverNowUtc.isBefore(currentSnapshot.serverTimeUtc) &&
       !serverNowUtc.isBefore(computedAtUtc) &&
       serverNowUtc.isBefore(validUntilUtc!) &&
       matchesSnapshot(currentSnapshot);
@@ -484,6 +501,7 @@ class RouteResult {
   factory RouteResult._fromJson(
     Map<String, dynamic> json, {
     required String community,
+    required DateTime serverTimeUtc,
     required String? requestId,
   }) {
     if (_requiredBool(json, 'is_safety_guarantee', requestId)) {
@@ -519,6 +537,7 @@ class RouteResult {
       graphVersion: _positiveInt(json, 'graph_version', requestId),
       routingRevision: _positiveInt(json, 'routing_revision', requestId),
       computedAtUtc: _requiredDate(json, 'computed_at', requestId),
+      serverTimeUtc: serverTimeUtc,
       validUntilUtc: _optionalDate(json, 'valid_until', requestId),
       sourceRef: _requiredString(json, 'source_ref', requestId),
       mode: _appMode(_requiredString(json, 'mode', requestId), requestId),

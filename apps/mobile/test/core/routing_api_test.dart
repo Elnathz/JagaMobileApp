@@ -6,9 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/core/core.dart';
 
 class _RoutingAdapter implements HttpClientAdapter {
-  _RoutingAdapter(this._responses);
+  _RoutingAdapter(this._responses, {List<String>? serverTimes})
+    : _serverTimes = List<String>.of(serverTimes ?? const []);
 
   final List<Object?> _responses;
+  final List<String> _serverTimes;
   final List<RequestOptions> requests = [];
 
   @override
@@ -24,7 +26,9 @@ class _RoutingAdapter implements HttpClientAdapter {
         'data': data,
         'meta': {
           'request_id': 'route-request',
-          'server_time': '2026-12-12T09:00:00Z',
+          'server_time': _serverTimes.isEmpty
+              ? '2026-12-12T09:00:00Z'
+              : _serverTimes.removeAt(0),
           'mode': 'fixture',
         },
       }),
@@ -140,8 +144,11 @@ Map<String, Object?> _route({
   'is_safety_guarantee': safetyGuarantee,
 };
 
-({RoutingApi api, _RoutingAdapter adapter}) _api(List<Object?> responses) {
-  final adapter = _RoutingAdapter(responses);
+({RoutingApi api, _RoutingAdapter adapter}) _api(
+  List<Object?> responses, {
+  List<String>? serverTimes,
+}) {
+  final adapter = _RoutingAdapter(responses, serverTimes: serverTimes);
   final dio = Dio(
     BaseOptions(baseUrl: 'https://jaga.test', responseType: ResponseType.json),
   )..httpClientAdapter = adapter;
@@ -153,7 +160,10 @@ void main() {
     test(
       'loads a versioned snapshot in the requested operational mode',
       () async {
-        final harness = _api([_snapshot()]);
+        final harness = _api(
+          [_snapshot()],
+          serverTimes: ['2026-12-12T11:00:00+02:00'],
+        );
 
         final snapshot = await harness.api.fetchSnapshot(
           community: 'sim-desa',
@@ -162,6 +172,7 @@ void main() {
         );
 
         expect(snapshot.community, 'sim-desa');
+        expect(snapshot.serverTimeUtc, DateTime.utc(2026, 12, 12, 9));
         expect(snapshot.graphVersion, 3);
         expect(snapshot.routingRevision, 8);
         expect(snapshot.dataMode, DataMode.fixture);
@@ -204,7 +215,10 @@ void main() {
     });
 
     test('calculates from a selected graph node without sending GPS', () async {
-      final harness = _api([_snapshot(), _route()]);
+      final harness = _api(
+        [_snapshot(), _route()],
+        serverTimes: ['2026-12-12T09:00:00Z', '2026-12-12T09:05:00Z'],
+      );
       final snapshot = await harness.api.fetchSnapshot(
         community: 'sim-desa',
         mode: AppMode.operational,
@@ -220,10 +234,11 @@ void main() {
       );
 
       expect(route.status, RouteStatus.available);
+      expect(route.serverTimeUtc, DateTime.utc(2026, 12, 12, 9, 5));
       expect(
         route.canDisplayPolylineFor(
           currentSnapshot: snapshot,
-          serverNowUtc: DateTime.utc(2026, 12, 12, 9, 5),
+          serverNowUtc: route.serverTimeUtc,
         ),
         isTrue,
       );
@@ -238,6 +253,82 @@ void main() {
         'destination_site_id': _siteId,
         'profile': 'WALK',
       });
+    });
+
+    test(
+      'rejects a route already expired at the server response time',
+      () async {
+        final harness = _api(
+          [_snapshot(), _route()],
+          serverTimes: ['2026-12-12T09:00:00Z', '2026-12-12T09:16:00Z'],
+        );
+        final snapshot = await harness.api.fetchSnapshot(
+          community: 'sim-desa',
+          mode: AppMode.operational,
+          expectedDataMode: DataMode.fixture,
+        );
+        final route = await harness.api.calculateRoute(
+          community: 'sim-desa',
+          snapshot: snapshot,
+          startNodeId: _nodeId,
+          destinationSiteId: _siteId,
+          profile: TravelProfile.walk,
+        );
+
+        expect(route.validUntilUtc, DateTime.utc(2026, 12, 12, 9, 15));
+        expect(route.serverTimeUtc, DateTime.utc(2026, 12, 12, 9, 16));
+        expect(
+          route.canDisplayPolylineFor(
+            currentSnapshot: snapshot,
+            serverNowUtc: route.serverTimeUtc,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('uses server time when device clocks are ahead or behind', () async {
+      final harness = _api(
+        [_snapshot(), _route()],
+        serverTimes: ['2026-12-12T09:00:00Z', '2026-12-12T09:05:00Z'],
+      );
+      final snapshot = await harness.api.fetchSnapshot(
+        community: 'sim-desa',
+        mode: AppMode.operational,
+        expectedDataMode: DataMode.fixture,
+      );
+      final route = await harness.api.calculateRoute(
+        community: 'sim-desa',
+        snapshot: snapshot,
+        startNodeId: _nodeId,
+        destinationSiteId: _siteId,
+        profile: TravelProfile.walk,
+      );
+
+      expect(
+        route.canDisplayPolylineFor(
+          currentSnapshot: snapshot,
+          serverNowUtc: route.serverTimeUtc,
+        ),
+        isTrue,
+      );
+
+      final deviceClockBehind = DateTime.utc(2026, 12, 12, 8, 55);
+      final deviceClockAhead = DateTime.utc(2026, 12, 12, 9, 16);
+      expect(
+        route.canDisplayPolylineFor(
+          currentSnapshot: snapshot,
+          serverNowUtc: deviceClockBehind,
+        ),
+        isFalse,
+      );
+      expect(
+        route.canDisplayPolylineFor(
+          currentSnapshot: snapshot,
+          serverNowUtc: deviceClockAhead,
+        ),
+        isFalse,
+      );
     });
 
     test(
@@ -481,6 +572,7 @@ void main() {
         graphVersion: 1,
         routingRevision: 1,
         asOfUtc: DateTime.utc(2026, 12, 12),
+        serverTimeUtc: DateTime.utc(2026, 12, 12),
         sourceRef: 'SIMULASI:fixture-graph-v1',
         mode: AppMode.drill,
         dataMode: DataMode.fixture,
