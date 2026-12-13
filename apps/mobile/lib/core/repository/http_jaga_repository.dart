@@ -329,8 +329,43 @@ class HttpJagaRepository implements JagaRepository {
   ) async => AppError<EventLocalReceipt>(_unavailable('Jurnal kontingensi'));
 
   @override
+  bool get supportsOnlineAdmin => false;
+
+  @override
+  bool get supportsTaskReassignment => false;
+
+  @override
+  List<VolunteerCandidateView> volunteerCandidates() =>
+      const <VolunteerCandidateView>[];
+
+  @override
+  bool get supportsRosterAccountAdmin => false;
+
+  @override
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) async =>
       AppError<AdminResult>(_unavailable('Perubahan admin'));
+
+  @override
+  bool get supportsRoadReports => false;
+
+  @override
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) =>
+      Stream<RoadGraphSnapshotView?>.value(null);
+
+  @override
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) =>
+      Stream<List<RoadReportView>>.value(const <RoadReportView>[]);
+
+  @override
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  ) async => AppError<RoadReportView>(_unavailable('Pelaporan kondisi jalan'));
+
+  @override
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  ) async =>
+      AppError<VerifyRoadReportResult>(_unavailable('Verifikasi akses jalan'));
 
   @override
   Future<AppResult<String>> exportQr(String eventId) async =>
@@ -354,12 +389,19 @@ class HttpJagaRepository implements JagaRepository {
       Stream<OperationView?>.value(null);
 
   @override
+  Stream<List<AreaView>> watchAreas() => Stream<List<AreaView>>.value(const []);
+
+  @override
   Stream<List<HouseholdView>> watchHouseholds() =>
       Stream<List<HouseholdView>>.value(const <HouseholdView>[]);
 
   @override
   Stream<List<ResidentView>> watchResidents() =>
       Stream<List<ResidentView>>.value(const <ResidentView>[]);
+
+  @override
+  Stream<List<ManagedAccountView>> watchManagedAccounts() =>
+      Stream<List<ManagedAccountView>>.value(const <ManagedAccountView>[]);
 
   @override
   Stream<List<TaskView>> watchTasks(TaskFilter filter) =>
@@ -389,6 +431,27 @@ class HttpJagaRepository implements JagaRepository {
       unresolvedConflicts: 0,
       localPendingEvents: 0,
     ),
+  );
+
+  @override
+  bool get supportsHandovers => false;
+
+  @override
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) =>
+      Stream<List<HandoverRecordView>>.value(const <HandoverRecordView>[]);
+
+  @override
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  ) async => AppError<HandoverRecordView>(
+    _unavailable('Serah terima shift dan perangkat'),
+  );
+
+  @override
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  ) async => AppError<HandoverRecordView>(
+    _unavailable('Konfirmasi serah terima shift dan perangkat'),
   );
 
   @override

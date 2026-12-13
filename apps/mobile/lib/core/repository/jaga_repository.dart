@@ -36,14 +36,17 @@ abstract interface class JagaRepository {
   // --- Scoped Community & Evacuation Projections ---
   Stream<CycleView?> watchActiveCycle();
   Stream<OperationView?> watchActiveOperation();
+  Stream<List<AreaView>> watchAreas();
   Stream<List<HouseholdView>> watchHouseholds();
   Stream<List<ResidentView>> watchResidents();
+  Stream<List<ManagedAccountView>> watchManagedAccounts();
   Stream<List<TaskView>> watchTasks(TaskFilter filter);
   Stream<List<HelpRequestView>> watchHelpRequests();
   Stream<DashboardView> watchDashboard();
 
   // --- Sync, SSE & Durable Inbox ---
   bool get supportsInbox;
+  bool get supportsRoadReports => true;
   Stream<SyncView> watchSync();
   Stream<List<InboxItemView>> watchInbox();
   Future<AppResult<SyncRunResult>> syncNow();
@@ -73,12 +76,36 @@ abstract interface class JagaRepository {
   );
 
   // --- Online-Only Admin Mutations ---
+  bool get supportsOnlineAdmin;
+  bool get supportsTaskReassignment;
+  List<VolunteerCandidateView> volunteerCandidates();
+  bool get supportsRosterAccountAdmin;
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command);
+
+  // --- Corridor Road Reports & Verification (v0.6 / WBS 3.19) ---
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode);
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode);
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  );
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  );
 
   // --- Signed Single-Event QR Relay (JAGA2) ---
   Future<AppResult<String>> exportQr(String eventId);
   Future<AppResult<QrPreview>> inspectQr(String rawEnvelope);
   Future<AppResult<RelayReceipt>> importQr(QrPreview preview);
+
+  // --- Shift & Device Handover (WBS 3.15 / UI46 / FR29) ---
+  bool get supportsHandovers => false;
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode);
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  );
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  );
 
   void dispose();
 }

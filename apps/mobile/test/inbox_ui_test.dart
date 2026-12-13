@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
@@ -252,6 +253,10 @@ Widget _wrapScreen({
 }
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+  });
+
   group('WBS 3.08 / UI31: Inbox & Realtime UI', () {
     testWidgets(
       'Warga and Relawan headers expose TalkBack Semantics "Kotak masuk" and fixture shows practice banner cleanly',

@@ -12,6 +12,8 @@ import 'package:jaga_mobile/core/maps/location_service.dart';
 import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:jaga_mobile/core/security/device_key_store.dart';
+import 'package:jaga_mobile/core/security/road_report_draft_store.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:jaga_mobile/features/reports/report_detail_screen.dart';
 import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
@@ -30,6 +32,7 @@ Widget _wrapApp(
       locationService: locationService,
       passwordChangeHandler: passwordChangeHandler,
       shareTextHandler: shareTextHandler,
+      roadDraftStore: RoadReportDraftStore(InMemorySecretStore()),
       skipSplash: true,
       enableOnlineMapTiles: onlineTiles,
     ),
