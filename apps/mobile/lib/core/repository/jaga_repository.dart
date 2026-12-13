@@ -81,6 +81,9 @@ abstract interface class JagaRepository {
   Future<AppResult<EventLocalReceipt>> enqueueContingencyObservation(
     ContingencyObservationCommand command,
   );
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  );
 
   // --- Online-Only Admin Mutations ---
   bool get supportsOnlineAdmin;

@@ -1748,6 +1748,44 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.koordinatorDesa,
+        UserRole.koordinatorRt,
+        UserRole.petugasPosko,
+        UserRole.relawan,
+      },
+    );
+    final code = command.observationCode.trim();
+    if (code.isEmpty ||
+        code.length > 32 ||
+        command.siteId.trim().isEmpty ||
+        ((command.operationId == null || command.operationId!.trim().isEmpty) &&
+            (command.journalId == null || command.journalId!.trim().isEmpty))) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_EVENT_CONTEXT',
+        userMessage: 'Data catatan pengunjung posko belum lengkap.',
+      );
+    }
+    return _recordFakeEvent(
+      type: Jaga2EventType.visitorObserved,
+      mode: command.mode,
+      subjectKind: SubjectKind.visitor,
+      subjectId: command.visitorId,
+      operationId: command.operationId,
+      journalId: command.journalId,
+      payload: <String, dynamic>{
+        'site_id': command.siteId.trim(),
+        'observation_code': code,
+      },
+    );
+  });
+
+  @override
   bool get supportsOnlineAdmin => true;
 
   @override
