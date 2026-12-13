@@ -2987,6 +2987,41 @@ components:
     MatchVisitorRequest:
       type: object
       required: [decision, reason]
+      description: >-
+        MATCH requires a resident in the reviewer's scope. NO_MATCH cannot link a resident
+        or add an operation target. Adding a target requires the current operation version.
+      allOf:
+        - if:
+            properties:
+              decision:
+                const: MATCH
+            required: [decision]
+          then:
+            required: [resident_id]
+            properties:
+              resident_id:
+                type: string
+        - if:
+            properties:
+              amend_into_operation:
+                const: true
+            required: [amend_into_operation]
+          then:
+            required: [expected_operation_version]
+            properties:
+              decision:
+                const: MATCH
+              expected_operation_version:
+                type: integer
+        - if:
+            properties:
+              decision:
+                const: NO_MATCH
+            required: [decision]
+          then:
+            properties:
+              resident_id:
+                type: "null"
       properties:
         decision:
           type: string

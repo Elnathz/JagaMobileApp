@@ -2007,6 +2007,17 @@ pub async fn match_visitor(
             "resident_id wajib diisi ketika decision = 'MATCH'.".to_string(),
         ));
     }
+    let amend = req.amend_into_operation.unwrap_or(false);
+    if req.decision == "NO_MATCH" && (req.resident_id.is_some() || amend) {
+        return Err(AppError::InvalidInput(
+            "NO_MATCH tidak dapat menyertakan warga atau menambah target operasi.".to_string(),
+        ));
+    }
+    if amend && req.expected_operation_version.is_none() {
+        return Err(AppError::InvalidInput(
+            "expected_operation_version wajib diisi saat menambah target operasi.".to_string(),
+        ));
+    }
     let reason = req.reason.trim();
     if reason.is_empty() || reason.chars().count() > 240 {
         return Err(AppError::InvalidInput(
@@ -2098,8 +2109,15 @@ pub async fn match_visitor(
     }
 
     if !crate::api::scope::can_read_visitor(&mut *tx, &member, &change_mode, visitor.id).await?
-        || !crate::api::scope::can_review_visitor(&mut *tx, &member, &change_mode, visitor.id)
-            .await?
+        || !crate::api::scope::can_review_visitor(
+            &mut *tx,
+            &member,
+            &change_mode,
+            visitor.id,
+            req.resident_id,
+            amend,
+        )
+        .await?
     {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
@@ -2138,7 +2156,7 @@ pub async fn match_visitor(
         // which strictly requires `manage_operation` (not merely `review_conflict`) and reuses
         // `apply_operation_target_amendment_tx` so CLOSED checks, version increments, and change
         // events (`operation` + `person_operation_state`) are never bypassed.
-        if req.decision == "MATCH" && req.amend_into_operation.unwrap_or(false) {
+        if amend {
             let Some(op_id) = visitor.operation_id else {
                 return Err(AppError::InvalidInput(
                     "Tamu dari jurnal kontingensi yang belum dipetakan ke operasi tidak dapat langsung ditambahkan ke target operasi."

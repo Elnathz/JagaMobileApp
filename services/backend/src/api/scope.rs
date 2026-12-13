@@ -1034,12 +1034,16 @@ where
 ///
 /// Every non-null dimension on `staff_grants` (`operation_id`, `site_id`, `area_id`) must
 /// intersect the visitor's actual proven site/operation/area scope, and RT coordinators remain
-/// bounded to their own `area_id`.
+/// bounded to their own `area_id`. A selected resident must also be covered by that grant.
+/// When adding a new target, a manage_operation grant may cover an eligible resident in
+/// an area already represented by the operation, subject to the amendment checks.
 pub async fn can_review_visitor<'e, E>(
     executor: E,
     member: &ActiveMember,
     mode: &str,
     visitor_id: Uuid,
+    resident_id: Option<Uuid>,
+    amend: bool,
 ) -> Result<bool, AppError>
 where
     E: PgExecutor<'e>,
@@ -1066,6 +1070,10 @@ where
         SELECT EXISTS (
             SELECT 1
             FROM visitors v
+            LEFT JOIN residents r
+              ON r.community_id = v.community_id AND r.id = $6
+            LEFT JOIN households h
+              ON h.community_id = r.community_id AND h.id = r.household_id
             LEFT JOIN operations op
               ON op.community_id = v.community_id AND op.id = v.operation_id
             LEFT JOIN contingency_journals cj
@@ -1121,6 +1129,43 @@ where
                     AND (g.operation_id IS NULL OR g.operation_id = v.operation_id)
                     AND (g.site_id IS NULL OR g.site_id = v.site_id)
                     AND ($4::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $4)
+                    AND ($6::UUID IS NULL OR (
+                        h.id IS NOT NULL
+                        AND ($4::UUID IS NULL OR h.area_id = $4)
+                        AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                        AND (
+                            (g.operation_id IS NULL AND g.site_id IS NULL)
+                            OR (g.operation_id IS NOT NULL AND EXISTS (
+                                SELECT 1 FROM operation_targets t
+                                WHERE t.community_id = v.community_id
+                                  AND t.operation_id = v.operation_id AND t.excluded_at IS NULL
+                                  AND (t.resident_id = r.id OR (
+                                      $7 AND g.capability = 'manage_operation'
+                                      AND t.area_id_snapshot = h.area_id
+                                  ))
+                            ) AND (
+                                g.site_id IS NULL OR EXISTS (
+                                    SELECT 1 FROM shelter_stays s
+                                    WHERE s.community_id = v.community_id
+                                      AND s.operation_id = v.operation_id AND s.resident_id = r.id
+                                      AND s.site_id = v.site_id AND s.checked_out_at IS NULL
+                                ) OR ($7 AND g.capability = 'manage_operation' AND NOT EXISTS (
+                                    SELECT 1 FROM shelter_stays s
+                                    WHERE s.community_id = v.community_id
+                                      AND s.operation_id = v.operation_id AND s.resident_id = r.id
+                                      AND s.site_id <> v.site_id AND s.checked_out_at IS NULL
+                                ))
+                            ))
+                            OR (g.operation_id IS NULL AND g.site_id IS NOT NULL AND EXISTS (
+                                SELECT 1 FROM shelter_stays s
+                                JOIN operations so ON so.community_id = s.community_id AND so.id = s.operation_id
+                                WHERE s.community_id = v.community_id AND so.mode = $3
+                                  AND (v.operation_id IS NULL OR s.operation_id = v.operation_id)
+                                  AND s.site_id = v.site_id AND s.resident_id = r.id
+                                  AND s.checked_out_at IS NULL
+                            ))
+                        )
+                    ))
                     AND (
                         g.area_id IS NULL
                         OR EXISTS (
@@ -1165,6 +1210,8 @@ where
     .bind(mode)
     .bind(rt_area_id)
     .bind(member.membership_id)
+    .bind(resident_id)
+    .bind(amend)
     .fetch_one(executor)
     .await?;
 

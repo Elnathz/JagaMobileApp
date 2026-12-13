@@ -1053,7 +1053,8 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "decision": "MATCH",
             "resident_id": fix.res_extra,
             "reason": "Terverifikasi sebagai warga RT 03",
-            "amend_into_operation": true
+            "amend_into_operation": true,
+            "expected_operation_version": 2
         })),
     )
     .await;
@@ -3300,6 +3301,15 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
         StatusCode::FORBIDDEN,
         "operational grant must not mutate drill journal visitor: {op_on_drill}"
     );
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_drill_null_op}/match"),
+        Some(&toks["vol_drill_only"]),
+        Some(json!({"decision": "MATCH", "resident_id": fix.res_rt01, "reason": "Periksa penugasan posko"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, drill_ok) = send_req(
         &app,
         Method::POST,
@@ -3342,6 +3352,37 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
     );
 
     // Test 3: `review_conflict` without `manage_operation` cannot `amend_into_operation = true`
+    let match_path = format!("/api/v1/visitors/{vis_rt03_a}/match");
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &match_path,
+        Some(&toks["vol_rev_only_match"]),
+        Some(json!({"decision": "MATCH", "resident_id": fix.res_rt01, "reason": "Cek cakupan warga"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    for fields in [
+        json!({"resident_id": res_rt03}),
+        json!({"amend_into_operation": true}),
+    ] {
+        let mut request = json!({"decision": "NO_MATCH", "reason": "Identitas belum cocok"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (st, _) = send_req(
+            &app,
+            Method::POST,
+            &match_path,
+            Some(&toks["vol_rev_only_match"]),
+            Some(request),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
     let (st, rev_amend_forb) = send_req(
         &app,
         Method::POST,
@@ -3351,7 +3392,8 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
             "decision": "MATCH",
             "resident_id": res_rt03_extra,
             "reason": "Coba amend hanya dengan review_conflict",
-            "amend_into_operation": true
+            "amend_into_operation": true,
+            "expected_operation_version": 1
         })),
     )
     .await;
@@ -3360,7 +3402,21 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
         StatusCode::FORBIDDEN,
         "review_conflict must not amend operation_targets: {rev_amend_forb}"
     );
-    // Still works when amend_into_operation = false
+    let (st, _) = send_req(
+        &app, Method::POST, &match_path, Some(&toks["vol_rev_only_match"]),
+        Some(json!({"decision": "MATCH", "resident_id": res_rt03, "reason": "Target belum terkait posko"})),
+    ).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let arrival = Uuid::new_v4();
+    sqlx::query("INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, kind, site_id, method, observer_id, observed_at) VALUES ($1, $2, $3, $4, 'VERIFIED_SHELTER', $5, 'officer_physical', $6, NOW())")
+        .bind(arrival).bind(fix.community_id).bind(op_rt03_id).bind(res_rt03).bind(site_rt03)
+        .bind(fix.coord.account_id).execute(&temp.pool).await.unwrap();
+    sqlx::query("INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())")
+        .bind(Uuid::new_v4()).bind(fix.community_id).bind(op_rt03_id).bind(res_rt03).bind(site_rt03)
+        .bind(arrival).execute(&temp.pool).await.unwrap();
+
+    // Matching in scope does not require an operation version.
     let (st, rev_match_ok) = send_req(
         &app,
         Method::POST,
@@ -3381,6 +3437,48 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
     );
 
     // Test 4a: Valid amend via `manage_operation` increments `operations.version` and emits `operation` + `person_operation_state` changes
+    for (version, expected_status) in [
+        (None, StatusCode::UNPROCESSABLE_ENTITY),
+        (Some(2), StatusCode::CONFLICT),
+    ] {
+        let mut request = json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03_extra,
+            "reason": "Tambah target operasi",
+            "amend_into_operation": true
+        });
+        if let Some(version) = version {
+            request["expected_operation_version"] = json!(version);
+        }
+        let (st, body) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/v1/visitors/{vis_rt03_b}/match"),
+            Some(&toks["vol_mgr_match"]),
+            Some(request),
+        )
+        .await;
+        assert_eq!(st, expected_status, "{body}");
+        if st == StatusCode::CONFLICT {
+            assert_eq!(body["error"]["code"], "VERSION_CONFLICT");
+        }
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT v.status = 'UNMATCHED' AND o.version = 1
+               AND NOT EXISTS (SELECT 1 FROM visitor_matches WHERE visitor_id = v.id)
+               AND NOT EXISTS (SELECT 1 FROM operation_targets WHERE operation_id = o.id AND resident_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM target_amendments WHERE operation_id = o.id AND resident_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM person_operation_state WHERE operation_id = o.id AND resident_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM audit_records WHERE entity_id = v.id)
+               AND NOT EXISTS (SELECT 1 FROM changes WHERE entity_id IN (o.id, v.id, $2))
+             FROM visitors v JOIN operations o ON o.id = v.operation_id WHERE v.id = $1",
+        )
+        .bind(vis_rt03_b)
+        .bind(res_rt03_extra)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+        assert!(untouched);
+    }
     let (st, mgr_amend_ok) = send_req(
         &app,
         Method::POST,
@@ -3390,7 +3488,8 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
             "decision": "MATCH",
             "resident_id": res_rt03_extra,
             "reason": "Amend sah lewat manage_operation",
-            "amend_into_operation": true
+            "amend_into_operation": true,
+            "expected_operation_version": 1
         })),
     )
     .await;
@@ -3468,7 +3567,8 @@ async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_
             "decision": "MATCH",
             "resident_id": res_closed_extra,
             "reason": "Coba amend ke operasi tertutup",
-            "amend_into_operation": true
+            "amend_into_operation": true,
+            "expected_operation_version": 2
         })),
     )
     .await;
