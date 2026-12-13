@@ -1232,17 +1232,8 @@ pub async fn close_operation(
 
     // Preserve unresolved help_requests belonging to this operation (or unbound in the same mode)
     // untouched and carry them over idempotently to recovery_cases, never touching other operations.
-    let open_help_requests: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM help_requests WHERE community_id = $1 AND mode = $2 AND status = 'OPEN' AND (operation_id = $3 OR operation_id IS NULL)",
-    )
-    .bind(member.community_id)
-    .bind(&updated.mode)
-    .bind(op.id)
-    .fetch_one(&mut *tx)
-    .await?;
-
     let op_mode = updated.mode.clone();
-    let _carried_over = carryover_unresolved_help_on_close_tx(
+    let open_help_requests = carryover_unresolved_help_on_close_tx(
         &mut tx,
         member.community_id,
         &op_mode,

@@ -1949,8 +1949,8 @@ async fn rt_evaluation_stays_in_area_and_operation_grant_cannot_move_community_p
 }
 
 /// Regression test 9 + concurrent `create_recovery_case` idempotency:
-/// - Closing `op1` carries over `op1`-bound AND `operation_id IS NULL` OPEN help requests,
-///   while leaving `op2`-bound help requests untouched (`preserved_open_help_requests` matches).
+/// - Closing an operation preserves unresolved requests in its scope and their original statuses.
+///   Closing the next operation keeps the original case and history for an unbound request.
 /// - Parallel `POST /api/v1/recovery/cases` with identical `original_help_id` both return success
 ///   pointing to the exact same `case_id` with zero 500/409 errors.
 #[tokio::test]
@@ -2056,38 +2056,67 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
 
     let rep_ver_id = Uuid::new_v4();
     let cycle_id = Uuid::new_v4();
+    let drill_cycle_id = Uuid::new_v4();
     sqlx::query("INSERT INTO report_versions (id, volcano_id, mode, version_seq, content_hash, level_raw) VALUES ($1, $2, 'fixture', 1, decode(repeat('00', 32), 'hex'), 'Siaga')")
         .bind(rep_ver_id)
         .bind(volcano_id)
         .execute(&temp.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO info_cycles (id, community_id, mode, report_version_id, status, opened_by) VALUES ($1, $2, 'operational', $3, 'OPEN', $4)")
-        .bind(cycle_id)
-        .bind(community_id)
-        .bind(rep_ver_id)
-        .bind(desa_acc)
-        .execute(&temp.pool)
-        .await
-        .unwrap();
+    for (cycle, mode) in [(cycle_id, "operational"), (drill_cycle_id, "drill")] {
+        sqlx::query("INSERT INTO info_cycles (id, community_id, mode, report_version_id, status, opened_by) VALUES ($1, $2, $3, $4, 'OPEN', $5)")
+            .bind(cycle)
+            .bind(community_id)
+            .bind(mode)
+            .bind(rep_ver_id)
+            .bind(desa_acc)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
 
     let hr_op1 = Uuid::new_v4();
+    let hr_assigned = Uuid::new_v4();
     let hr_unbound = Uuid::new_v4();
     let hr_op2 = Uuid::new_v4();
     let hr_race = Uuid::new_v4();
-    for (hid, bound_op, bound_cycle, cat) in [
-        (hr_op1, Some(op1_id), None, "mobility"),
-        (hr_unbound, None, Some(cycle_id), "escort"),
-        (hr_op2, Some(op2_id), None, "other"),
-    ] {
-        sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, $6, $7, 'OPEN', $8, $9)")
+    let requests = [
+        (hr_op1, "operational", Some(op1_id), None, "OPEN"),
+        (hr_assigned, "operational", Some(op1_id), None, "ASSIGNED"),
+        (
+            hr_unbound,
+            "operational",
+            None,
+            Some(cycle_id),
+            "IN_PROGRESS",
+        ),
+        (hr_op2, "operational", Some(op2_id), None, "ASSIGNED"),
+        (
+            Uuid::new_v4(),
+            "operational",
+            Some(op1_id),
+            None,
+            "RESOLVED",
+        ),
+        (
+            Uuid::new_v4(),
+            "operational",
+            Some(op1_id),
+            None,
+            "CANCELLED",
+        ),
+        (Uuid::new_v4(), "drill", None, Some(drill_cycle_id), "OPEN"),
+    ];
+    for (hid, mode, bound_op, bound_cycle, status) in requests {
+        sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, $3, 'resident', $4, $5, $6, $7, 'mobility', $8, $9, $10)")
             .bind(hid)
             .bind(community_id)
+            .bind(mode)
             .bind(hh01_id)
             .bind(res1)
             .bind(bound_cycle)
             .bind(bound_op)
-            .bind(cat)
+            .bind(status)
             .bind(desa_acc)
             .bind(Uuid::new_v4())
             .execute(&temp.pool)
@@ -2095,7 +2124,6 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
             .unwrap();
     }
 
-    // Close op1 -> carries over hr_op1 + hr_unbound (2), leaves hr_op2 untouched!
     let (st, closed) = send_req(
         &app,
         Method::POST,
@@ -2105,7 +2133,7 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
     )
     .await;
     assert_eq!(st, StatusCode::OK, "close op1: {closed}");
-    assert_eq!(closed["data"]["preserved_open_help_requests"], 2);
+    assert_eq!(closed["data"]["preserved_open_help_requests"], 3);
 
     let (st, rec_list) = send_req(
         &app,
@@ -2122,10 +2150,20 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
         .iter()
         .filter_map(|c| c["original_help_id"].as_str())
         .collect();
-    assert_eq!(carried_helps.len(), 2);
+    assert_eq!(carried_helps.len(), 3);
     assert!(carried_helps.contains(&hr_op1.to_string().as_str()));
+    assert!(carried_helps.contains(&hr_assigned.to_string().as_str()));
     assert!(carried_helps.contains(&hr_unbound.to_string().as_str()));
     assert!(!carried_helps.contains(&hr_op2.to_string().as_str()));
+    for (id, _, _, _, status) in requests {
+        let source: (String, i64) =
+            sqlx::query_as("SELECT status, version FROM help_requests WHERE id = $1")
+                .bind(id)
+                .fetch_one(&temp.pool)
+                .await
+                .unwrap();
+        assert_eq!(source, (status.to_string(), 1));
+    }
 
     // Concurrent POST /api/v1/recovery/cases with identical original_help_id -> zero errors, 1 case row
     sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, 'transport', 'OPEN', $6, $7)")
@@ -2182,6 +2220,31 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
     .await
     .unwrap();
     assert_eq!(count_for_help, 1);
+
+    for (transition, version) in [("open", 1), ("close", 2)] {
+        let (st, result) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/v1/operations/{op2_id}/{transition}"),
+            Some(&tok),
+            Some(json!({ "expected_version": version, "reason": "Transisi operasi kedua" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{transition} op2: {result}");
+        if transition == "close" {
+            assert_eq!(result["data"]["preserved_open_help_requests"], 3);
+        }
+    }
+    let sources: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT c.source_operation_id FROM recovery_cases c
+         JOIN recovery_case_history h ON h.case_id = c.id AND h.action = 'CARRY_OVER'
+         WHERE c.original_help_id = $1",
+    )
+    .bind(hr_unbound)
+    .fetch_all(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(sources, vec![op1_id]);
 
     temp.cleanup().await;
 }

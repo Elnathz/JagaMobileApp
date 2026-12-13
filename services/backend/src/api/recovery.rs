@@ -434,16 +434,15 @@ async fn resolve_subject_scope_tx(
     }
 }
 
-/// Atomically carries over unresolved help requests tied to `operation_id` (or open in the
-/// community/mode without operation binding) into `recovery_cases` when an operation closes.
-/// Preserves existing help requests `OPEN` and deduplicates via `original_help_id`.
+/// Returns the number of unresolved requests preserved in this operation's scope,
+/// including requests already linked to recovery cases by an earlier carry-over.
 pub(crate) async fn carryover_unresolved_help_on_close_tx(
     tx: &mut Transaction<'_, Postgres>,
     community_id: Uuid,
     mode: &str,
     operation_id: Uuid,
     actor_id: Uuid,
-) -> Result<usize, AppError> {
+) -> Result<i64, AppError> {
     #[derive(sqlx::FromRow)]
     struct UnresolvedHelpRow {
         id: Uuid,
@@ -459,7 +458,7 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
         FROM help_requests
         WHERE community_id = $1
           AND mode = $2
-          AND status = 'OPEN'
+          AND status IN ('OPEN', 'ASSIGNED', 'IN_PROGRESS')
           AND (operation_id = $3 OR operation_id IS NULL)
         ORDER BY created_at ASC
         FOR UPDATE
@@ -471,7 +470,7 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
     .fetch_all(&mut **tx)
     .await?;
 
-    let mut created_count = 0usize;
+    let preserved_count = pending_helps.len() as i64;
     for help in pending_helps {
         let (subject_kind, subject_id) = match (
             help.subject_kind.as_str(),
@@ -566,11 +565,9 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
             },
         )
         .await?;
-
-        created_count += 1;
     }
 
-    Ok(created_count)
+    Ok(preserved_count)
 }
 
 pub async fn list_recovery_cases(
