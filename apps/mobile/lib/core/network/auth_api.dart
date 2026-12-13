@@ -64,6 +64,7 @@ class AuthSession {
 
 class LeaseGrant {
   const LeaseGrant({
+    required this.dataMode,
     required this.deviceId,
     required this.keyId,
     required this.leaseId,
@@ -77,6 +78,7 @@ class LeaseGrant {
     required this.rosterVersion,
   });
 
+  final DataMode dataMode;
   final String deviceId;
   final String keyId;
   final String leaseId;
@@ -208,6 +210,7 @@ class AuthApi {
     final data = _asObject(envelope.data);
     final lease = _asObject(data['lease']);
     return LeaseGrant(
+      dataMode: envelope.mode,
       deviceId: _requiredString(data, 'device_id'),
       keyId: _requiredString(data, 'key_id'),
       leaseId: _requiredString(lease, 'lease_id'),

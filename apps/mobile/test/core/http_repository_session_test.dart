@@ -18,30 +18,51 @@ class _Adapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    final isReports = options.uri.path.endsWith('/reports');
-    final data = isReports
-        ? [
-            {
-              'id': 'r-1',
-              'volcano_id': 'v-1',
-              'version_seq': 1,
-              'is_current': true,
-              'freshness': 'partial',
-              'source': 'SIMULASI',
-              'mode': _mode,
-            },
-          ]
-        : [
-            {
-              'id': 'v-1',
-              'source_key': 'gunung-contoh',
-              'name': 'Gunung Contoh',
-              'latitude': -7.5,
-              'longitude': 110.4,
-              'coords_verified': true,
-              'mode': _mode,
-            },
-          ];
+    final path = options.uri.path;
+    if (path == '/api/v1/public/roads') {
+      return ResponseBody.fromString(
+        jsonEncode({
+          'error': {
+            'code': 'NOT_FOUND',
+            'message': 'Graph not mocked',
+            'request_id': 'req-1',
+          },
+        }),
+        404,
+        headers: {
+          'content-type': ['application/json'],
+        },
+      );
+    }
+    final Object? data;
+    if (path.endsWith('/reports')) {
+      data = [
+        {
+          'id': 'r-1',
+          'volcano_id': 'v-1',
+          'version_seq': 1,
+          'is_current': true,
+          'freshness': 'partial',
+          'source': 'SIMULASI',
+          'mode': _mode,
+        },
+      ];
+    } else if (path == '/api/v1/public/guides' ||
+        path == '/api/v1/public/sites') {
+      data = const <Object?>[];
+    } else {
+      data = [
+        {
+          'id': 'v-1',
+          'source_key': 'gunung-contoh',
+          'name': 'Gunung Contoh',
+          'latitude': -7.5,
+          'longitude': 110.4,
+          'coords_verified': true,
+          'mode': _mode,
+        },
+      ];
+    }
     return ResponseBody.fromString(
       jsonEncode({
         'data': data,
@@ -127,9 +148,12 @@ void main() {
       addTearDown(sub.cancel);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      final result = await h.repo.syncNow();
-
-      expect(result.isSuccess, isTrue);
+      final refresh = h.repo.watchSync().firstWhere(
+        (view) => view.lastServerContactUtc != null,
+      );
+      final volcanoes = h.repo.watchPublicVolcanoes();
+      await refresh;
+      expect(await volcanoes.first, isNotEmpty);
       final last = sessions.last;
       expect(
         last.isAuthenticated,
@@ -155,10 +179,11 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         final before = sessions.last;
 
-        final result = await h.repo.syncNow();
-
-        expect(result.isFailure, isTrue);
-        expect(result.failureOrNull!.code, 'DATA_MODE_MISMATCH');
+        final refresh = h.repo.watchSync().firstWhere(
+          (view) => view.lastErrorMessage != null,
+        );
+        h.repo.watchPublicVolcanoes();
+        expect((await refresh).lastErrorMessage, contains('Mode data server'));
         expect(sessions.last.accountId, before.accountId);
         expect(
           await PublicCache(h.db).watchVolcanoes().first,

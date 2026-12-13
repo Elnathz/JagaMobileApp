@@ -6,8 +6,10 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
+import '../inbox/inbox_screen.dart';
 import '../maps/volcano_map_screen.dart';
 import '../reports/report_detail_screen.dart';
+import '../roads/road_report_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 class WargaShell extends StatefulWidget {
@@ -35,7 +37,7 @@ class _WargaShellState extends State<WargaShell> {
     ];
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
       body: JagaAnimatedSwitcher(
         durationMs: 170,
         child: KeyedSubtree(
@@ -106,12 +108,15 @@ class _WargaHomeTab extends StatelessWidget {
 
     const categories = <(String, String)>[
       ('mobility', 'Bantuan mobilitas dan kendaraan'),
-      ('care_support', 'Pendampingan lansia atau anak'),
+      ('transport', 'Kendaraan evakuasi atau jemputan'),
+      ('escort', 'Pendampingan lansia, disabilitas, atau anak'),
       ('information_access', 'Akses informasi titik kumpul'),
+      ('other', 'Kebutuhan pendampingan lainnya'),
     ];
 
     showModalBottomSheet<void>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: c.card,
       shape: const RoundedRectangleBorder(
@@ -139,7 +144,7 @@ class _WargaHomeTab extends StatelessWidget {
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 16),
-                    Text('Subjek anggota keluarga', style: tt.labelLarge),
+                    Text('Untuk siapa bantuan ini?', style: tt.labelLarge),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -159,7 +164,9 @@ class _WargaHomeTab extends StatelessWidget {
                         if (ownHousehold != null)
                           ChoiceChip(
                             label: Text(
-                              'Rumah tangga ${ownHousehold.localCode}',
+                              'Seluruh ${displayHouseholdCode(ownHousehold.localCode)}',
+                              softWrap: true,
+                              maxLines: 4,
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -180,7 +187,7 @@ class _WargaHomeTab extends StatelessWidget {
                       children: [
                         for (final entry in categories)
                           ChoiceChip(
-                            label: Text(entry.$2),
+                            label: Text(entry.$2, softWrap: true, maxLines: 4),
                             selected: selectedCategory == entry.$1,
                             onSelected: (_) => setModalState(
                               () => selectedCategory = entry.$1,
@@ -237,16 +244,21 @@ class _WargaHomeTab extends StatelessWidget {
         ? controller.households.first
         : null;
     final members = controller.scopedResidents;
+    final helpRequests = controller.scopedHelpRequests;
     final communityLabel =
         controller.session.communityLabel ?? 'Komunitas terdaftar';
 
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
             const SizedBox(height: 12),
           ],
           if (controller.isPrivateScopeLocked) ...[
@@ -266,13 +278,25 @@ class _WargaHomeTab extends StatelessWidget {
                     Text('Beranda', style: tt.headlineMedium),
                     Text(
                       ownHousehold != null
-                          ? '${ownHousehold.areaLabel} · ${ownHousehold.localCode}'
+                          ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode)}'
                           : controller.roleDisplayName,
                       style: tt.bodySmall,
                     ),
                   ],
                 ),
               ),
+              JagaInboxHeaderButton(
+                unreadCount: controller.unreadInboxCount,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      InboxScreen(controller: controller),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
               IconButton.outlined(
                 key: const ValueKey('open-sync-center-button'),
                 tooltip: 'Pusat Sinkronisasi',
@@ -330,7 +354,7 @@ class _WargaHomeTab extends StatelessWidget {
                         children: [
                           Text(
                             ownHousehold != null
-                                ? 'Rumah Tangga ${ownHousehold.localCode}'
+                                ? displayHouseholdCode(ownHousehold.localCode)
                                 : 'Anggota Keluarga',
                             style: tt.titleMedium,
                           ),
@@ -388,6 +412,80 @@ class _WargaHomeTab extends StatelessWidget {
                     );
                   },
                 ),
+                Divider(color: c.borderHairline, height: 1),
+                ListTile(
+                  key: const ValueKey('warga-open-road-reports'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.add_road_outlined, color: c.primary),
+                  title: const Text('Kondisi & Laporan Jalan'),
+                  subtitle: const Text(
+                    'Pantau akses koridor dan laporkan hambatan jalur',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      jagaPageRoute<void>(
+                        context,
+                        RoadConditionsScreen(controller: controller),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+          if (!controller.isPrivateScopeLocked && helpRequests.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text('Permintaan Pendampingan', style: tt.titleMedium),
+            const SizedBox(height: 8),
+            for (final req in helpRequests)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: JagaSectionCard(
+                  padding: const EdgeInsets.all(14),
+                  radius: 18,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      JagaStatusDot(
+                        label: helpRequestStatusLabel(
+                          req.status,
+                          isLocalPending: req.isLocalPending,
+                        ),
+                        color: req.isLocalPending ? c.warningText : c.primary,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _helpCategoryLabel(req.category),
+                        style: tt.titleMedium,
+                      ),
+                      Text(
+                        displayHouseholdCode(req.subjectLabel),
+                        style: tt.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 14),
+          JagaSectionCard(
+            padding: const EdgeInsets.all(16),
+            radius: 20,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                JagaStatusDot(
+                  label: 'Kontak Darurat dan Kanal Resmi',
+                  color: c.dangerText,
+                ),
+                const SizedBox(height: 6),
+                Text('Panggilan Darurat Nasional: 112', style: tt.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Gunakan 112 atau kanal resmi PVMBG/BPBD untuk keadaan darurat jiwa. Nomor posko lokal hanya ditampilkan bila telah diverifikasi komunitas.',
+                  style: tt.bodySmall,
+                ),
               ],
             ),
           ),
@@ -396,6 +494,15 @@ class _WargaHomeTab extends StatelessWidget {
     );
   }
 }
+
+String _helpCategoryLabel(String code) => switch (code) {
+  'mobility' => 'Bantuan mobilitas dan kendaraan',
+  'transport' => 'Kendaraan evakuasi atau jemputan',
+  'escort' => 'Pendampingan lansia, disabilitas, atau anak',
+  'information_access' => 'Akses informasi titik kumpul',
+  'other' => 'Kebutuhan pendampingan lainnya',
+  _ => code,
+};
 
 class _FamilyTab extends StatelessWidget {
   const _FamilyTab({required this.controller});
@@ -413,10 +520,14 @@ class _FamilyTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
             const SizedBox(height: 12),
           ],
           if (controller.isPrivateScopeLocked) ...[
@@ -430,7 +541,7 @@ class _FamilyTab extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             ownHousehold != null
-                ? '${ownHousehold.localCode}, ${ownHousehold.areaLabel}. Status kedatangan terpisah dari konfirmasi informasi.'
+                ? '${ownHousehold.areaLabel} · ${displayHouseholdCode(ownHousehold.localCode)}. Status kedatangan terpisah dari konfirmasi informasi.'
                 : 'Status kedatangan terpisah dari konfirmasi informasi.',
             style: tt.bodyMedium,
           ),

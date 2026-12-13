@@ -57,8 +57,11 @@ const _hintFrame = SseFrame(
   data: '{"kind":"changes_available"}',
 );
 
-Future<void> _waitForPull(bool Function() condition) async {
-  for (var attempt = 0; attempt < 100; attempt++) {
+Future<void> _waitForPull(
+  bool Function() condition, {
+  int maxAttempts = 500,
+}) async {
+  for (var attempt = 0; attempt < maxAttempts; attempt++) {
     if (condition()) return;
     await Future<void>.delayed(const Duration(milliseconds: 2));
   }
@@ -418,4 +421,108 @@ void main() {
       reason: 'idle > heartbeat timeout must reconnect',
     );
   });
+
+  test(
+    'a failing wake pull is caught cleanly, keeps stream alive, and drains trailing wake',
+    () async {
+      final firstGate = Completer<void>();
+      final pullErrors = <Object>[];
+      var calls = 0;
+      late final RealtimeController resilient;
+      resilient = RealtimeController(
+        transport: transport,
+        readAccessToken: () async => 'token-123',
+        refreshAfterUnauthorized: () async => 'token-456',
+        onPull: (_, _) async {
+          calls++;
+          if (calls == 1) {
+            await firstGate.future;
+            throw AppFailure.offline();
+          }
+        },
+        onPullError: (error, _) => pullErrors.add(error),
+        notifier: notifier,
+        onConnectionChanged: (connected) {
+          if (connected) {
+            connectedTrue++;
+          } else {
+            connectedFalse++;
+          }
+        },
+        jitter: () => 0.0,
+        heartbeatTimeout: const Duration(milliseconds: 200),
+      );
+      addTearDown(resilient.dispose);
+
+      resilient.setAuthenticated(true);
+      await settle();
+      transport.emit(const SseFrame(heartbeat: true));
+      transport.emit(_hintFrame);
+      await _waitForPull(() => calls == 1);
+
+      // A second wake arrives while the first pull is still running and about
+      // to fail: the error must be contained and the trailing wake must run.
+      transport.emit(_hintFrame);
+      await settle();
+      firstGate.complete();
+      await _waitForPull(() => calls == 2);
+
+      expect(pullErrors, hasLength(1));
+      expect(pullErrors.single, isA<AppFailure>());
+      expect(resilient.isConnected, isTrue);
+    },
+  );
+
+  test(
+    'a failing fallback pull is contained and keeps polling while disconnected',
+    () async {
+      final pullErrors = <Object>[];
+      var calls = 0;
+      final polling = RealtimeController(
+        transport: transport,
+        readAccessToken: () async => 'token-123',
+        refreshAfterUnauthorized: () async => 'token-456',
+        onPull: (_, _) async {
+          calls++;
+          throw StateError('transient pull failure');
+        },
+        onPullError: (error, _) => pullErrors.add(error),
+        jitter: () => 0.0,
+        fallbackPollMin: const Duration(milliseconds: 12),
+        fallbackPollMax: const Duration(milliseconds: 12),
+        heartbeatTimeout: const Duration(seconds: 5),
+      );
+      addTearDown(polling.dispose);
+
+      polling.setAuthenticated(true);
+      await _waitForPull(() => pullErrors.length >= 2);
+
+      expect(calls, greaterThanOrEqualTo(2));
+      expect(pullErrors.length, greaterThanOrEqualTo(2));
+      expect(pullErrors.every((e) => e is StateError), isTrue);
+    },
+  );
+
+  test(
+    'initialForeground=false suppresses SSE connect until setForeground(true)',
+    () async {
+      final gated = RealtimeController(
+        transport: transport,
+        readAccessToken: () async => 'token-123',
+        refreshAfterUnauthorized: () async => 'token-456',
+        onPull: (_, _) async {},
+        initialForeground: false,
+        jitter: () => 0.0,
+      );
+      addTearDown(gated.dispose);
+
+      gated.setAuthenticated(true);
+      await settle();
+      expect(transport.connectCount, 0);
+
+      gated.setForeground(true);
+      await settle();
+      expect(transport.connectCount, 1);
+    },
+  );
 }

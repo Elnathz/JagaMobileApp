@@ -37,6 +37,8 @@ class RealtimeController {
     RealtimeNotifier? notifier,
     void Function(bool connected)? onConnectionChanged,
     void Function()? onLocked,
+    void Function(Object error, StackTrace stackTrace)? onPullError,
+    bool initialForeground = true,
     double Function()? jitter,
     Duration heartbeatTimeout = const Duration(seconds: 75),
     List<Duration> backoff = const <Duration>[
@@ -56,6 +58,8 @@ class RealtimeController {
        _notifier = notifier ?? const NoopRealtimeNotifier(),
        _onConnectionChanged = onConnectionChanged,
        _onLocked = onLocked,
+       _onPullError = onPullError,
+       _foreground = initialForeground,
        _jitter = jitter ?? _defaultJitter,
        _heartbeatTimeout = heartbeatTimeout,
        _backoff = backoff,
@@ -70,6 +74,7 @@ class RealtimeController {
   final RealtimeNotifier _notifier;
   final void Function(bool connected)? _onConnectionChanged;
   final void Function()? _onLocked;
+  final void Function(Object error, StackTrace stackTrace)? _onPullError;
   final double Function() _jitter;
   final Duration _heartbeatTimeout;
   final List<Duration> _backoff;
@@ -89,7 +94,7 @@ class RealtimeController {
   Future<void> _cancelInFlight = Future<void>.value();
   bool _cancellationFailed = false;
 
-  bool _foreground = true;
+  bool _foreground;
   bool _authenticated = false;
   bool _running = false;
   bool _connected = false;
@@ -385,7 +390,13 @@ class RealtimeController {
     do {
       _pullPending.remove(generation);
       if (!_isCurrent(generation)) return;
-      await _onPull(generation, () => _isCurrent(generation));
+      try {
+        await _onPull(generation, () => _isCurrent(generation));
+      } catch (error, stackTrace) {
+        // Pull failures must never escape unawaited wakes/fallback timers or
+        // stop trailing wake drains; repository guards report sync errors.
+        _onPullError?.call(error, stackTrace);
+      }
     } while (_pullPending.remove(generation) && _isCurrent(generation));
   }
 

@@ -237,13 +237,13 @@ void main() {
         expect(startedTask.status, 'IN_PROGRESS');
         expect(startedTask.version, 2);
 
-        final outcomeReceipt = await repo.enqueueTaskOutcome(
-          const TaskOutcomeCommand(
-            taskId: '10000000-0000-4000-8000-000000000091',
-            expectedVersion: 2,
-            outcomeCode: 'DELIVERED',
-          ),
+        const outcome = TaskOutcomeCommand(
+          taskId: '10000000-0000-4000-8000-000000000091',
+          expectedVersion: 2,
+          outcomeCode: 'DELIVERED',
         );
+        final outcomeReceipt = await repo.enqueueTaskOutcome(outcome);
+        expect((await repo.enqueueTaskOutcome(outcome)).dataOrNull, isNull);
         // Verify exported canonical envelope matches 18-field schema & uses `outcome` key
         final qr = (await repo.exportQr(
           outcomeReceipt.dataOrNull!.eventId,

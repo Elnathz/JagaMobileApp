@@ -5,6 +5,8 @@ use axum::{
     http::{header::AUTHORIZATION, Method, Request, StatusCode},
     Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
 use jaga_backend::{
     app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
@@ -571,6 +573,139 @@ async fn durable_inbox_scope_and_sse_stream_hints() {
     let text3 = String::from_utf8_lossy(frame3.data_ref().expect("data3")).to_string();
     assert!(text3.contains("event: invalidate"), "frame3: {text3}");
     assert!(text3.contains("\"seq\":99"), "frame3: {text3}");
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn inbox_pull_filters_audience_and_syncs_read_only_to_the_requesting_device() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_base_fixture(&temp.pool, &app).await;
+    let (status, second_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "rt01_coord", "password": "JagaTest2026!Secure"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second_login}");
+    let second_token = second_login["data"]["access_token"].as_str().unwrap();
+    for (index, token) in [fix.rt01_token.as_str(), second_token]
+        .into_iter()
+        .enumerate()
+    {
+        let key = SigningKey::from_bytes(&[7 + index as u8; 32]);
+        let (status, provision) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/devices/provision",
+            Some(token),
+            Some(json!({
+                "key_id": Uuid::new_v4(),
+                "public_key_b64": URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes()),
+                "label": format!("fixture-{index}")
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{provision}");
+    }
+
+    let membership_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM memberships WHERE community_id = $1 AND area_id = $2 AND role = 'coordinator'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.rt01_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    let (status, initial) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap",
+        Some(&fix.rt01_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{initial}");
+    let cursor = initial["data"]["cursor"].as_str().unwrap();
+
+    let visible_id = Uuid::new_v4();
+    for (id, mode, role) in [
+        (Uuid::new_v4(), "operational", "volunteer"),
+        (Uuid::new_v4(), "drill", "coordinator"),
+        (visible_id, "operational", "coordinator"),
+    ] {
+        sqlx::query(
+            "INSERT INTO inbox_items (id, community_id, mode, kind, audience_role, audience_membership_id, audience_area_id, ref_entity_kind, ref_entity_id)
+            VALUES ($1, $2, $3, 'assignment', $4, $5, $6, 'task', $7)",
+        )
+        .bind(id)
+        .bind(fix.community_id)
+        .bind(mode)
+        .bind(role)
+        .bind(membership_id)
+        .bind(fix.rt01_id)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+    let (status, pulled) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}&limit=1"),
+        Some(&fix.rt01_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pulled}");
+    assert_eq!(pulled["data"]["has_more"], false);
+    let items = pulled["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["entity_kind"], "inbox_item");
+    assert_eq!(items[0]["entity_id"], visible_id.to_string());
+    assert!(items[0]["entity"]["read_at"].is_null());
+
+    let (status, snapshot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap",
+        Some(second_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    assert_eq!(snapshot["data"]["counts"]["unread_inbox_items"], 1);
+    assert_eq!(
+        snapshot["data"]["snapshot"]["inbox_items"],
+        json!([items[0]["entity"]])
+    );
+
+    let (status, marked) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/inbox/{visible_id}/read"),
+        Some(&fix.rt01_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{marked}");
+    assert_eq!(marked["data"]["persisted_server_side"], true);
+    let read_cursor = snapshot["data"]["cursor"].as_str().unwrap();
+    let uri = format!("/api/v1/sync/pull?cursor={read_cursor}");
+    let (status, first_device) =
+        send_req(&app, Method::GET, &uri, Some(&fix.rt01_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{first_device}");
+    let read_items = first_device["data"]["items"].as_array().unwrap();
+    assert_eq!(read_items.len(), 1);
+    assert_eq!(read_items[0]["entity_id"], visible_id.to_string());
+    assert!(read_items[0]["entity"]["read_at"].is_string());
+
+    let (status, second_device) = send_req(&app, Method::GET, &uri, Some(second_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{second_device}");
+    assert_eq!(second_device["data"]["items"], json!([]));
 
     temp.cleanup().await;
 }

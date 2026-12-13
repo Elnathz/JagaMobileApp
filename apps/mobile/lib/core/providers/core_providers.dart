@@ -9,6 +9,8 @@ import '../network/api_client.dart';
 import '../repository/fake_jaga_repository.dart';
 import '../repository/http_jaga_repository.dart';
 import '../repository/jaga_repository.dart';
+import '../security/device_key_store.dart';
+import '../security/road_report_draft_store.dart';
 
 final appConfigProvider = Provider<AppConfig>(
   (ref) => AppConfig.fromEnvironment(),
@@ -18,6 +20,10 @@ final appConfigProvider = Provider<AppConfig>(
 /// the returned coordinate is transient and never persisted.
 final locationServiceProvider = Provider<LocationService>(
   (ref) => LocationService(),
+);
+
+final roadReportDraftStoreProvider = Provider<RoadReportDraftStore>(
+  (ref) => RoadReportDraftStore(FlutterSecureSecretStore()),
 );
 
 final jagaDatabaseProvider = Provider<JagaDatabase>((ref) {
@@ -43,6 +49,7 @@ final jagaRepositoryProvider = Provider<JagaRepository>((ref) {
         receiveTimeout: config.receiveTimeout,
       ),
       database: ref.watch(jagaDatabaseProvider),
+      publicCommunity: config.community,
     );
   } else {
     repo = FakeJagaRepository();
