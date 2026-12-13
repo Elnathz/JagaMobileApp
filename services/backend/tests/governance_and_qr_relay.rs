@@ -3562,6 +3562,7 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         ("vol_ho_task_only", "volunteer", Some(rt01_id)),
         ("vol_ho_site_a", "volunteer", None),
         ("vol_ho_rec_assignee", "volunteer", Some(rt03_id)),
+        ("rt_ho_review", "coordinator", Some(rt01_id)),
     ] {
         let acc = Uuid::new_v4();
         let mem = Uuid::new_v4();
@@ -3626,6 +3627,7 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         "vol_ho_task_only",
         "vol_ho_site_a",
         "vol_ho_rec_assignee",
+        "rt_ho_review",
     ]
     .iter()
     .enumerate()
@@ -3778,6 +3780,286 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         .execute(&temp.pool)
         .await
         .unwrap();
+    let task_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'EVAC_SUPPORT', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
+        .bind(task_id).bind(fix.community_id).bind(res_rt03).bind(fix.op_id)
+        .bind(actors["vol_ho_site_a"].1).bind(fix.coord.account_id)
+        .execute(&temp.pool).await.unwrap();
+
+    for (kind, id) in [("review_case", rec_site_a_id), ("task", task_id)] {
+        let (status, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/handovers",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "operation_id": fix.op_id, "site_id": fix.site_a,
+                "incoming_actor_id": actors["vol_ho_site_a"].0,
+                "pending_manifest": [{"kind": kind, "id": id}]
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "kind and site must both match: {kind}"
+        );
+    }
+
+    sqlx::query("UPDATE tasks SET resident_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let (recipient, recipient_membership) = actors["vol_ho_site_a"];
+    let help_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'transport', 'OPEN', $5, $6)")
+        .bind(help_id).bind(fix.community_id).bind(fix.res_rt01).bind(fix.op_id)
+        .bind(fix.coord.account_id).bind(Uuid::new_v4()).execute(&temp.pool).await.unwrap();
+    sqlx::query("UPDATE tasks SET kind = 'ASSISTANCE', request_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(help_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // A household row does not establish the particular resident's site.
+    let sibling = Uuid::new_v4();
+    let hh: Uuid = sqlx::query_scalar("SELECT household_id FROM residents WHERE id = $1")
+        .bind(fix.res_rt01)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band) VALUES ($1, $2, $3, 'Anggota tanpa penempatan', 'ADULT')")
+        .bind(sibling).bind(fix.community_id).bind(hh).execute(&temp.pool).await.unwrap();
+    sqlx::query("UPDATE help_requests SET resident_id = $2, household_id = $3 WHERE id = $1")
+        .bind(help_id)
+        .bind(sibling)
+        .bind(hh)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET resident_id = $2, household_id = $3 WHERE id = $1")
+        .bind(task_id)
+        .bind(sibling)
+        .bind(hh)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (kind, id) in [("help_request", help_id), ("task", task_id)] {
+        let (status, body) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/handovers",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "operation_id": fix.op_id, "site_id": fix.site_a,
+                "incoming_actor_id": recipient,
+                "pending_manifest": [{"kind": kind, "id": id}]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {body}");
+    }
+    sqlx::query("UPDATE help_requests SET resident_id = $2 WHERE id = $1")
+        .bind(help_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET resident_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let followup_id = Uuid::new_v4();
+    let cycle: Uuid = sqlx::query_scalar(
+        "SELECT id FROM info_cycles WHERE community_id = $1 AND mode = 'operational' LIMIT 1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE tasks SET cycle_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(cycle)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO followup_cases (id, community_id, mode, context_id, subject_kind, subject_id, reason_kind, pic_membership_id, task_id) VALUES ($1, $2, 'operational', $3, 'resident', $4, 'unmet_need', $5, $6)")
+        .bind(followup_id).bind(fix.community_id).bind(cycle).bind(fix.res_rt01)
+        .bind(recipient_membership).bind(task_id).execute(&temp.pool).await.unwrap();
+
+    let visitor_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at) VALUES ($1, $2, $3, $4, 'Tamu', 'manifest-visitor', $5, NOW())")
+        .bind(visitor_id).bind(fix.community_id).bind(fix.op_id).bind(fix.site_a)
+        .bind(fix.coord.account_id).execute(&temp.pool).await.unwrap();
+
+    let manifest = json!([
+        {"kind":"site", "id":fix.site_a, "note":"Posko"},
+        {"kind":"task", "id":task_id, "note":"Tugas"},
+        {"kind":"help_request", "id":help_id},
+        {"kind":"followup_case", "id":followup_id},
+        {"kind":"visitor", "id":visitor_id},
+        {"kind":"recovery_case", "id":rec_site_a_id}
+    ]);
+    let (status, created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id, "site_id": fix.site_a,
+            "incoming_actor_id": recipient,
+            "pending_manifest": manifest
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let handover = &created["data"]["id"];
+    for active in [true, false] {
+        if !active {
+            sqlx::query("UPDATE tasks SET assignee_membership_id = $2 WHERE id = $1")
+                .bind(task_id)
+                .bind(actors["vol_ho_task_only"].1)
+                .execute(&temp.pool)
+                .await
+                .unwrap();
+        }
+        for path in [
+            "/api/v1/handovers",
+            "/api/v1/sync/pull?mode=operational&limit=100",
+        ] {
+            let (status, result) = send_req(
+                &app,
+                Method::GET,
+                path,
+                Some(&devs["vol_ho_site_a"].access_token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let dto = if path.contains("/sync/") {
+                &result["data"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["entity_id"] == *handover)
+                    .unwrap()["entity"]
+            } else {
+                result["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["id"] == *handover)
+                    .unwrap()
+            };
+            let expected = if active {
+                manifest.clone()
+            } else {
+                json!([manifest[0], manifest[3], manifest[4], manifest[5]])
+            };
+            assert_eq!(dto["pending_manifest"], expected, "{path}");
+        }
+    }
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/handovers/{}/ack", handover.as_str().unwrap()),
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({
+            "operation_id": fix.op_id, "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [{"kind": "task", "id": task_id}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "sender lost task access");
+
+    let ho_id = Uuid::parse_str(handover.as_str().unwrap()).unwrap();
+    let signed_ack = devs["vol_ho_site_a"].sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HANDOVER_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "handover",
+        "subject_id": ho_id,
+        "occurred_at": utc_now_str(),
+        "payload": {"handover_id": ho_id, "ack_code": "ACKNOWLEDGED"}
+    }));
+    let (status, ack) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({"events": [signed_ack]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ack}");
+    assert_eq!(ack["data"]["receipts"][0]["result"], "rejected", "{ack}");
+    assert_eq!(ack["data"]["receipts"][0]["code"], "FORBIDDEN");
+    let stored_status: String = sqlx::query_scalar("SELECT status FROM handovers WHERE id = $1")
+        .bind(ho_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored_status, "PENDING");
+
+    let (reviewer, reviewer_membership) = actors["rt_ho_review"];
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)")
+        .bind(Uuid::new_v4()).bind(fix.community_id).bind(reviewer_membership)
+        .bind(fix.site_a).bind(fix.op_id).bind(fix.coord.account_id)
+        .execute(&temp.pool).await.unwrap();
+    let review_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, assigned_reviewer_id) VALUES ($1, $2, 'operational', 'whereabouts_conflict', 'resident', $3, $4)")
+        .bind(review_id).bind(fix.community_id).bind(fix.res_rt01).bind(reviewer)
+        .execute(&temp.pool).await.unwrap();
+    let review_request = json!({
+        "operation_id": fix.op_id, "site_id": fix.site_a,
+        "incoming_actor_id": reviewer,
+        "pending_manifest": [{"kind": "review_case", "id": review_id}],
+        "unresolved_case_ids": [review_id]
+    });
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(review_request.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "subject alone does not prove the operation or site"
+    );
+    sqlx::query("INSERT INTO review_evidence (review_id, evidence_kind, evidence_id) SELECT $1, 'observation', arrival_observation_id FROM shelter_stays WHERE community_id = $2 AND operation_id = $3 AND resident_id = $4 AND site_id = $5")
+        .bind(review_id).bind(fix.community_id).bind(fix.op_id).bind(fix.res_rt01).bind(fix.site_a)
+        .execute(&temp.pool).await.unwrap();
+    let (status, result) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(review_request),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+
     let (st, ho_valid) = send_req(
         &app,
         Method::POST,

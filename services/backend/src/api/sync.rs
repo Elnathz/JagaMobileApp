@@ -3118,26 +3118,17 @@ async fn handle_handover_observed(
         return Ok(EventOutcome::rejected("INVALID_ACK_CODE"));
     }
 
-    let row: Option<(Uuid, Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
-        r#"
-        SELECT incoming_actor_id, operation_id, site_id, status
-        FROM handovers
-        WHERE id = $1 AND community_id = $2
-        FOR UPDATE
-        "#,
-    )
-    .bind(payload.handover_id)
-    .bind(member.community_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-
-    let Some((incoming_actor_id, operation_id, site_id, cur_status)) = row else {
+    let Some((row, mode)) =
+        super::governance::lock_handover(tx, member, payload.handover_id).await?
+    else {
         return Ok(EventOutcome::rejected("HANDOVER_NOT_FOUND"));
     };
-    if incoming_actor_id != member.account_id {
+    if mode != body.mode || !row.can_ack(tx, member, &mode).await? {
         return Ok(EventOutcome::rejected("FORBIDDEN"));
     }
-    if cur_status == "ACKNOWLEDGED" {
+    let operation_id = row.operation_id;
+    let site_id = row.site_id;
+    if row.status == "ACKNOWLEDGED" {
         return Ok(EventOutcome::accepted_noop(
             "HANDOVER_ALREADY_ACKNOWLEDGED",
             None,
