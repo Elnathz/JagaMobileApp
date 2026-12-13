@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 import '../errors/app_failure.dart';
+import '../maps/geo_math.dart';
 import '../models/models.dart';
 import 'jaga_database.dart';
 
@@ -31,6 +32,16 @@ class PublicCache {
   }) async {
     for (final volcano in volcanoes) {
       _requireMode(volcano.dataMode, dataMode, 'volcano ${volcano.id}');
+      if (!isValidOptionalWgs84(
+        coordsVerified: volcano.coordsVerified,
+        latitude: volcano.latitude,
+        longitude: volcano.longitude,
+      )) {
+        throw AppFailure.validation(
+          code: 'INVALID_VOLCANO_COORDINATES',
+          userMessage: 'Koordinat gunung tidak valid.',
+        );
+      }
     }
     for (final report in reports) {
       _requireMode(report.dataMode, dataMode, 'report ${report.id}');
@@ -41,7 +52,9 @@ class PublicCache {
       await _db.delete(_db.publicVolcanoes).go();
       await _db.delete(_db.publicReports).go();
       await _db.delete(_db.publicGuides).go();
-      await _db.delete(_db.publicSites).go();
+      await (_db.delete(
+        _db.publicSites,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
 
       for (final volcano in volcanoes) {
         await _db
@@ -84,6 +97,82 @@ class PublicCache {
             );
       }
     });
+  }
+
+  /// Replaces the public site snapshot atomically. Site records require a
+  /// source label; missing coordinates remain available to list-only views.
+  Future<void> replaceSitesSnapshot({
+    required List<SiteView> sites,
+    required DataMode dataMode,
+  }) async {
+    for (final site in sites) {
+      _requireMode(site.dataMode, dataMode, 'site ${site.id}');
+      _validateSiteCoordinates(site);
+      if (site.sourceLabel.trim().isEmpty) {
+        throw AppFailure.validation(
+          code: 'SITE_SOURCE_REQUIRED',
+          userMessage: 'Sumber verifikasi lokasi belum tersedia.',
+        );
+      }
+    }
+
+    await _db.transaction(() async {
+      await _db.delete(_db.publicSites).go();
+      await (_db.delete(
+        _db.publicVolcanoes,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+      await (_db.delete(
+        _db.publicReports,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+      await (_db.delete(
+        _db.publicGuides,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+
+      for (final site in sites) {
+        await _db
+            .into(_db.publicSites)
+            .insertOnConflictUpdate(
+              PublicSitesCompanion.insert(
+                id: site.id,
+                name: site.name,
+                kind: site.kind.name,
+                status: site.status.name,
+                sourceLabel: site.sourceLabel,
+                dataMode: site.dataMode.wireName,
+                latitude: Value(site.latitude),
+                longitude: Value(site.longitude),
+                coordsVerified: Value(site.coordsVerified),
+                capacity: Value(site.capacity),
+                observedOccupancy: Value(site.observedOccupancy),
+                reviewedAtUtc: Value(site.reviewedAtUtc?.toUtc()),
+                publicContactPhone: Value(site.publicContactPhone),
+              ),
+            );
+      }
+    });
+  }
+
+  Stream<List<SiteView>> watchSites({required DataMode dataMode}) {
+    final query = _db.select(_db.publicSites)
+      ..where((t) => t.dataMode.equals(dataMode.wireName))
+      ..orderBy([(t) => OrderingTerm.asc(t.name)]);
+    return query.watch().map(
+      (rows) =>
+          rows.map(_toSiteView).whereType<SiteView>().toList(growable: false),
+    );
+  }
+
+  void _validateSiteCoordinates(SiteView site) {
+    if (!isValidOptionalWgs84(
+      coordsVerified: site.coordsVerified,
+      latitude: site.latitude,
+      longitude: site.longitude,
+    )) {
+      throw AppFailure.validation(
+        code: 'INVALID_SITE_COORDINATES',
+        userMessage: 'Koordinat lokasi tidak valid.',
+      );
+    }
   }
 
   void _requireMode(DataMode actual, DataMode expected, String subject) {
@@ -189,7 +278,14 @@ class PublicCache {
 
   VolcanoView? _toVolcanoView(PublicVolcanoRow row) {
     final mode = _dataModeOrNull(row.dataMode);
-    if (mode == null) return null;
+    if (mode == null ||
+        !isValidOptionalWgs84(
+          coordsVerified: row.coordsVerified,
+          latitude: row.latitude,
+          longitude: row.longitude,
+        )) {
+      return null;
+    }
     return VolcanoView(
       id: row.id,
       sourceKey: row.sourceKey,
@@ -200,6 +296,52 @@ class PublicCache {
       longitude: row.longitude,
       latestLevelRaw: row.latestLevelRaw,
     );
+  }
+
+  SiteView? _toSiteView(PublicSite row) {
+    final mode = _dataModeOrNull(row.dataMode);
+    final kind = _siteKindOrNull(row.kind);
+    final status = _siteStatusOrNull(row.status);
+    if (mode == null || kind == null || status == null) return null;
+
+    final site = SiteView(
+      id: row.id,
+      name: row.name,
+      kind: kind,
+      status: status,
+      sourceLabel: row.sourceLabel,
+      dataMode: mode,
+      latitude: row.latitude,
+      longitude: row.longitude,
+      coordsVerified: row.coordsVerified,
+      capacity: row.capacity,
+      observedOccupancy: row.observedOccupancy,
+      reviewedAtUtc: row.reviewedAtUtc?.toUtc(),
+      publicContactPhone: row.publicContactPhone,
+    );
+    if (site.sourceLabel.trim().isEmpty ||
+        !isValidOptionalWgs84(
+          coordsVerified: site.coordsVerified,
+          latitude: site.latitude,
+          longitude: site.longitude,
+        )) {
+      return null;
+    }
+    return site;
+  }
+
+  SiteKind? _siteKindOrNull(String wire) {
+    for (final value in SiteKind.values) {
+      if (value.name == wire) return value;
+    }
+    return null;
+  }
+
+  SiteStatus? _siteStatusOrNull(String wire) {
+    for (final value in SiteStatus.values) {
+      if (value.name == wire) return value;
+    }
+    return null;
   }
 
   ReportVersionView? _toReportView(PublicReport row) {

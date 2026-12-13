@@ -114,13 +114,17 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
     if (res == null || !res.hasFix || targetLat == null || targetLon == null) {
       return null;
     }
+    final fix = res.fix!;
     final meters = haversineMeters(
-      fromLatitude: res.fix!.latitude,
-      fromLongitude: res.fix!.longitude,
+      fromLatitude: fix.latitude,
+      fromLongitude: fix.longitude,
       toLatitude: targetLat,
       toLongitude: targetLon,
     );
-    return 'Jarak garis lurus ~${formatDistanceMeters(meters)} (bukan radius aman · lokasi tidak disimpan)';
+    return 'Jarak garis lurus ~${formatDistanceMeters(meters)} '
+        '· akurasi ±${fix.accuracyMeters.round()} m '
+        '· ${formatUtcTimestamp(fix.capturedAtUtc)} '
+        '(bukan radius aman · lokasi tidak disimpan)';
   }
 
   @override
@@ -618,7 +622,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                         selectedSite?.latitude ?? primaryVolcano?.latitude,
                         selectedSite?.longitude ?? primaryVolcano?.longitude,
                       ) ??
-                      'Lokasi sementara dibaca sekali (tidak disimpan atau dilacak).',
+                      'Lokasi sementara dibaca sekali '
+                          '· akurasi ±${_lastLocationResult!.fix!.accuracyMeters.round()} m '
+                          '· ${formatUtcTimestamp(_lastLocationResult!.fix!.capturedAtUtc)} '
+                          '(tidak disimpan atau dilacak).',
                   color: c.infoText,
                 ),
               ),
