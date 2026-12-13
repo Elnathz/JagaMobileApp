@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jaga.local/contracts/qr.schema.json",
+  "title": "JAGA2 Signed QR Envelope",
+  "description": "ASCII QR string format: JAGA2:<body_b64>.<signature_b64> (max 1600 ASCII chars; canonical body <= 1024 bytes; domain prefix JAGA-EVENT-V2\\0; 64-byte Ed25519 signature; unpadded base64url).",
+  "type": "string",
+  "maxLength": 1600,
+  "pattern": "^JAGA2:[A-Za-z0-9_-]{1,1366}\\.[A-Za-z0-9_-]{86}$"
+}

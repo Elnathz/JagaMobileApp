@@ -1,0 +1,4239 @@
+openapi: 3.1.0
+info:
+  title: JAGA Internal API
+  version: 0.6.0
+  description: >
+    Internal REST & SSE contract for JAGA v0.6 (compatible extension over v0.5,
+    mobile <-> Rust/Axum backend). These endpoints are JAGA-internal and NOT
+    MAGMA upstream endpoints.
+servers:
+  - url: http://127.0.0.1:18081
+    description: Local dev server
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Liveness check (no DB or secrets)
+      responses:
+        "200":
+          description: OK
+  /ready:
+    get:
+      security: []
+      summary: Readiness check (DB + migrations)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
+  /api/v1/public/volcanoes:
+    get:
+      security: []
+      summary: Guest public volcano catalogue
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/volcanoes/{id}/reports:
+    get:
+      security: []
+      summary: Public report versions for a volcano
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/guides:
+    get:
+      security: []
+      summary: Public verified preparedness guides
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/sites:
+    get:
+      security: []
+      summary: Publicly visible verified sites
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/geohazard/map-layer/wms:
+    get:
+      security: []
+      summary: Public cached WMS proxy for official PVMBG KRB hazard tiles and legends
+      parameters:
+        - name: service
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [WMS]
+        - name: request
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [GetMap, GetLegendGraphic]
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["1.1.1"]
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["image/png"]
+        - name: layers
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: layer
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: PNG image bytes (`GetMap` tile or `GetLegendGraphic`)
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/auth/login:
+    post:
+      security: []
+      summary: Authenticate with username and password
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/auth/change-password:
+    post:
+      summary: Mandatory first-login or coordinator-reset password change
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/auth/refresh:
+    post:
+      security: []
+      summary: Rotate refresh token atomically
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke current session and optional device lease
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/devices/provision:
+    post:
+      summary: Register Ed25519 device public key and issue 72h offline lease
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/devices/trust:
+    get:
+      summary: Fetch scoped trust roster, roster_version, active lease metadata, and server lease verify key
+      responses:
+        "200":
+          description: Trust roster envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/DeviceTrustData"
+  /api/v1/devices/{id}/revoke:
+    post:
+      summary: Revoke device key, session and lease, returning bumped scope_epoch and new_roster_version
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 240
+      responses:
+        "200":
+          description: Revoked device envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RevokeDeviceData"
+  /api/v1/accounts:
+    post:
+      summary: Coordinator create resident/volunteer/RT account with one-time password
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/accounts/{id}/reset:
+    post:
+      summary: Coordinator reset password and revoke active sessions/keys
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/accounts/{id}/disable:
+    post:
+      summary: Coordinator disable account and bump scope_epoch
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/grants:
+    post:
+      summary: Authorized coordinator or scoped issue_grants holder delegates capability grant within strictly contained scope/mode/expiry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueGrantRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/grants/{id}/revoke:
+    post:
+      summary: Revoke staff grant and bump scope_epoch
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/bootstrap:
+    get:
+      summary: Consistent scoped snapshot, scope_epoch and initial change cursor
+      description: >-
+        Returns a consistent REPEATABLE READ snapshot (`BootstrapData`) containing session scope,
+        `scope_epoch`, `epoch`, `last_seq`, initial opaque `cursor`, active cycle/operation IDs,
+        and unread/open counts for the requested `mode`. The envelope includes
+        `meta.server_time`, and the snapshot includes `data.server_time_utc`.
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+      responses:
+        "200":
+          description: Scoped bootstrap snapshot envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/BootstrapData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/sync/pull:
+    get:
+      summary: Pull commit-ordered changes after opaque cursor
+      description: >-
+        Returns commit-ordered incremental projection changes (`SyncPullData`) after an opaque
+        cursor (`cursor` omitted, empty, or `"initial"` starts from `seq = 0` in the requested
+        `mode`). Subsequent pulls use the mode encoded in the cursor. The server timestamp is
+        `meta.server_time`. Stale epoch or scope epoch returns HTTP 409 `CURSOR_RESET_REQUIRED`.
+        Operation target, shelter stay, and inbox upserts use the same visibility rules and
+        entity shapes as the bootstrap snapshot. Each upsert hydrates the current visible
+        projection, so multiple changes for one entity may carry the same current fields.
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 50
+            maximum: 100
+      responses:
+        "200":
+          description: Commit-ordered incremental projection pull envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SyncPullData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/sync/changes:
+    get:
+      summary: Pull commit-ordered incremental changes by sequence cursor and epoch
+      description: >-
+        Metadata-only change feed (entity_kind, entity_id, op, entity_version, scope)
+        for incremental invalidation and per-entity GET refresh. This endpoint does
+        not return entity projection snapshots for applyProjections; opaque cursor
+        snapshot delivery belongs to /api/v1/sync/pull. Operation target, shelter stay and
+        inbox projection changes are available only from /api/v1/sync/pull.
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: since
+          in: query
+          schema:
+            type: integer
+            format: int64
+            default: 0
+            minimum: 0
+        - name: epoch
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: scope_epoch
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        "200":
+          description: Scoped incremental changes envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ChangesData"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/sync/events:
+    post:
+      summary: Submit batch of signed JAGA2 event envelopes (max 25 items / 64 KiB)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 25
+                  items:
+                    type: object
+                    required: [body_b64, signature_b64]
+                    properties:
+                      body_b64:
+                        type: string
+                      signature_b64:
+                        type: string
+      responses:
+        "200":
+          description: Durable receipt array per submitted event
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SubmitEventsData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/stream:
+    get:
+      summary: "Authenticated foreground SSE wake stream (event: invalidate)"
+      responses:
+        "200":
+          description: text/event-stream
+  /api/v1/inbox:
+    get:
+      summary: Scoped durable inbox items
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/inbox/{id}/read:
+    post:
+      summary: Mark durable inbox item as read for the active device
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/areas:
+    get:
+      summary: List scoped areas
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create area
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/households:
+    get:
+      summary: List scoped households
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create household
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents:
+    get:
+      summary: List scoped residents
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create resident (minimal name, age_band, household_id)
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents/{id}/needs:
+    get:
+      summary: Authorized functional needs projection
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Record or verify functional need for a resident
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/residents/{id}/priority:
+    get:
+      summary: Current priority assessment and reason codes
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents/{id}/priority/override:
+    post:
+      summary: Staff priority override with reason and expiry
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/reports:
+    get:
+      summary: Scoped report versions ordered by accepted head first, with is_current, is_historical, and quality_flags
+      parameters:
+        - name: volcano_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [fixture, live]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        "200":
+          description: Scoped report versions envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/ReportVersionDto"
+  /api/v1/reports/{id}:
+    get:
+      summary: Single report version detail with is_current, is_historical, and quality_flags
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Single report version envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/ReportVersionDto"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/cycles:
+    post:
+      summary: Open info cycle with frozen household snapshot (rejects non-current/delayed reports unless allow_historical_override + override_reason)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenCycleRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/cycles/{id}/supersede:
+    post:
+      summary: Atomically close old cycle and open new cycle (with CAS expected_version and historical override audit support)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupersedeCycleRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/cycles/{id}/close:
+    post:
+      summary: Close info cycle explicitly with reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/dashboard:
+    get:
+      summary: Independent cycle/operation/assistance metrics
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/sites:
+    get:
+      summary: List authorized sites
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create site
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/sites/{id}:
+    patch:
+      summary: Update site metadata, state, or public visibility with CAS expected_version
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/sites/{id}/occupancy:
+    get:
+      summary: Current verified occupancy vs capacity
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations:
+    get:
+      summary: List scoped operations
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Create draft operation with authority_ref and target person IDs
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations/{id}/open:
+    post:
+      summary: Open draft operation (one open operational per community)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations/{id}/amend-targets:
+    post:
+      summary: Add or exclude operation target with audit reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/operations/{id}/close:
+    post:
+      summary: Close operation explicitly with reason and idempotently carry over unresolved help requests
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/operations/{id}/targets:
+    get:
+      summary: List scoped operation targets and whereabouts projection state
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/operations/{id}/whereabouts:
+    get:
+      summary: List immutable whereabouts observations within authorized scope
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/operations/{id}/stays:
+    get:
+      summary: List shelter stays for an operation within authorized scope
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/operations/{id}/evaluation:
+    get:
+      summary: Read immutable post-operation evaluation snapshot (or live preview when unsnapshotted / live=true)
+      description: >-
+        Returns the latest persisted evaluation snapshot (`aggregate_metrics` and `as_of`) when
+        one exists (or a specific `snapshot_version`), scoped to the caller's authority (RT callers
+        receive only their area slice with operation-wide `notes` and `unlisted_visitors_unmatched`
+        omitted). Pass `live=true` to compute a live preview (`snapshot_version: null`, `notes: null`).
+        `external=true` applies small-cell suppression (< 5 -> null).
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - name: external
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: live
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: snapshot_version
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          description: Scoped operation evaluation envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/OperationEvaluationDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+    post:
+      summary: Persist immutable versioned post-operation evaluation snapshot
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEvaluationRequest"
+      responses:
+        "201":
+          description: Created operation evaluation snapshot envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/OperationEvaluationDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/help-requests:
+    get:
+      summary: List scoped help requests
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        "200":
+          description: Scoped help requests envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/HelpRequestDto"
+  /api/v1/help-requests/{id}/resolve:
+    post:
+      summary: Coordinator resolve or cancel help request with CAS expected_version and audit reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveHelpRequest"
+      responses:
+        "200":
+          description: Updated help request envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/HelpRequestDto"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/tasks:
+    get:
+      summary: List scoped field tasks (forbidden for resident role)
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: assignee_only
+          in: query
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        "200":
+          description: Scoped tasks envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TaskDto"
+    post:
+      summary: Coordinator assign task online (updates OPEN help_request to ASSIGNED)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTaskRequest"
+      responses:
+        "201":
+          description: Created task envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TaskDto"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/tasks/{id}/review:
+    post:
+      summary: Coordinator review OUTCOME_RECORDED task with optional explicit help request resolution
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewTaskRequest"
+      responses:
+        "200":
+          description: Reviewed task envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TaskDto"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/followups:
+    get:
+      summary: List scoped follow-up cases
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/paper-transcriptions:
+    post:
+      summary: Submit a paper need observation for review
+      description: >-
+        Requires coordinator area authority or an applicable transcribe_paper grant.
+        An optional operation must belong to the current community and mode.
+        Drill observations retain evidence in drill without changing operational needs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaperTranscriptionRequest"
+      responses:
+        "201":
+          description: Paper transcription and its open review case
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PaperTranscriptionData"
+                  meta:
+                    $ref: "#/components/schemas/ResponseMeta"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/reviews:
+    get:
+      summary: List conflict/lease/contingency review cases
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/reviews/{id}/resolve:
+    post:
+      summary: Resolve review case online with selected evidence and reason
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveReviewRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/visitors:
+    get:
+      summary: List unlisted visitors for authorized staff
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: operation_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: site_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [UNMATCHED, MATCHED, NO_MATCH]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/visitors/{id}/match:
+    post:
+      summary: Match or mark no-match for unlisted visitor (target amendment requires manage_operation)
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MatchVisitorRequest"
+      responses:
+        "200":
+          description: Visitor match decision envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/VisitorMatchDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/contingency:
+    get:
+      summary: List provisional contingency journals
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/contingency/{id}/map:
+    post:
+      summary: Map provisional journal to approved in-scope operation
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MapContingencyRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/handovers:
+    get:
+      summary: List shift/device handovers visible to the caller
+      description: >-
+        Participants can view handover history. RT oversight requires a participating
+        member and an operation or site in the caller's area. Manifest details require
+        current access to their resources within the handover scope.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, ACKNOWLEDGED, REVIEW]
+        - name: operation_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Scoped shift handovers envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/HandoverDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+    post:
+      summary: Create shift/device handover with bounded dual-party-scoped manifest and case IDs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateHandoverRequest"
+      responses:
+        "201":
+          description: Created shift handover envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/HandoverDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/handovers/{id}/ack:
+    post:
+      summary: Acknowledge or flag shift handover by authorized incoming recipient
+      description: The recipient must still have access to the target and every resource included in the handover.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AckHandoverRequest"
+      responses:
+        "200":
+          description: Acknowledged shift handover envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/HandoverDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/map/operational:
+    get:
+      summary: Area aggregates and verified public sites (no resident points)
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/roads:
+    get:
+      security: []
+      summary: Published public road graph snapshot (nodes, destinations, segments, restrictions)
+      description: >-
+        Sanitized read-only routing graph for published corridors (SIMULASI until official
+        authorization), operational namespace only. Drill data is served solely through
+        authenticated, scoped endpoints. Nodes and segments tied to non-public sites are omitted
+        entirely, so hidden locations cannot be inferred from labels, coordinates, or geometry.
+        Segment status is null if never restricted, or CLOSED | LIMITED | UNKNOWN | OPEN_REVIEWED
+        (UNKNOWN = expired/unresolved or missing review_due).
+      parameters:
+        - name: community
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational]
+            default: operational
+      responses:
+        "200":
+          description: Published road graph snapshot envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PublicRoadsData"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/public/routes/calculate:
+    post:
+      security: []
+      summary: Deterministic evacuation corridor route calculation (Dijkstra, no safety guarantee)
+      description: >-
+        Read-only public route computation on published corridors in the operational namespace
+        only (drill requires an authenticated, scoped endpoint). Returns HTTP 200 for all domain
+        route states including NO_ROUTE, REVIEW_REQUIRED, and STALE_GRAPH (never HTTP 409 for
+        stale graph). A start node must exist in the published graph and have
+        manual_start_allowed = TRUE. Never claims a route is safe.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RouteCalculateRequest"
+      responses:
+        "200":
+          description: Route calculation result envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RouteCalculateData"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/road-reports:
+    get:
+      summary: List scoped road access observations for verification queue
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, VERIFIED, REJECTED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Scoped road reports page envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RoadReportsPageData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+    post:
+      summary: Submit authenticated road access observation (PENDING; never direct closure)
+      description: >-
+        Requires active community membership (guest read-only). Idempotency is derived solely
+        from the Idempotency-Key UUID header; replays with the same key and body return the
+        original report with HTTP 200, while mismatched bodies return HTTP 409.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoadReportRequest"
+      responses:
+        "201":
+          description: Road report created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RoadReportDto"
+        "200":
+          description: Idempotent replay returning original road report
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RoadReportDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/road-reports/{id}/verify:
+    post:
+      summary: Verify or reject a road report with CAS version and routing revision
+      description: >-
+        Authorized coordinator or granted reviewer only. Server derives restriction scope from
+        the original report (segment_id, direction, profile). HTTP 409 uses distinct codes
+        ROUTING_REVISION_STALE vs VERSION_CONFLICT. Decision REJECTED rejects a false report
+        without issuing a new restriction. Optional Idempotency-Key header makes lost-response
+        retries return the original verification outcome with HTTP 200 instead of 409.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyRoadReportRequest"
+      responses:
+        "200":
+          description: Road report verification result and updated routing revision
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/VerifyRoadReportData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/recovery/cases:
+    get:
+      summary: List scoped post-evacuation recovery cases (opaque subject/assignee refs)
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+        - name: source_operation_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [OPEN, IN_PROGRESS, WAITING_VERIFICATION, RESOLVED, CLOSED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Scoped recovery cases page envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RecoveryCasesPageData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+    post:
+      summary: Create post-evacuation recovery case (idempotent 200 replay when original_help_id already exists)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRecoveryCaseRequest"
+      responses:
+        "201":
+          description: Recovery case created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RecoveryCaseDto"
+        "200":
+          description: Idempotent carry-over replay returning existing recovery case for original_help_id
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RecoveryCaseDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/recovery/cases/{id}/actions:
+    post:
+      summary: Apply CAS lifecycle action (ASSIGN, START, SUBMIT_VERIFICATION, RESOLVE, CLOSE, REOPEN) to a recovery case
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecoveryCaseActionRequest"
+      responses:
+        "200":
+          description: Updated recovery case envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RecoveryCaseDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/recovery/cases/{id}/history:
+    get:
+      summary: List immutable audit history for an authorized recovery case
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Recovery case history envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/RecoveryCaseHistoryDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/lifecycle/phase:
+    get:
+      summary: Read current community disaster lifecycle phase (PREPAREDNESS, RESPONSE, RECOVERY)
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
+      responses:
+        "200":
+          description: Community lifecycle phase envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/LifecyclePhaseDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+    post:
+      summary: Manually transition community disaster lifecycle phase (Desa coordinator only, CAS expected_version)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransitionPhaseRequest"
+      responses:
+        "200":
+          description: Updated community lifecycle phase envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/LifecyclePhaseDto"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/roster/import/preview:
+    post:
+      summary: Preview CSV roster import with per-row validation (coordinator only, operational mode)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv_content]
+              properties:
+                csv_content:
+                  type: string
+                mode:
+                  type: string
+                  enum: [operational]
+                  default: operational
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/roster/import/commit:
+    post:
+      summary: Atomically commit validated CSV roster import (coordinator only, operational mode, optional Idempotency-Key)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv_content]
+              properties:
+                csv_content:
+                  type: string
+                mode:
+                  type: string
+                  enum: [operational]
+                  default: operational
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/reports/aggregate/export:
+    get:
+      summary: Export aggregate operational roster report with small-cell suppression (coordinator only, JSON or CSV)
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational]
+            default: operational
+        - name: min_cell_size
+          in: query
+          schema:
+            type: integer
+            minimum: 5
+            default: 5
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+      responses:
+        "200":
+          description: Aggregate export in JSON envelope or text/csv
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+            text/csv:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    ResponseMeta:
+      type: object
+      required: [request_id, server_time, mode]
+      properties:
+        request_id:
+          type: string
+        server_time:
+          type: string
+          format: date-time
+        mode:
+          type: string
+          enum: [fixture, live, operational, drill]
+        scope_epoch:
+          type: integer
+          format: int64
+    EnvelopeBase:
+      type: object
+      required: [data, meta]
+      properties:
+        data: {}
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ServerTrustKeyDto:
+      type: object
+      required: [key_id, public_key_b64]
+      properties:
+        key_id:
+          type: string
+          format: uuid
+        public_key_b64:
+          type: string
+    RosterDeviceDto:
+      type: object
+      required: [device_id, key_id, membership_id, account_id, role, public_key_b64]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        key_id:
+          type: string
+          format: uuid
+        membership_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [coordinator, volunteer, resident]
+        area_id:
+          type: [string, "null"]
+          format: uuid
+        public_key_b64:
+          type: string
+        label:
+          type: [string, "null"]
+        lease_id:
+          type: [string, "null"]
+          format: uuid
+        lease_expires_at:
+          type: [string, "null"]
+          format: date-time
+    DeviceTrustData:
+      type: object
+      required: [roster_version, server_keys, devices]
+      properties:
+        roster_version:
+          type: integer
+          format: int64
+        server_keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServerTrustKeyDto"
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/RosterDeviceDto"
+    RevokeDeviceData:
+      type: object
+      required: [device_id, status, new_scope_epoch, new_roster_version]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [revoked]
+        new_scope_epoch:
+          type: integer
+          format: int64
+        new_roster_version:
+          type: integer
+          format: int64
+    IssueGrantRequest:
+      type: object
+      required: [membership_id, capability]
+      description: >-
+        Grants are bounded by scope. Grants for `volunteer` memberships must set at
+        least one of `area_id`, `site_id`, or `operation_id`; an all-null scope is
+        rejected with 422 `INVALID_INPUT` so a legacy row can never act as a
+        community-wide wildcard. The only intentionally community-wide capability is
+        `verify_road_report`, documented in ROUTING_LIFECYCLE_CONTRACT.
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        capability:
+          type: string
+        area_id:
+          type: [string, "null"]
+          format: uuid
+        site_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+    ReportVersionDto:
+      type: object
+      required:
+        - id
+        - volcano_id
+        - volcano_name
+        - mode
+        - version_seq
+        - is_current
+        - is_historical
+        - content_hash_hex
+        - received_at
+        - quality_flags
+        - source_attribution
+        - disclaimer
+      properties:
+        id:
+          type: string
+          format: uuid
+        volcano_id:
+          type: string
+          format: uuid
+        volcano_name:
+          type: string
+        mode:
+          type: string
+          enum: [fixture, live]
+        version_seq:
+          type: integer
+          format: int64
+        is_current:
+          type: boolean
+        is_historical:
+          type: boolean
+        source_report_id:
+          type: [string, "null"]
+        source_revision_key:
+          type: [string, "null"]
+        content_hash_hex:
+          type: string
+        title:
+          type: [string, "null"]
+        level_raw:
+          type: [string, "null"]
+        recommendation_raw:
+          type: [string, "null"]
+        issued_at:
+          type: [string, "null"]
+          format: date-time
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+        received_at:
+          type: string
+          format: date-time
+        source_url:
+          type: [string, "null"]
+        quality_flags:
+          type: array
+          items:
+            type: string
+        source_attribution:
+          type: string
+        disclaimer:
+          type: string
+    OpenCycleRequest:
+      type: object
+      required: [report_version_id]
+      properties:
+        report_version_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        local_note:
+          type: [string, "null"]
+          maxLength: 240
+        allow_historical_override:
+          type: [boolean, "null"]
+        override_reason:
+          type: [string, "null"]
+          maxLength: 240
+    EventReceiptDto:
+      type: object
+      required:
+        [
+          event_id,
+          body_sha256_hex,
+          result,
+          applied,
+          duplicate,
+          code,
+          server_received_at,
+        ]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        body_sha256_hex:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        result:
+          type: string
+          enum: [accepted, review_required, rejected, conflict, retryable]
+        applied:
+          type: boolean
+        duplicate:
+          type: boolean
+        code:
+          type: string
+        change_seq:
+          type: [integer, "null"]
+          format: int64
+        resource_version:
+          type: [integer, "null"]
+          format: int64
+        server_received_at:
+          type: string
+          format: date-time
+    SubmitEventsData:
+      type: object
+      required: [receipts]
+      properties:
+        receipts:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventReceiptDto"
+    ChangeItemDto:
+      type: object
+      required: [seq, entity_kind, entity_id, op, created_at]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        entity_kind:
+          type: string
+        entity_id:
+          type: string
+          format: uuid
+        op:
+          type: string
+          enum: [upsert, delete]
+        entity_version:
+          type: [integer, "null"]
+          format: int64
+        scope_area_id:
+          type: [string, "null"]
+          format: uuid
+        scope_operation_id:
+          type: [string, "null"]
+          format: uuid
+        scope_site_id:
+          type: [string, "null"]
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+    ChangesData:
+      type: object
+      required: [mode, epoch, last_seq, has_more, changes]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        epoch:
+          type: integer
+          format: int64
+        last_seq:
+          type: integer
+          format: int64
+        has_more:
+          type: boolean
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangeItemDto"
+    HelpRequestDto:
+      type: object
+      required: [id, community_id, mode, subject_kind, category, status, version, created_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_kind:
+          type: string
+          enum: [household, resident]
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        category:
+          type: string
+          enum: [mobility, information_access, transport, escort, other]
+        status:
+          type: string
+          enum: [OPEN, ASSIGNED, IN_PROGRESS, RESOLVED, CANCELLED]
+        version:
+          type: integer
+          format: int64
+        created_by:
+          type: string
+          format: uuid
+        close_reason:
+          type: [string, "null"]
+        resolved_by:
+          type: [string, "null"]
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ResolveHelpRequest:
+      type: object
+      required: [expected_version, reason]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          type: [string, "null"]
+          enum: [RESOLVED, CANCELLED, null]
+        reason:
+          type: string
+          maxLength: 240
+    TaskDto:
+      type: object
+      required: [id, community_id, mode, kind, subject_kind, assignee_membership_id, status, version, created_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+          enum: [ASSISTANCE, OUTREACH, EVAC_SUPPORT]
+        request_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+          enum: [household, resident]
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        assignee_membership_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [ASSIGNED, IN_PROGRESS, OUTCOME_RECORDED, REVIEWED, CANCELLED]
+        outcome:
+          type: [string, "null"]
+          enum: [DELIVERED, ASSISTED, UNREACHABLE, FOLLOW_UP_REQUIRED, null]
+        version:
+          type: integer
+          format: int64
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateTaskRequest:
+      type: object
+      required: [kind, subject_kind, assignee_membership_id]
+      properties:
+        mode:
+          type: [string, "null"]
+          enum: [operational, drill, null]
+        kind:
+          type: string
+          enum: [ASSISTANCE, OUTREACH, EVAC_SUPPORT]
+        request_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+          enum: [household, resident]
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        assignee_membership_id:
+          type: string
+          format: uuid
+    ReviewTaskRequest:
+      type: object
+      required: [expected_version]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        resolve_request:
+          type: [boolean, "null"]
+        reason:
+          type: [string, "null"]
+          maxLength: 240
+    SupersedeCycleRequest:
+      type: object
+      required: [expected_version, report_version_id]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        report_version_id:
+          type: string
+          format: uuid
+        local_note:
+          type: [string, "null"]
+          maxLength: 240
+        reason:
+          type: [string, "null"]
+          maxLength: 240
+        allow_historical_override:
+          type: [boolean, "null"]
+        override_reason:
+          type: [string, "null"]
+          maxLength: 240
+    GeoPointDto:
+      type: object
+      required: [lat, lon]
+      properties:
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          minimum: -180
+          maximum: 180
+    RoadNodeDto:
+      type: object
+      required: [node_id, label, kind, lat, lon, manual_start_allowed]
+      properties:
+        node_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        kind:
+          type: string
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          minimum: -180
+          maximum: 180
+        site_id:
+          type: [string, "null"]
+          format: uuid
+        manual_start_allowed:
+          type: boolean
+    RoutingDestinationDto:
+      type: object
+      required: [site_id, node_id, label, kind, state, eligible]
+      properties:
+        site_id:
+          type: string
+          format: uuid
+        node_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        kind:
+          type: string
+          enum: [SHELTER, ASSEMBLY, HEALTH, COORDINATION]
+        state:
+          type: string
+          enum: [unknown, open, limited, closed]
+        eligible:
+          type: boolean
+    RoadSegmentDto:
+      type: object
+      required:
+        [
+          segment_id,
+          from_node_id,
+          to_node_id,
+          geometry,
+          length_m,
+          direction,
+          travel_profiles,
+          status,
+          source_ref,
+        ]
+      properties:
+        segment_id:
+          type: string
+          format: uuid
+        from_node_id:
+          type: string
+          format: uuid
+        to_node_id:
+          type: string
+          format: uuid
+        geometry:
+          type: array
+          items:
+            $ref: "#/components/schemas/GeoPointDto"
+        length_m:
+          type: integer
+          format: int64
+          minimum: 1
+        direction:
+          type: string
+          enum: [ONE_WAY, TWO_WAY]
+        travel_profiles:
+          type: array
+          items:
+            type: string
+            enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE]
+        status:
+          type: [string, "null"]
+          enum: [CLOSED, LIMITED, UNKNOWN, OPEN_REVIEWED, null]
+        review_due:
+          type: [string, "null"]
+          format: date-time
+        source_ref:
+          type: string
+    PublicRoadsData:
+      type: object
+      required:
+        [
+          graph_version,
+          routing_revision,
+          as_of,
+          source_ref,
+          mode,
+          data_mode,
+          nodes,
+          destinations,
+          segments,
+        ]
+      properties:
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        as_of:
+          type: string
+          format: date-time
+        source_ref:
+          type: string
+        mode:
+          type: string
+          enum: [operational]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoadNodeDto"
+        destinations:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoutingDestinationDto"
+        segments:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoadSegmentDto"
+    RouteCalculateRequest:
+      type: object
+      required:
+        [
+          community,
+          graph_version,
+          routing_revision,
+          start_node_id,
+          destination_site_id,
+          profile,
+        ]
+      properties:
+        community:
+          type: string
+          minLength: 1
+          maxLength: 64
+        mode:
+          type: string
+          enum: [operational]
+          default: operational
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        start_node_id:
+          type: string
+          format: uuid
+        destination_site_id:
+          type: string
+          format: uuid
+        profile:
+          type: string
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE]
+    RouteCalculateData:
+      type: object
+      required:
+        [
+          status,
+          edge_ids,
+          geometry,
+          graph_version,
+          routing_revision,
+          computed_at,
+          source_ref,
+          mode,
+          data_mode,
+          is_safety_guarantee,
+        ]
+      properties:
+        status:
+          type: string
+          enum:
+            [
+              AVAILABLE,
+              NO_ROUTE,
+              OUTSIDE_COVERAGE,
+              STALE_GRAPH,
+              DESTINATION_UNAVAILABLE,
+              REVIEW_REQUIRED,
+            ]
+        reason:
+          type: [string, "null"]
+        edge_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        geometry:
+          type: array
+          items:
+            $ref: "#/components/schemas/GeoPointDto"
+        distance_m:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        computed_at:
+          type: string
+          format: date-time
+        valid_until:
+          type: [string, "null"]
+          format: date-time
+        source_ref:
+          type: string
+        mode:
+          type: string
+          enum: [operational, drill]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        is_safety_guarantee:
+          type: boolean
+          const: false
+    CreateRoadReportRequest:
+      type: object
+      required: [graph_version, segment_id, category, observed_at]
+      properties:
+        mode:
+          type: [string, "null"]
+          enum: [operational, drill, null]
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        segment_id:
+          type: string
+          format: uuid
+        proposed_pin:
+          type: "null"
+        category:
+          type: string
+          enum: [CLOSED, PARTIAL, HAZARD, OTHER]
+        direction:
+          type: [string, "null"]
+          enum: [ONE_WAY, TWO_WAY, null]
+        profile:
+          type: [string, "null"]
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE, null]
+        observed_at:
+          type: string
+          format: date-time
+        note:
+          type: [string, "null"]
+          maxLength: 240
+    RoadReportDto:
+      type: object
+      required:
+        [
+          report_id,
+          graph_version,
+          segment_id,
+          category,
+          observed_at,
+          received_at,
+          state,
+          version,
+        ]
+      properties:
+        report_id:
+          type: string
+          format: uuid
+        graph_version:
+          type: integer
+          format: int64
+          minimum: 1
+        segment_id:
+          type: string
+          format: uuid
+        category:
+          type: string
+          enum: [CLOSED, PARTIAL, HAZARD, OTHER]
+        direction:
+          type: [string, "null"]
+          enum: [ONE_WAY, TWO_WAY, null]
+        profile:
+          type: [string, "null"]
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE, null]
+        observed_at:
+          type: string
+          format: date-time
+        received_at:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum: [PENDING, VERIFIED, REJECTED]
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        note:
+          type: [string, "null"]
+          maxLength: 240
+    RoadReportsPageData:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoadReportDto"
+        next_cursor:
+          type: [string, "null"]
+    VerifyRoadReportRequest:
+      type: object
+      required: [decision, expected_version, expected_routing_revision, reason]
+      properties:
+        decision:
+          type: string
+          enum: [CLOSED, LIMITED, UNKNOWN, OPEN_REVIEWED, REJECTED]
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        expected_routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 240
+        review_due:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            Required when decision is OPEN_REVIEWED (otherwise 422 INVALID_INPUT). A missing
+            review_due is always read back as UNKNOWN, never as a clean open state.
+        source_ref:
+          type: [string, "null"]
+          maxLength: 120
+    RoadRestrictionDto:
+      type: object
+      required:
+        [
+          restriction_id,
+          segment_id,
+          state,
+          effective_from,
+          version,
+          reason,
+        ]
+      properties:
+        restriction_id:
+          type: string
+          format: uuid
+        segment_id:
+          type: string
+          format: uuid
+        direction:
+          type: [string, "null"]
+          enum: [ONE_WAY, TWO_WAY, null]
+        profile:
+          type: [string, "null"]
+          enum: [WALK, WHEELCHAIR, MOTORCYCLE, CAR, EVAC_VEHICLE, null]
+        state:
+          type: string
+          enum: [CLOSED, LIMITED, UNKNOWN, OPEN_REVIEWED]
+        effective_from:
+          type: string
+          format: date-time
+        review_due:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+        source_ref:
+          type: [string, "null"]
+    VerifyRoadReportData:
+      type: object
+      required: [report_id, report_state, report_version, routing_revision]
+      properties:
+        report_id:
+          type: string
+          format: uuid
+        report_state:
+          type: string
+          enum: [VERIFIED, REJECTED]
+        report_version:
+          type: integer
+          format: int64
+          minimum: 1
+        routing_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        restriction:
+          anyOf:
+            - $ref: "#/components/schemas/RoadRestrictionDto"
+            - type: "null"
+    RecoveryCaseDto:
+      type: object
+      required:
+        [
+          case_id,
+          mode,
+          source_operation_id,
+          subject_kind,
+          subject_ref,
+          category,
+          status,
+          version,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        source_operation_id:
+          type: string
+          format: uuid
+        original_help_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+          enum: [household, resident]
+        subject_ref:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+          enum: [OPEN, IN_PROGRESS, WAITING_VERIFICATION, RESOLVED, CLOSED]
+        assignee_ref:
+          type: [string, "null"]
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RecoveryCasesPageData:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecoveryCaseDto"
+        next_cursor:
+          type: [string, "null"]
+    CreateRecoveryCaseRequest:
+      type: object
+      required: [source_operation_id, subject_kind, subject_id, category]
+      properties:
+        mode:
+          type: [string, "null"]
+          enum: [operational, drill, null]
+        source_operation_id:
+          type: string
+          format: uuid
+        original_help_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+          enum: [household, resident]
+        subject_id:
+          type: string
+          format: uuid
+        category:
+          type: string
+          minLength: 1
+          maxLength: 64
+        authority_ref:
+          type: [string, "null"]
+          maxLength: 128
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+        reason:
+          type: [string, "null"]
+          maxLength: 240
+    RecoveryCaseActionRequest:
+      type: object
+      required: [expected_version, action, reason]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        action:
+          type: string
+          enum:
+            [
+              ASSIGN,
+              START,
+              SUBMIT_VERIFICATION,
+              RESOLVE,
+              CLOSE,
+              REOPEN,
+            ]
+        assignee_membership_id:
+          type: [string, "null"]
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 240
+        evidence_ref:
+          type: [string, "null"]
+          format: uuid
+          description: Canonical lowercase UUID v4 opaque evidence token (required for RESOLVE).
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+    RecoveryCaseHistoryDto:
+      type: object
+      required:
+        [
+          id,
+          case_id,
+          action,
+          new_status,
+          new_version,
+          reason,
+          actor_id,
+          created_at,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        case_id:
+          type: string
+          format: uuid
+        action:
+          type: string
+          enum:
+            [
+              CREATED,
+              CARRY_OVER,
+              ASSIGN,
+              PROGRESS,
+              SUBMIT_VERIFICATION,
+              RESOLVE,
+              CLOSE,
+              REOPEN,
+            ]
+        old_status:
+          type: [string, "null"]
+        new_status:
+          type: string
+          enum: [OPEN, IN_PROGRESS, WAITING_VERIFICATION, RESOLVED, CLOSED]
+        old_version:
+          type: [integer, "null"]
+          format: int64
+        new_version:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+        evidence_ref:
+          type: [string, "null"]
+        actor_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+    LifecyclePhaseDto:
+      type: object
+      required:
+        [community_id, mode, phase, version, manual_authority_only]
+      properties:
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        phase:
+          type: string
+          enum: [PREPAREDNESS, RESPONSE, RECOVERY]
+        authority_ref:
+          type: [string, "null"]
+        authority_source:
+          type: [string, "null"]
+        authority_issued_at:
+          type: [string, "null"]
+          format: date-time
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+        manual_authority_only:
+          type: boolean
+    TransitionPhaseRequest:
+      type: object
+      required:
+        [
+          phase,
+          authority_ref,
+          authority_source,
+          authority_issued_at,
+          reason,
+        ]
+      properties:
+        mode:
+          type: [string, "null"]
+          enum: [operational, drill, null]
+        expected_version:
+          type: [integer, "null"]
+          format: int64
+          minimum: 0
+        phase:
+          type: string
+          enum: [PREPAREDNESS, RESPONSE, RECOVERY]
+        authority_ref:
+          type: string
+          minLength: 1
+          maxLength: 128
+        authority_source:
+          type: string
+          minLength: 1
+          maxLength: 120
+        authority_issued_at:
+          type: string
+          format: date-time
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 240
+    CreateEvaluationRequest:
+      type: object
+      properties:
+        notes:
+          type: [string, "null"]
+          maxLength: 500
+        external_suppressed:
+          type: [boolean, "null"]
+    AreaEvaluationCellDto:
+      type: object
+      required:
+        [
+          area_label,
+          total_targets,
+          verified_shelter,
+          verified_other,
+          unknown,
+          suppressed,
+        ]
+      properties:
+        area_label:
+          type: string
+        total_targets:
+          type: [integer, "null"]
+          format: int64
+        verified_shelter:
+          type: [integer, "null"]
+          format: int64
+        verified_other:
+          type: [integer, "null"]
+          format: int64
+        unknown:
+          type: [integer, "null"]
+          format: int64
+        suppressed:
+          type: boolean
+    EvaluationMetricsDto:
+      type: object
+      required:
+        [
+          initial_targets_count,
+          active_targets_count,
+          verified_shelter,
+          verified_assembly,
+          verified_departed,
+          verified_elsewhere,
+          verified_checked_out,
+          verified_returned,
+          reported_unverified,
+          unknown,
+          conflicts,
+          unlisted_visitors_unmatched,
+          unmet_needs_open,
+          help_requests_open,
+          recovery_cases_open,
+          recovery_cases_resolved,
+          recovery_cases_closed,
+          area_breakdown,
+        ]
+      properties:
+        initial_targets_count:
+          type: integer
+          format: int64
+        active_targets_count:
+          type: integer
+          format: int64
+        verified_shelter:
+          type: integer
+          format: int64
+        verified_assembly:
+          type: integer
+          format: int64
+        verified_departed:
+          type: integer
+          format: int64
+        verified_elsewhere:
+          type: integer
+          format: int64
+        verified_checked_out:
+          type: integer
+          format: int64
+        verified_returned:
+          type: integer
+          format: int64
+        reported_unverified:
+          type: integer
+          format: int64
+        unknown:
+          type: integer
+          format: int64
+        conflicts:
+          type: integer
+          format: int64
+        unlisted_visitors_unmatched:
+          type: [integer, "null"]
+          format: int64
+        unmet_needs_open:
+          type: integer
+          format: int64
+        help_requests_open:
+          type: integer
+          format: int64
+        recovery_cases_open:
+          type: integer
+          format: int64
+        recovery_cases_resolved:
+          type: integer
+          format: int64
+        recovery_cases_closed:
+          type: integer
+          format: int64
+        area_breakdown:
+          type: array
+          items:
+            $ref: "#/components/schemas/AreaEvaluationCellDto"
+    OperationEvaluationDto:
+      type: object
+      required:
+        [
+          operation_id,
+          mode,
+          operation_status,
+          snapshot_version,
+          small_cell_suppressed,
+          external_view,
+          notes,
+          as_of,
+          metrics,
+          disclaimer,
+        ]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        operation_status:
+          type: string
+          enum: [DRAFT, OPEN, CLOSED]
+        snapshot_version:
+          type: [integer, "null"]
+          format: int64
+        small_cell_suppressed:
+          type: boolean
+        external_view:
+          type: boolean
+        notes:
+          type: [string, "null"]
+        as_of:
+          type: string
+          format: date-time
+        metrics:
+          $ref: "#/components/schemas/EvaluationMetricsDto"
+        disclaimer:
+          type: string
+    HandoverManifestItem:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind:
+          type: string
+          enum:
+            [
+              site,
+              help_request,
+              task,
+              visitor,
+              recovery_case,
+              review_case,
+              followup_case,
+            ]
+        id:
+          type: string
+          format: uuid
+        note:
+          type: [string, "null"]
+          maxLength: 160
+    CreateHandoverRequest:
+      type: object
+      required: [incoming_actor_id]
+      description: >-
+        At least one of `operation_id` or `site_id` is required. Every item in `pending_manifest`
+        (max 50 items, max 16 KiB) and `unresolved_case_ids` (max 50 items) must exist and fall
+        within the authorized read scope of both the outgoing sender and incoming recipient.
+        Each typed item must match its declared resource kind and the specified operation or site.
+        If both an operation and a site are specified, the resource must belong to both.
+      properties:
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        site_id:
+          type: [string, "null"]
+          format: uuid
+        incoming_actor_id:
+          type: string
+          format: uuid
+        pending_manifest:
+          type: [array, "null"]
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/HandoverManifestItem"
+        unresolved_case_ids:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: uuid
+    AckHandoverRequest:
+      type: object
+      properties:
+        status:
+          type: [string, "null"]
+          enum: [ACKNOWLEDGED, REVIEW, null]
+        reason:
+          type: [string, "null"]
+          maxLength: 240
+    HandoverDto:
+      type: object
+      required:
+        [
+          id,
+          community_id,
+          operation_id,
+          site_id,
+          outgoing_actor_id,
+          incoming_actor_id,
+          pending_manifest,
+          unresolved_case_ids,
+          status,
+          created_at,
+          acknowledged_at,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        site_id:
+          type: [string, "null"]
+          format: uuid
+        outgoing_actor_id:
+          type: string
+          format: uuid
+        incoming_actor_id:
+          type: string
+          format: uuid
+        pending_manifest:
+          type: array
+          items:
+            $ref: "#/components/schemas/HandoverManifestItem"
+        unresolved_case_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        status:
+          type: string
+          enum: [PENDING, ACKNOWLEDGED, REVIEW]
+        created_at:
+          type: string
+          format: date-time
+        acknowledged_at:
+          type: [string, "null"]
+          format: date-time
+    MatchVisitorRequest:
+      type: object
+      required: [decision, reason]
+      description: >-
+        MATCH requires a resident in the reviewer's scope. NO_MATCH cannot link a resident
+        or add an operation target. Adding a target requires the current operation version.
+      allOf:
+        - if:
+            properties:
+              decision:
+                const: MATCH
+            required: [decision]
+          then:
+            required: [resident_id]
+            properties:
+              resident_id:
+                type: string
+        - if:
+            properties:
+              amend_into_operation:
+                const: true
+            required: [amend_into_operation]
+          then:
+            required: [expected_operation_version]
+            properties:
+              decision:
+                const: MATCH
+              expected_operation_version:
+                type: integer
+        - if:
+            properties:
+              decision:
+                const: NO_MATCH
+            required: [decision]
+          then:
+            properties:
+              resident_id:
+                type: "null"
+      properties:
+        decision:
+          type: string
+          enum: [MATCH, NO_MATCH]
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 240
+        amend_into_operation:
+          type: [boolean, "null"]
+        expected_operation_version:
+          type: [integer, "null"]
+          format: int64
+          minimum: 1
+    VisitorMatchDto:
+      type: object
+      required:
+        [
+          id,
+          visitor_id,
+          status,
+          decision,
+          resident_id,
+          target_amendment_id,
+          reason,
+          decided_at,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        visitor_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [MATCHED, NO_MATCH]
+        decision:
+          type: string
+          enum: [MATCH, NO_MATCH]
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        target_amendment_id:
+          type: [string, "null"]
+          format: uuid
+        reason:
+          type: string
+        decided_at:
+          type: string
+          format: date-time
+    MapContingencyRequest:
+      type: object
+      required: [operation_id, reason]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    CreatePaperTranscriptionRequest:
+      type: object
+      required: [mode, subject_id, need_code, observed_state, original_observer_label, observed_at]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        need_code:
+          type: string
+          enum: [mobility_support, assistive_device, escort, transport, medication_continuity, health_worker_support, communication_access, unaccompanied_child, pregnancy_support, other_functional]
+        observed_state:
+          type: string
+          enum: [reported, unknown]
+        original_observer_label:
+          type: string
+          minLength: 1
+          maxLength: 160
+        observed_at:
+          type: string
+          format: date-time
+        evidence_ref:
+          type: [string, "null"]
+          format: uuid
+          description: Canonical lowercase version 4 UUID.
+    PaperTranscriptionData:
+      type: object
+      required: [transcription_id, review_case_id, mode, subject_id, area_id, need_code, observed_state, status]
+      properties:
+        transcription_id:
+          type: string
+          format: uuid
+        review_case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        need_code:
+          type: string
+        observed_state:
+          type: string
+          enum: [reported, unknown]
+        status:
+          type: string
+          enum: [OPEN]
+    ResolveReviewRequest:
+      type: object
+      required: [disposition, reason]
+      properties:
+        disposition:
+          type: string
+          minLength: 1
+          maxLength: 64
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        selected_evidence_id:
+          type: [string, "null"]
+          format: uuid
+        selected_evidence_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+          description: For paper transcription reviews, if supplied, must match the operation on the stored transcription.
+        version:
+          type: [integer, "null"]
+          format: int64
+          minimum: 1
+    SyncPullItemDto:
+      type: object
+      required:
+        [seq, entity_kind, entity_id, op, entity_version, scope_area_id, scope_operation_id, scope_site_id, created_at, entity]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        entity_kind:
+          type: string
+          description: >-
+            `operation_target` uses the resident UUID as `entity_id` and requires
+            `scope_operation_id` to form the projection key. `stay` uses the shelter
+            stay UUID. `inbox_item` uses the inbox item UUID.
+        entity_id:
+          type: string
+          format: uuid
+        op:
+          type: string
+          enum: [upsert, delete]
+        entity_version:
+          type: [integer, "null"]
+          format: int64
+        scope_area_id:
+          type: [string, "null"]
+          format: uuid
+        scope_operation_id:
+          type: [string, "null"]
+          format: uuid
+        scope_site_id:
+          type: [string, "null"]
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        entity:
+          type: [object, "null"]
+          description: >-
+            For `operation_target`, `stay`, and `inbox_item`, the object matches the
+            corresponding `operation_targets`, `stays`, or `inbox_items` bootstrap item.
+            Exclusion and checkout update the projection through `excluded_at` and
+            `checked_out_at`. Inbox `read_at` belongs to the authenticated device,
+            and a persisted read change is visible only to that device.
+    SyncPullData:
+      type: object
+      required: [mode, epoch, scope_epoch, last_seq, next_cursor, has_more, items]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        epoch:
+          type: integer
+          format: int64
+        scope_epoch:
+          type: integer
+          format: int64
+        last_seq:
+          type: integer
+          format: int64
+        next_cursor:
+          type: string
+        has_more:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SyncPullItemDto"
+    BootstrapSessionDto:
+      type: object
+      required: [account_id, membership_id, community_id, role, scope_epoch]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        membership_id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [resident, volunteer, coordinator]
+        area_id:
+          type: [string, "null"]
+          format: uuid
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        scope_epoch:
+          type: integer
+          format: int64
+    BootstrapCountsDto:
+      type: object
+      required: [open_help_requests, unread_inbox_items, open_reviews]
+      properties:
+        open_help_requests:
+          type: integer
+          format: int64
+        unread_inbox_items:
+          type: integer
+          format: int64
+        open_reviews:
+          type: integer
+          format: int64
+    BootstrapAreaItemDto:
+      type: object
+      required:
+        [id, community_id, parent_id, kind, label, active, version, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: [string, "null"]
+          format: uuid
+        kind:
+          type: string
+        label:
+          type: string
+        active:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapHouseholdItemDto:
+      type: object
+      required:
+        [id, community_id, area_id, local_code, active, version, roster_source, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        local_code:
+          type: string
+        active:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        roster_source:
+          type: [string, "null"]
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapAcknowledgementItemDto:
+      type: object
+      required:
+        [id, community_id, cycle_id, household_id, report_version_id, channel, confirmation_method, actor_id, task_id, client_at, server_received_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        cycle_id:
+          type: string
+          format: uuid
+        household_id:
+          type: string
+          format: uuid
+        report_version_id:
+          type: string
+          format: uuid
+        channel:
+          type: string
+        confirmation_method:
+          type: string
+        actor_id:
+          type: string
+          format: uuid
+        task_id:
+          type: [string, "null"]
+          format: uuid
+        client_at:
+          type: [string, "null"]
+          format: date-time
+        server_received_at:
+          type: string
+          format: date-time
+    BootstrapCycleItemDto:
+      type: object
+      required:
+        [id, community_id, mode, report_version_id, status, version, local_note, opened_at, closed_at, superseded_by]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        report_version_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        local_note:
+          type: [string, "null"]
+        opened_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: [string, "null"]
+          format: date-time
+        superseded_by:
+          type: [string, "null"]
+          format: uuid
+    BootstrapOperationItemDto:
+      type: object
+      required:
+        [id, community_id, mode, volcano_id, authority_ref, status, version, opened_at, closed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        volcano_id:
+          type: string
+          format: uuid
+        authority_ref:
+          type: string
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        opened_at:
+          type: [string, "null"]
+          format: date-time
+        closed_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapOperationTargetItemDto:
+      type: object
+      required:
+        [community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot, excluded_at]
+      properties:
+        community_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        household_id_snapshot:
+          type: string
+          format: uuid
+        area_id_snapshot:
+          type: string
+          format: uuid
+        in_initial_snapshot:
+          type: boolean
+        excluded_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapSiteItemDto:
+      type: object
+      required:
+        [id, community_id, kind, label, state, capacity, public_visible, version, reviewed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        label:
+          type: string
+        state:
+          type: string
+        capacity:
+          type: [integer, "null"]
+          format: int32
+        public_visible:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        reviewed_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapResidentItemDto:
+      type: object
+      required:
+        [id, community_id, household_id, area_id, display_name, age_band, active, assessed_at, version, priority_band, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        household_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        age_band:
+          type: [string, "null"]
+        active:
+          type: boolean
+        assessed_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        priority_band:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapHelpRequestItemDto:
+      type: object
+      required:
+        [id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, version, close_reason, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_kind:
+          type: string
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        category:
+          type: string
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        close_reason:
+          type: [string, "null"]
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapTaskItemDto:
+      type: object
+      required:
+        [id, community_id, mode, kind, request_id, subject_kind, household_id, resident_id, cycle_id, operation_id, assignee_membership_id, status, outcome, version, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        request_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        assignee_membership_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        outcome:
+          type: [string, "null"]
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapStayItemDto:
+      type: object
+      required:
+        [id, operation_id, resident_id, site_id, arrival_observation_id, checkout_observation_id, opened_at, checked_out_at, conflict]
+      properties:
+        id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        arrival_observation_id:
+          type: string
+          format: uuid
+        checkout_observation_id:
+          type: [string, "null"]
+          format: uuid
+        opened_at:
+          type: string
+          format: date-time
+        checked_out_at:
+          type: [string, "null"]
+          format: date-time
+        conflict:
+          type: boolean
+    BootstrapInboxItemDto:
+      type: object
+      required:
+        [id, mode, kind, audience_role, audience_area_id, ref_entity_kind, ref_entity_id, change_seq, created_at, read_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        audience_role:
+          type: [string, "null"]
+        audience_area_id:
+          type: [string, "null"]
+          format: uuid
+        ref_entity_kind:
+          type: string
+        ref_entity_id:
+          type: string
+          format: uuid
+        change_seq:
+          type: [integer, "null"]
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        read_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapPriorityAssessmentItemDto:
+      type: object
+      required:
+        [id, resident_id, rule_version, band, computed_band, reason_codes, is_override, override_reason, override_expires_at, assessed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        rule_version:
+          type: string
+        band:
+          type: string
+        computed_band:
+          type: string
+        reason_codes:
+          type: array
+          items:
+            type: string
+        is_override:
+          type: boolean
+        override_reason:
+          type: [string, "null"]
+        override_expires_at:
+          type: [string, "null"]
+          format: date-time
+        assessed_at:
+          type: string
+          format: date-time
+    BootstrapPersonOperationStateItemDto:
+      type: object
+      required:
+        [operation_id, resident_id, status, version, conflict, last_verified_observation_id, latest_report_observation_id, as_of]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        conflict:
+          type: boolean
+        last_verified_observation_id:
+          type: [string, "null"]
+          format: uuid
+        latest_report_observation_id:
+          type: [string, "null"]
+          format: uuid
+        as_of:
+          type: string
+          format: date-time
+    BootstrapVisitorItemDto:
+      type: object
+      required:
+        [id, operation_id, site_id, minimal_label, observation_code, status, observed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        minimal_label:
+          type: string
+        observation_code:
+          type: string
+        status:
+          type: string
+        observed_at:
+          type: string
+          format: date-time
+    BootstrapRecoveryCaseItemDto:
+      type: object
+      required:
+        [case_id, mode, source_operation_id, original_help_id, subject_kind, subject_ref, category, status, assignee_ref, next_review_at, version, created_at, updated_at]
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        source_operation_id:
+          type: string
+          format: uuid
+        original_help_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+        subject_ref:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+        assignee_ref:
+          type: [string, "null"]
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapContingencyJournalItemDto:
+      type: object
+      required:
+        [id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        authority_ref:
+          type: string
+        authority_source:
+          type: string
+        authority_observed_at:
+          type: string
+          format: date-time
+        actor_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    BootstrapReviewCaseItemDto:
+      type: object
+      required:
+        [id, community_id, mode, kind, subject_kind, subject_id, status, disposition, disposition_reason, version, resolved_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        subject_kind:
+          type: string
+        subject_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        disposition:
+          type: [string, "null"]
+        disposition_reason:
+          type: [string, "null"]
+        version:
+          type: integer
+          format: int64
+        resolved_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapSnapshotDto:
+      type: object
+      required:
+        [areas, households, cycles, acknowledgements, operations, operation_targets, sites, residents, priority_assessments, person_operation_state, visitors, help_requests, tasks, stays, recovery_cases, contingency_journals, review_cases, inbox_items]
+      properties:
+        areas:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapAreaItemDto"
+        households:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapHouseholdItemDto"
+        cycles:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapCycleItemDto"
+        acknowledgements:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapAcknowledgementItemDto"
+        operations:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapOperationItemDto"
+        operation_targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapOperationTargetItemDto"
+        sites:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapSiteItemDto"
+        residents:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapResidentItemDto"
+        priority_assessments:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapPriorityAssessmentItemDto"
+        person_operation_state:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapPersonOperationStateItemDto"
+        visitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapVisitorItemDto"
+        help_requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapHelpRequestItemDto"
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapTaskItemDto"
+        stays:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapStayItemDto"
+        recovery_cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapRecoveryCaseItemDto"
+        contingency_journals:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapContingencyJournalItemDto"
+        review_cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapReviewCaseItemDto"
+        inbox_items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapInboxItemDto"
+    BootstrapData:
+      type: object
+      required:
+        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, active_cycle_id, active_operation_id, session, counts, snapshot]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        epoch:
+          type: integer
+          format: int64
+        last_seq:
+          type: integer
+          format: int64
+        cursor:
+          type: string
+        server_time_utc:
+          type: string
+          format: date-time
+        active_cycle_id:
+          type: [string, "null"]
+          format: uuid
+        active_operation_id:
+          type: [string, "null"]
+          format: uuid
+        session:
+          $ref: "#/components/schemas/BootstrapSessionDto"
+        counts:
+          $ref: "#/components/schemas/BootstrapCountsDto"
+        snapshot:
+          $ref: "#/components/schemas/BootstrapSnapshotDto"
+  responses:
+    SuccessEnvelope:
+      description: Standard {data, meta} response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EnvelopeBase"
+    ErrorEnvelope:
+      description: Standard {error} response
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  fields:
+                    type: object

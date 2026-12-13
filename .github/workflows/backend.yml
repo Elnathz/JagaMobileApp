@@ -1,0 +1,153 @@
+name: backend
+
+on:
+  pull_request:
+    branches: [deployment, main]
+    paths:
+      - "services/backend/**"
+      - "contracts/**"
+      - "infra/**"
+      - "scripts/**"
+      - ".github/workflows/backend.yml"
+  push:
+    branches: [deployment, main]
+    paths:
+      - "services/backend/**"
+      - "contracts/**"
+      - "infra/**"
+      - "scripts/**"
+      - ".github/workflows/backend.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      artifact:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    name: fmt + clippy + test + audit + container
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: services/backend
+
+    services:
+      postgres:
+        image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+        env:
+          POSTGRES_USER: jaga
+          POSTGRES_PASSWORD: jaga_ci_local_only
+          POSTGRES_DB: jaga_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jaga -d jaga_fixture"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgres://jaga:jaga_ci_local_only@127.0.0.1:5432/jaga_fixture
+      CARGO_TERM_COLOR: always
+
+    steps:
+      # This repository is a SHA-256 object-format repo, but a plain `git init`
+      # defaults to SHA-1, which makes checkout fail with
+      # "mismatched algorithms: client sha1; server sha256".
+      # Runs before checkout, so it cannot use the services/backend default.
+      - name: Configure git object format
+        working-directory: .
+        run: git config --global init.defaultObjectFormat sha256
+
+      - uses: actions/checkout@v4
+
+      - name: Test deployment preflight
+        working-directory: .
+        run: |
+          bash scripts/test_preflight.sh
+          bash scripts/test_deploy_lock.sh
+          bash scripts/test_ssh_release_command.sh
+          bash scripts/test_proxy_networks.sh
+          node scripts/test-download.cjs
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            services/backend/target
+          key: backend-${{ runner.os }}-${{ hashFiles('services/backend/Cargo.lock', 'services/backend/migrations/**') }}
+          restore-keys: backend-${{ runner.os }}-${{ hashFiles('services/backend/Cargo.lock') }}-
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Dependency advisory & license audit
+        run: |
+          cargo audit \
+            --ignore RUSTSEC-2026-0620 \
+            --ignore RUSTSEC-2026-0459 \
+            --ignore RUSTSEC-2023-0071
+          cargo deny --locked check
+
+      - name: Secret pattern scan
+        working-directory: .
+        run: |
+          if git grep -q -E "(MAGMA_SECRET_KEY=[A-Za-z0-9+/=_-]{8,}|LEASE_SIGNING_KEY_HEX=[0-9a-fA-F]{32,}|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)" -- ':!.env.example' ':!infra/.env.prod.example' ':!docs/**' ':!services/backend/tests/**' ':!services/backend/.env.example' ':!.github/workflows/backend.yml'; then
+            echo "ERROR: potential secret literal detected" >&2
+            exit 1
+          fi
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: Build and verify the Linux release image using Compose
+        working-directory: .
+        env:
+          JAGA_IMAGE_REF: jaga-backend:verified
+        run: |
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$JAGA_IMAGE_REF" -f services/backend/Dockerfile services/backend
+          bash scripts/verify_release_fixture.sh
+          docker run --rm --network none --user 0 --entrypoint bash \
+            -v "$PWD:/work:ro" -w /work "$JAGA_IMAGE_REF" scripts/test_ssh_release_in_container.sh
+
+      - name: Export the verified image
+        if: inputs.artifact
+        working-directory: .
+        run: docker save jaga-backend:verified | gzip > jaga-backend-image.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.artifact
+        with:
+          name: jaga-backend-image
+          path: jaga-backend-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error

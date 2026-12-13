@@ -1,0 +1,30 @@
+# Caddy v2 reverse proxy for JAGA backend (WBS 4.08).
+# Exposes HTTPS on 443 -> local backend 127.0.0.1:18081 (never exposes PostgreSQL 5432).
+# Set JAGA_API_DOMAIN in environment (e.g. jaga-api.example.org).
+
+{$JAGA_API_DOMAIN} {
+    encode zstd gzip
+
+    request_body {
+        max_size 2MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+
+    # SSE stream requires unbuffered immediate flushing
+    @sse path /api/v1/stream
+    reverse_proxy @sse 127.0.0.1:18081 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+
+    reverse_proxy 127.0.0.1:18081 {
+        header_up X-Real-IP {remote_host}
+    }
+}

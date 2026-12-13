@@ -1,0 +1,27 @@
+name: jaga-proxy
+
+# Optional standalone Caddy TLS proxy (use ONLY if ports 80/443 are not already bound by host Nginx/Caddy).
+# Uses host network to proxy 443 -> 127.0.0.1:18081 without touching any Docker DB network.
+services:
+  caddy:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      JAGA_API_DOMAIN: ${JAGA_API_DOMAIN:?JAGA_API_DOMAIN must be set}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - jaga_caddy_data:/data
+      - jaga_caddy_config:/config
+    cpus: "0.25"
+    mem_limit: 96m
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  jaga_caddy_data:
+  jaga_caddy_config:

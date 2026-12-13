@@ -1,0 +1,70 @@
+# JAGA graphify exclusion rules
+# Exclude secrets, local databases, signing keys, restricted payloads,
+# build artifacts, boilerplate platform icons, binary branding assets,
+# lockfiles, and generated files.
+
+# Secrets, environment files, and restricted payloads (defense-in-depth beyond .gitignore)
+.env
+.env.*
+**/.env
+**/.env.*
+services/backend/.env*
+**/key.properties
+**/google-services.json
+**/GoogleService-Info.plist
+**/magma_token*
+**/lease_signing_key*
+fixtures/restricted/
+docs/restricted/
+
+# Local databases, dumps, and mobile local state
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sql.dump
+*.dump
+**/jaga_v05_local*
+
+# Keys, certificates, and signing keystores
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.jks
+*.keystore
+
+# Build artifacts, tool caches, and graph outputs
+target/
+**/target/
+.dart_tool/
+**/.dart_tool/
+build/
+**/build/
+coverage/
+**/coverage/
+graphify-out/
+**/graphify-out/
+
+# Flutter default Android/iOS icons and launch assets
+apps/mobile/android/app/src/main/res/
+apps/mobile/ios/Runner/Assets.xcassets/
+apps/mobile/ios/Runner/Base.lproj/
+
+# Binary visual assets (no vision token spend on static branding/UI assets)
+apps/mobile/assets/branding/
+apps/mobile/assets/illustrations/
+apps/mobile/assets/fonts/
+
+# Generated code & lockfiles
+*.g.dart
+*.freezed.dart
+*.gr.dart
+*.mocks.dart
+pubspec.lock
+Cargo.lock
+*.iml
