@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import '../errors/app_failure.dart';
@@ -64,6 +66,9 @@ class PublicCache {
         )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
         await (_db.delete(
           _db.publicSites,
+        )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+        await (_db.delete(
+          _db.publicRoadGraphs,
         )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
 
         for (final volcano in volcanoes) {
@@ -484,6 +489,305 @@ class PublicCache {
       default:
         return FreshnessState.unavailable;
     }
+  }
+
+  // --- Corridor Road Graph Cache & Road Report Drafts (WBS 3.17) ---
+
+  Future<void> replaceRoadGraphSnapshot({
+    required String communityId,
+    required RoadGraphSnapshotView graph,
+    required DateTime cachedAtUtc,
+  }) async {
+    final encoded = jsonEncode(<String, dynamic>{
+      'graph_version': graph.graphVersion,
+      'routing_revision': graph.routingRevision,
+      'as_of': graph.asOfUtc.toUtc().toIso8601String(),
+      'source_ref': graph.sourceRef,
+      'mode': graph.mode.wireName,
+      'data_mode': graph.dataMode.wireName,
+      'nodes': graph.nodes
+          .map(
+            (n) => <String, dynamic>{
+              'node_id': n.nodeId,
+              'label': n.label,
+              'kind': n.kind,
+              'lat': n.latitude,
+              'lon': n.longitude,
+              'site_id': n.siteId,
+              'manual_start_allowed': n.manualStartAllowed,
+            },
+          )
+          .toList(growable: false),
+      'segments': graph.segments
+          .map(
+            (s) => <String, dynamic>{
+              'segment_id': s.segmentId,
+              'from_node_id': s.fromNodeId,
+              'to_node_id': s.toNodeId,
+              'label': s.label,
+              'geometry': s.geometry
+                  .map(
+                    (p) => <String, dynamic>{
+                      'lat': p.latitude,
+                      'lon': p.longitude,
+                    },
+                  )
+                  .toList(growable: false),
+              'length_m': s.lengthM,
+              'direction': s.direction.wireName,
+              'travel_profiles': s.travelProfiles
+                  .map((p) => p.wireName)
+                  .toList(growable: false),
+              'status': s.status?.wireName,
+              'review_due_at': s.reviewDueUtc?.toUtc().toIso8601String(),
+              'source_ref': s.sourceRef,
+              'restriction_reason': s.restrictionReason,
+            },
+          )
+          .toList(growable: false),
+      'destinations': graph.destinations
+          .map(
+            (d) => <String, dynamic>{
+              'site_id': d.siteId,
+              'node_id': d.nodeId,
+              'label': d.label,
+              'kind': d.kind,
+              'state': d.state,
+              'eligible': d.eligible,
+            },
+          )
+          .toList(growable: false),
+    });
+
+    await _db.transaction(() async {
+      await (_db.delete(
+        _db.publicRoadGraphs,
+      )..where((t) => t.dataMode.isNotValue(graph.dataMode.wireName))).go();
+      await _db
+          .into(_db.publicRoadGraphs)
+          .insertOnConflictUpdate(
+            PublicRoadGraphsCompanion.insert(
+              communityId: communityId,
+              mode: graph.mode.wireName,
+              dataMode: graph.dataMode.wireName,
+              graphVersion: graph.graphVersion,
+              routingRevision: graph.routingRevision,
+              sourceLabel: graph.sourceRef,
+              asOfUtc: graph.asOfUtc.toUtc(),
+              payloadJson: encoded,
+              cachedAtUtc: cachedAtUtc.toUtc(),
+            ),
+          );
+    });
+  }
+
+  Future<RoadGraphSnapshotView?> readRoadGraphSnapshot({
+    required AppMode mode,
+    required DataMode dataMode,
+  }) async {
+    final row =
+        await (_db.select(_db.publicRoadGraphs)..where(
+              (t) =>
+                  t.mode.equals(mode.wireName) &
+                  t.dataMode.equals(dataMode.wireName),
+            ))
+            .getSingleOrNull();
+    if (row == null) return null;
+    try {
+      final map = jsonDecode(row.payloadJson) as Map<String, dynamic>;
+      final storedMode = map['mode'] as String?;
+      final storedDataMode = map['data_mode'] as String?;
+      if (storedMode != mode.wireName || storedDataMode != dataMode.wireName) {
+        return null;
+      }
+      final nodes = ((map['nodes'] as List<dynamic>?) ?? const <dynamic>[])
+          .cast<Map<String, dynamic>>()
+          .map(
+            (n) => RoadNodeView(
+              nodeId: n['node_id'] as String,
+              label: n['label'] as String,
+              kind: n['kind'] as String,
+              latitude: (n['lat'] as num).toDouble(),
+              longitude: (n['lon'] as num).toDouble(),
+              siteId: n['site_id'] as String?,
+              manualStartAllowed: n['manual_start_allowed'] as bool? ?? true,
+            ),
+          )
+          .toList(growable: false);
+
+      final segments =
+          ((map['segments'] as List<dynamic>?) ?? const <dynamic>[])
+              .cast<Map<String, dynamic>>()
+              .map(
+                (s) => RoadSegmentView(
+                  segmentId: s['segment_id'] as String,
+                  fromNodeId: s['from_node_id'] as String,
+                  toNodeId: s['to_node_id'] as String,
+                  label: s['label'] as String,
+                  geometry: ((s['geometry'] as List<dynamic>?) ?? const [])
+                      .cast<Map<String, dynamic>>()
+                      .map(
+                        (p) => RoadPointView(
+                          latitude: (p['lat'] as num).toDouble(),
+                          longitude: (p['lon'] as num).toDouble(),
+                        ),
+                      )
+                      .toList(growable: false),
+                  lengthM: (s['length_m'] as num).toInt(),
+                  direction: RoadDirection.values.firstWhere(
+                    (d) => d.wireName == s['direction'],
+                  ),
+                  travelProfiles:
+                      ((s['travel_profiles'] as List<dynamic>?) ?? const [])
+                          .cast<String>()
+                          .map(
+                            (p) => RoadTravelProfile.values.firstWhere(
+                              (v) => v.wireName == p,
+                            ),
+                          )
+                          .toList(growable: false),
+                  status: s['status'] == null
+                      ? null
+                      : RoadRestrictionStatus.values.firstWhere(
+                          (st) => st.wireName == s['status'],
+                        ),
+                  reviewDueUtc: s['review_due_at'] == null
+                      ? null
+                      : DateTime.parse(s['review_due_at'] as String).toUtc(),
+                  sourceRef: s['source_ref'] as String,
+                  restrictionReason: s['restriction_reason'] as String?,
+                ),
+              )
+              .toList(growable: false);
+
+      final destinations =
+          ((map['destinations'] as List<dynamic>?) ?? const <dynamic>[])
+              .cast<Map<String, dynamic>>()
+              .map(
+                (d) => RoadDestinationView(
+                  siteId: d['site_id'] as String,
+                  nodeId: d['node_id'] as String,
+                  label: d['label'] as String,
+                  kind: d['kind'] as String,
+                  state: d['state'] as String,
+                  eligible: d['eligible'] as bool,
+                ),
+              )
+              .toList(growable: false);
+
+      return RoadGraphSnapshotView(
+        graphVersion: (map['graph_version'] as num).toInt(),
+        routingRevision: (map['routing_revision'] as num).toInt(),
+        asOfUtc: DateTime.parse(map['as_of'] as String).toUtc(),
+        sourceRef: map['source_ref'] as String,
+        mode: mode,
+        dataMode: dataMode,
+        nodes: List<RoadNodeView>.unmodifiable(nodes),
+        segments: List<RoadSegmentView>.unmodifiable(segments),
+        destinations: List<RoadDestinationView>.unmodifiable(destinations),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveRoadReportDraft({
+    required String accountId,
+    required String communityId,
+    required DataMode dataMode,
+    required CreateRoadReportCommand command,
+    required String segmentLabel,
+    String? lastErrorCode,
+  }) async {
+    await _db
+        .into(_db.roadReportDrafts)
+        .insertOnConflictUpdate(
+          RoadReportDraftsCompanion.insert(
+            draftId: command.idempotencyKey,
+            accountId: accountId,
+            communityId: communityId,
+            mode: command.mode.wireName,
+            dataMode: dataMode.wireName,
+            segmentId: command.segmentId,
+            segmentLabel: segmentLabel,
+            category: command.category.wireName,
+            direction: (command.direction ?? RoadDirection.twoWay).wireName,
+            profile: (command.profile ?? RoadTravelProfile.walk).wireName,
+            note: Value(command.note),
+            observedAtUtc: command.observedAtUtc.toUtc(),
+            createdAtUtc: DateTime.now().toUtc(),
+            lastErrorCode: Value(lastErrorCode),
+          ),
+        );
+  }
+
+  Future<List<RoadReportDraft>> listRoadReportDraftRows({
+    required String accountId,
+    required String communityId,
+    required AppMode mode,
+    required DataMode dataMode,
+  }) {
+    return (_db.select(_db.roadReportDrafts)
+          ..where(
+            (t) =>
+                t.accountId.equals(accountId) &
+                t.communityId.equals(communityId) &
+                t.mode.equals(mode.wireName) &
+                t.dataMode.equals(dataMode.wireName),
+          )
+          ..orderBy([(t) => OrderingTerm.desc(t.createdAtUtc)]))
+        .get();
+  }
+
+  Future<List<RoadReportView>> listRoadReportDraftViews({
+    required String accountId,
+    required String communityId,
+    required AppMode mode,
+    required DataMode dataMode,
+  }) async {
+    final rows = await listRoadReportDraftRows(
+      accountId: accountId,
+      communityId: communityId,
+      mode: mode,
+      dataMode: dataMode,
+    );
+    return rows
+        .map(
+          (row) => RoadReportView(
+            reportId: row.draftId,
+            graphVersion: 0,
+            segmentId: row.segmentId,
+            segmentLabel: row.segmentLabel,
+            category: RoadReportCategory.values.firstWhere(
+              (c) => c.wireName == row.category,
+              orElse: () => RoadReportCategory.other,
+            ),
+            direction: RoadDirection.values.firstWhere(
+              (d) => d.wireName == row.direction,
+              orElse: () => RoadDirection.twoWay,
+            ),
+            profile: RoadTravelProfile.values.firstWhere(
+              (p) => p.wireName == row.profile,
+              orElse: () => RoadTravelProfile.walk,
+            ),
+            observedAtUtc: row.observedAtUtc.toUtc(),
+            receivedAtUtc: row.createdAtUtc.toUtc(),
+            state: RoadReportState.pending,
+            version: 0,
+            mode: mode,
+            note: row.note,
+            isOwnReport: true,
+            isLocalDraft: true,
+            pendingIdempotencyKey: row.draftId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<void> deleteRoadReportDraft(String draftId) async {
+    await (_db.delete(
+      _db.roadReportDrafts,
+    )..where((t) => t.draftId.equals(draftId))).go();
   }
 }
 
