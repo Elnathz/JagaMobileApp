@@ -9,22 +9,33 @@ import '../models/models.dart';
 import '../network/api_client.dart';
 import '../network/auth_api.dart';
 import '../network/auth_session_client.dart';
+import '../network/inbox_api.dart';
 import '../network/public_api.dart';
+import '../network/road_reports_api.dart';
 import '../network/sync_api.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'http_outbox.dart';
 import 'jaga_repository.dart';
 
-/// HTTP repository for public catalogues, session lifecycle, and the
-/// authenticated bootstrap and pull pipeline. Private read streams and event
-/// submission are wired independently of the encrypted projection cache.
+/// Repository backed by a real HTTP backend.
+///
+/// Wired: public catalogue (`/public/volcanoes`, `/public/volcanoes/{id}/reports`,
+/// `/public/guides`, `/public/sites`, `/public/roads`), auth/session lifecycle
+/// (`/auth/*`, `/devices/*`), scoped bootstrap/pull & durable signed JAGA2 outbox
+/// (`/bootstrap`, `/sync/pull`, `/sync/events`), durable inbox (`/inbox`,
+/// `/inbox/{id}/read`), and road reports/verification (`/road-reports`,
+/// `/road-reports/{id}/verify`). Endpoints still pending integration report
+/// [AppFailureKind.unavailable] instead of inventing fixture rows.
 class HttpJagaRepository implements JagaRepository {
   HttpJagaRepository({
     required ApiClient client,
     required JagaDatabase database,
     AuthSessionClient? sessionClient,
     SecretKeyStore? projectionSecrets,
+    InboxApi? inboxApi,
+    RoadReportsApi? roadReportsApi,
+    String? publicCommunity,
   }) : _api = PublicApi(client),
        _cache = PublicCache(database),
        _syncApi = SyncApi(client),
@@ -33,6 +44,11 @@ class HttpJagaRepository implements JagaRepository {
          database,
          projectionSecrets ?? FlutterSecureSecretStore(),
        ),
+       _inboxApi = inboxApi ?? InboxApi(client),
+       _roadReportsApi = roadReportsApi ?? RoadReportsApi(client),
+       _publicCommunity = publicCommunity?.trim().isEmpty == true
+           ? null
+           : publicCommunity?.trim(),
        _sessionClient =
            sessionClient ??
            AuthSessionClient(
@@ -46,6 +62,9 @@ class HttpJagaRepository implements JagaRepository {
   final SyncApi _syncApi;
   final ScopedSyncCache _scopedCache;
   final HttpOutbox _outbox;
+  final InboxApi _inboxApi;
+  final RoadReportsApi _roadReportsApi;
+  final String? _publicCommunity;
   int _sessionRevision = 0;
   bool _changingSession = false;
   ({int revision, AppMode mode, Future<AppResult<BootstrapSnapshot>> future})?
@@ -56,8 +75,17 @@ class HttpJagaRepository implements JagaRepository {
 
   final _sessionCtrl = StreamController<SessionState>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
+  final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
+  final _roadGraphCtrl = StreamController<AppMode>.broadcast();
+  final _roadReportsCtrl = StreamController<AppMode>.broadcast();
 
   SessionState _session = SessionState.guest();
+  List<InboxItemView> _inbox = const <InboxItemView>[];
+  final Map<AppMode, RoadGraphSnapshotView> _roadGraphs =
+      <AppMode, RoadGraphSnapshotView>{};
+  final Map<AppMode, List<RoadReportView>> _roadReports =
+      <AppMode, List<RoadReportView>>{};
+  final Set<AppMode> _roadGraphRefreshStarted = <AppMode>{};
   SyncView _sync = const SyncView(
     isSyncing: false,
     sseConnected: false,
@@ -163,16 +191,150 @@ class HttpJagaRepository implements JagaRepository {
     return _cache.watchCurrentReportFor(volcanoId);
   }
 
-  /// `GET /public/guides` is declared in `contracts/openapi.yaml` but not routed
-  /// on the server yet, so this stays empty rather than falling back to fixture.
-  @override
-  Stream<List<GuideItemView>> watchPublicGuides() =>
-      Stream<List<GuideItemView>>.value(const <GuideItemView>[]);
+  String? get _effectiveCommunity {
+    final c = _session.communityId?.trim();
+    if (c != null && c.isNotEmpty) return c;
+    return _publicCommunity;
+  }
 
-  /// Same as [watchPublicGuides]: no `/public/sites` route exists yet.
+  Future<T> _withBearerRetry<T>(
+    Future<T> Function(String accessToken) call,
+  ) async {
+    if (!_session.isAuthenticated) {
+      throw AppFailure.unauthorized();
+    }
+    if (_session.mustChangePassword) {
+      throw AppFailure.forbidden(
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        userMessage: 'Ubah kata sandi awal terlebih dahulu.',
+      );
+    }
+    if (_session.isPrivateScopeLocked) {
+      throw AppFailure.forbidden(
+        code: 'SCOPE_REVERIFICATION_REQUIRED',
+        userMessage:
+            'Sesi atau izin perangkat perlu diverifikasi ulang online.',
+      );
+    }
+    final tokenRes = await _sessionClient.accessToken();
+    if (tokenRes.failureOrNull case final failure?) throw failure;
+    final token = tokenRes.dataOrNull!;
+    try {
+      return await call(token);
+    } on AppFailure catch (failure) {
+      if (failure.kind != AppFailureKind.unauthorized ||
+          failure.code == 'KEY_REVOKED' ||
+          failure.code == 'TOKEN_REUSED') {
+        rethrow;
+      }
+      final refreshed = await _sessionClient.refreshAfterUnauthorized();
+      if (refreshed.failureOrNull case final refreshErr?) throw refreshErr;
+      return call(refreshed.dataOrNull!);
+    }
+  }
+
+  Future<T?> _ignoreNotRouted<T>(Future<T> Function() fn) async {
+    try {
+      return await fn();
+    } on AppFailure catch (failure) {
+      if (failure.kind == AppFailureKind.unavailable ||
+          failure.kind == AppFailureKind.notFound) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _refreshRoadGraphFor(
+    AppMode mode, {
+    required DataMode dataMode,
+  }) async {
+    final community = _effectiveCommunity;
+    if (community == null || mode != AppMode.operational) return;
+    final graph = await _ignoreNotRouted(
+      () => _roadReportsApi.fetchRoadGraph(
+        community: community,
+        mode: mode,
+        expectedDataMode: dataMode,
+      ),
+    );
+    if (graph != null && !_disposed) {
+      _roadGraphs[mode] = graph;
+      _roadGraphCtrl.add(mode);
+    }
+  }
+
+  Future<void> _refreshInboxFor(AppMode mode) async {
+    final items = await _withBearerRetry(
+      (token) => _inboxApi.fetchInbox(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_disposed) {
+      _inbox = List<InboxItemView>.unmodifiable(items);
+      _inboxCtrl.add(_inbox);
+    }
+  }
+
+  Future<void> _refreshRoadReportsFor(AppMode mode) async {
+    final labels = <String, String>{
+      if (_roadGraphs[mode] != null)
+        for (final s in _roadGraphs[mode]!.segments) s.segmentId: s.label,
+    };
+    try {
+      final items = await _withBearerRetry(
+        (token) => _roadReportsApi.fetchRoadReports(
+          mode: mode,
+          accessToken: token,
+          expectedDataMode: _session.dataMode,
+          expectedScopeEpoch: _session.scopeEpoch,
+          segmentLabels: labels,
+        ),
+      );
+      if (!_disposed) {
+        _roadReports[mode] = List<RoadReportView>.unmodifiable(items);
+        _roadReportsCtrl.add(mode);
+      }
+    } on AppFailure catch (failure) {
+      // Residents and volunteers without `verify_road_report` capability
+      // receive 403 FORBIDDEN on the verifier queue; treat queue as empty
+      // without poisoning sync or blocking their ability to submit reports.
+      if (failure.kind == AppFailureKind.forbidden &&
+          failure.code == 'FORBIDDEN') {
+        if (!_disposed) {
+          _roadReports[mode] = const <RoadReportView>[];
+          _roadReportsCtrl.add(mode);
+        }
+        return;
+      }
+      if (failure.kind == AppFailureKind.unavailable ||
+          failure.kind == AppFailureKind.notFound) {
+        return;
+      }
+      rethrow;
+    }
+  }
+
   @override
-  Stream<List<SiteView>> watchPublicSites() =>
-      Stream<List<SiteView>>.value(const <SiteView>[]);
+  Stream<List<GuideItemView>> watchPublicGuides() {
+    _ensurePublicRefresh();
+    return watchSession()
+        .map((s) => s.dataMode)
+        .distinct()
+        .asyncExpand((mode) => _cache.watchGuides(dataMode: mode));
+  }
+
+  @override
+  Stream<List<SiteView>> watchPublicSites() {
+    _ensurePublicRefresh();
+    return watchSession()
+        .map((s) => s.dataMode)
+        .distinct()
+        .asyncExpand((mode) => _cache.watchSites(dataMode: mode));
+  }
 
   @override
   Stream<SyncView> watchSync() async* {
@@ -264,6 +426,33 @@ class HttpJagaRepository implements JagaRepository {
         dataMode: page.dataMode,
         cachedAtUtc: now,
       );
+      var pulledCount = page.volcanoes.length + reports.length;
+      final guides = await _ignoreNotRouted(
+        () => _api.fetchGuides(expectedMode: page.dataMode),
+      );
+      if (guides != null) {
+        await _cache.replaceGuidesSnapshot(
+          guides: guides,
+          dataMode: page.dataMode,
+        );
+        pulledCount += guides.length;
+      }
+      final sites = await _ignoreNotRouted(
+        () => _api.fetchSites(expectedMode: page.dataMode),
+      );
+      if (sites != null) {
+        await _cache.replaceSitesSnapshot(
+          sites: sites,
+          dataMode: page.dataMode,
+        );
+        pulledCount += sites.length;
+      }
+      if (_isCurrent(revision)) {
+        await _refreshRoadGraphFor(
+          AppMode.operational,
+          dataMode: page.dataMode,
+        );
+      }
       // Only a guest session takes its mode from a public fetch. An
       // authenticated session keeps the identity it logged in with.
       if (_isCurrent(revision) && !_session.isAuthenticated) {
@@ -277,7 +466,7 @@ class HttpJagaRepository implements JagaRepository {
         pushedDuplicate: 0,
         pushedConflict: 0,
         pushedRejected: 0,
-        pulledChanges: page.volcanoes.length + reports.length,
+        pulledChanges: pulledCount,
         ranAtUtc: now,
       );
     } on AppFailure catch (failure) {
@@ -318,6 +507,10 @@ class HttpJagaRepository implements JagaRepository {
         leaseVerifiedOnline: true,
       );
       _restoreAttempted = true;
+      _inbox = const <InboxItemView>[];
+      if (!_disposed) _inboxCtrl.add(_inbox);
+      _roadReports.clear();
+      _roadGraphRefreshStarted.clear();
       _emitSession(state);
       return state;
     } finally {
@@ -331,6 +524,14 @@ class HttpJagaRepository implements JagaRepository {
         final previous = _session;
         final revision = _beginSessionChange();
         _restoreAttempted = true;
+        _inbox = const <InboxItemView>[];
+        if (!_disposed) _inboxCtrl.add(_inbox);
+        _roadReports.clear();
+        _roadGraphs.remove(AppMode.drill);
+        if (!_disposed) {
+          _roadReportsCtrl.add(AppMode.operational);
+          _roadReportsCtrl.add(AppMode.drill);
+        }
         _emitSession(SessionState.guest(dataMode: previous.dataMode));
         try {
           // Start local purging before waiting on server revocation.
@@ -453,6 +654,12 @@ class HttpJagaRepository implements JagaRepository {
       _requireRevision(revision);
       _emitSync(outboxCounts: counts);
       final pulledChanges = await _pullScopedChanges(session, revision);
+      if (_isCurrent(revision) &&
+          !session.mustChangePassword &&
+          !session.isPrivateScopeLocked) {
+        await _ignoreNotRouted(() => _refreshInboxFor(session.appMode));
+        await _refreshRoadReportsFor(session.appMode);
+      }
       final public = await publicRefresh;
       _requireRevision(revision);
       if (public.failureOrNull case final failure?) throw failure;
@@ -609,11 +816,36 @@ class HttpJagaRepository implements JagaRepository {
   }
 
   @override
-  bool get supportsInbox => false;
+  bool get supportsInbox => true;
 
   @override
-  Future<AppResult<void>> markInboxRead(String itemId) async =>
-      AppError<void>(_unavailable('Inbox'));
+  Future<AppResult<void>> markInboxRead(String itemId) => guardIo(() async {
+    await _withBearerRetry(
+      (token) => _inboxApi.markRead(
+        itemId: itemId,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    _inbox = List<InboxItemView>.unmodifiable(
+      _inbox.map(
+        (item) => item.id == itemId
+            ? InboxItemView(
+                id: item.id,
+                kind: item.kind,
+                title: item.title,
+                body: item.body,
+                createdAtUtc: item.createdAtUtc,
+                isRead: true,
+                refEntityKind: item.refEntityKind,
+                refEntityId: item.refEntityId,
+              )
+            : item,
+      ),
+    );
+    if (!_disposed) _inboxCtrl.add(_inbox);
+  });
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
@@ -786,26 +1018,134 @@ class HttpJagaRepository implements JagaRepository {
       AppError<AdminResult>(_unavailable('Perubahan admin'));
 
   @override
-  bool get supportsRoadReports => false;
+  bool get supportsRoadReports => true;
 
   @override
-  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) =>
-      Stream<RoadGraphSnapshotView?>.value(null);
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) async* {
+    if (_roadGraphs[mode] == null &&
+        mode == AppMode.operational &&
+        _effectiveCommunity != null &&
+        _roadGraphRefreshStarted.add(mode)) {
+      unawaited(
+        _refreshRoadGraphFor(
+          mode,
+          dataMode: _session.dataMode,
+        ).catchError((_) {}),
+      );
+    }
+    yield _roadGraphs[mode];
+    await for (final updatedMode in _roadGraphCtrl.stream) {
+      if (updatedMode == mode) yield _roadGraphs[mode];
+    }
+  }
 
   @override
-  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) =>
-      Stream<List<RoadReportView>>.value(const <RoadReportView>[]);
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) async* {
+    yield _roadReports[mode] ?? const <RoadReportView>[];
+    await for (final updatedMode in _roadReportsCtrl.stream) {
+      if (updatedMode == mode) {
+        yield _roadReports[mode] ?? const <RoadReportView>[];
+      }
+    }
+  }
 
   @override
   Future<AppResult<RoadReportView>> submitRoadReport(
     CreateRoadReportCommand command,
-  ) async => AppError<RoadReportView>(_unavailable('Pelaporan kondisi jalan'));
+  ) => guardIo(() async {
+    final labels = <String, String>{
+      if (_roadGraphs[command.mode] != null)
+        for (final s in _roadGraphs[command.mode]!.segments)
+          s.segmentId: s.label,
+    };
+    final created = await _withBearerRetry(
+      (token) => _roadReportsApi.submitRoadReport(
+        command: command,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        segmentLabels: labels,
+      ),
+    );
+    final current = List<RoadReportView>.from(
+      _roadReports[command.mode] ?? const <RoadReportView>[],
+    );
+    current.removeWhere((r) => r.reportId == created.reportId);
+    current.insert(0, created);
+    _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
+    if (!_disposed) _roadReportsCtrl.add(command.mode);
+    return created;
+  });
 
   @override
   Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
     VerifyRoadReportCommand command,
-  ) async =>
-      AppError<VerifyRoadReportResult>(_unavailable('Verifikasi akses jalan'));
+  ) => guardIo(() async {
+    final result = await _withBearerRetry(
+      (token) => _roadReportsApi.verifyRoadReport(
+        command: command,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    final current = List<RoadReportView>.from(
+      _roadReports[command.mode] ?? const <RoadReportView>[],
+    );
+    final idx = current.indexWhere((r) => r.reportId == command.reportId);
+    if (idx != -1) {
+      final old = current[idx];
+      current[idx] = RoadReportView(
+        reportId: old.reportId,
+        graphVersion: old.graphVersion,
+        segmentId: old.segmentId,
+        segmentLabel: old.segmentLabel,
+        category: old.category,
+        direction: old.direction,
+        profile: old.profile,
+        observedAtUtc: old.observedAtUtc,
+        receivedAtUtc: old.receivedAtUtc,
+        state: result.reportState,
+        version: result.reportVersion,
+        mode: old.mode,
+        note: old.note,
+        isOwnReport: old.isOwnReport,
+        verifyReason: result.reason,
+        verifyDecision: command.decision,
+      );
+      _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
+      if (!_disposed) _roadReportsCtrl.add(command.mode);
+
+      final existingGraph = _roadGraphs[command.mode];
+      if (existingGraph != null && result.restrictionStatus != null) {
+        final nextSegments = existingGraph.segments
+            .map(
+              (seg) => seg.segmentId == old.segmentId
+                  ? seg.copyWith(
+                      status: () => result.restrictionStatus,
+                      reviewDueUtc: () => result.reviewDueUtc,
+                      restrictionReason: () => result.reason,
+                      sourceRef: result.sourceRef ?? seg.sourceRef,
+                    )
+                  : seg,
+            )
+            .toList(growable: false);
+        _roadGraphs[command.mode] = existingGraph.copyWith(
+          routingRevision: result.routingRevision,
+          asOfUtc: DateTime.now().toUtc(),
+          segments: nextSegments,
+        );
+        if (!_disposed) _roadGraphCtrl.add(command.mode);
+      }
+    }
+    unawaited(
+      _refreshRoadGraphFor(
+        command.mode,
+        dataMode: _session.dataMode,
+      ).catchError((_) {}),
+    );
+    return result;
+  });
 
   @override
   Future<AppResult<String>> exportQr(String eventId) async =>
@@ -852,8 +1192,10 @@ class HttpJagaRepository implements JagaRepository {
       Stream<List<HelpRequestView>>.value(const <HelpRequestView>[]);
 
   @override
-  Stream<List<InboxItemView>> watchInbox() =>
-      Stream<List<InboxItemView>>.value(const <InboxItemView>[]);
+  Stream<List<InboxItemView>> watchInbox() async* {
+    yield _inbox;
+    yield* _inboxCtrl.stream;
+  }
 
   /// Zero counts with a null `asOfUtc` mean "no snapshot loaded", not
   /// "zero households confirmed". Guest surfaces never render this.
@@ -899,5 +1241,8 @@ class HttpJagaRepository implements JagaRepository {
     _disposed = true;
     _sessionCtrl.close();
     _syncCtrl.close();
+    _inboxCtrl.close();
+    _roadGraphCtrl.close();
+    _roadReportsCtrl.close();
   }
 }

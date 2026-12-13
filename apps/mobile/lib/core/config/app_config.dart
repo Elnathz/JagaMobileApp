@@ -10,12 +10,14 @@
 class AppConfig {
   const AppConfig({
     required this.apiBaseUrl,
+    this.community,
     this.blockedReason,
     this.connectTimeout = const Duration(seconds: 10),
     this.receiveTimeout = const Duration(seconds: 20),
   });
 
   final String? apiBaseUrl;
+  final String? community;
 
   /// Set when `API_URL` was provided but rejected; the app then runs SIMULASI
   /// instead of silently downgrading security.
@@ -34,28 +36,47 @@ class AppConfig {
 
   factory AppConfig.fromEnvironment() {
     const raw = String.fromEnvironment('API_URL');
+    const rawCommunity = String.fromEnvironment('COMMUNITY');
     const isRelease = bool.fromEnvironment('dart.vm.product');
-    return AppConfig.resolve(raw, isReleaseBuild: isRelease);
+    final cleanCommunity = rawCommunity.trim();
+    return AppConfig.resolve(
+      raw,
+      isReleaseBuild: isRelease,
+      community: cleanCommunity.isEmpty ? null : cleanCommunity,
+    );
   }
 
-  factory AppConfig.resolve(String raw, {required bool isReleaseBuild}) {
+  factory AppConfig.resolve(
+    String raw, {
+    required bool isReleaseBuild,
+    String? community,
+  }) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return const AppConfig(apiBaseUrl: null);
+    if (trimmed.isEmpty) {
+      return AppConfig(apiBaseUrl: null, community: community);
+    }
 
     final uri = Uri.tryParse(trimmed);
     if (uri == null || uri.host.isEmpty || !uri.hasScheme) {
-      return const AppConfig(
+      return AppConfig(
         apiBaseUrl: null,
+        community: community,
         blockedReason: 'INVALID_API_URL',
       );
     }
-    if (uri.scheme == 'https') return AppConfig(apiBaseUrl: trimmed);
+    if (uri.scheme == 'https') {
+      return AppConfig(apiBaseUrl: trimmed, community: community);
+    }
 
     final isLoopback = loopbackHosts.contains(uri.host);
     if (uri.scheme == 'http' && isLoopback && !isReleaseBuild) {
-      return AppConfig(apiBaseUrl: trimmed);
+      return AppConfig(apiBaseUrl: trimmed, community: community);
     }
 
-    return const AppConfig(apiBaseUrl: null, blockedReason: 'INSECURE_API_URL');
+    return AppConfig(
+      apiBaseUrl: null,
+      community: community,
+      blockedReason: 'INSECURE_API_URL',
+    );
   }
 }
