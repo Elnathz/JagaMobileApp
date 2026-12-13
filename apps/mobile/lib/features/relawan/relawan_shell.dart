@@ -5,6 +5,8 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../roads/road_report_screen.dart';
+import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 class RelawanShell extends StatefulWidget {
@@ -237,6 +239,10 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
             const JagaSimulationBanner(compact: true),
             const SizedBox(height: 12),
           ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
           if (controller.isPrivateScopeLocked) ...[
             JagaPrivateScopeLockedBanner(
               leaseStatus: controller.session.leaseStatus,
@@ -256,6 +262,20 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                   ],
                 ),
               ),
+              IconButton.outlined(
+                key: const ValueKey('volunteer-open-handover-button'),
+                tooltip: 'Serah terima jaga',
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ShiftHandoverScreen(controller: controller),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.swap_horiz),
+              ),
+              const SizedBox(width: 8),
               IconButton.outlined(
                 tooltip: 'Pusat Sinkronisasi',
                 onPressed: () {
@@ -306,7 +326,25 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
               ),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('relawan-open-road-reports'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: () {
+                Navigator.of(context).push(
+                  jagaPageRoute<void>(
+                    context,
+                    RoadConditionsScreen(controller: controller),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.add_road_outlined, size: 18),
+              label: const Text('Kondisi & laporan akses jalan'),
+            ),
+          ),
+          const SizedBox(height: 12),
           if (tasks.isEmpty)
             JagaSectionCard(
               child: Text(
@@ -455,6 +493,10 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
           children: [
             if (widget.controller.isFixtureMode) ...[
               const JagaSimulationBanner(compact: true),
+              const SizedBox(height: 10),
+            ],
+            if (widget.controller.isDrillMode) ...[
+              const JagaDrillBanner(compact: true),
               const SizedBox(height: 10),
             ],
             if (widget.controller.isPrivateScopeLocked) ...[
@@ -704,6 +746,10 @@ class _QrOfflineTab extends StatelessWidget {
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
             const SizedBox(height: 12),
           ],
           if (controller.isPrivateScopeLocked) ...[

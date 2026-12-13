@@ -70,6 +70,9 @@ class HouseholdView {
     required this.acknowledgedCurrentCycle,
     required this.hasPendingLocalAck,
     required this.version,
+    this.active = true,
+    this.rosterSource,
+    this.rosterVerifiedAtUtc,
   });
 
   final String id;
@@ -80,6 +83,9 @@ class HouseholdView {
   final bool acknowledgedCurrentCycle;
   final bool hasPendingLocalAck;
   final int version;
+  final bool active;
+  final String? rosterSource;
+  final DateTime? rosterVerifiedAtUtc;
 }
 
 class ResidentView {
@@ -97,6 +103,10 @@ class ResidentView {
     this.verifiedSiteId,
     this.hasConflict = false,
     this.hasPendingLocalEvent = false,
+    this.active = true,
+    this.assessedSource,
+    this.assessedAtUtc,
+    this.hasLinkedAccount = false,
   });
 
   final String id;
@@ -112,6 +122,10 @@ class ResidentView {
   final bool hasConflict;
   final bool hasPendingLocalEvent;
   final int version;
+  final bool active;
+  final String? assessedSource;
+  final DateTime? assessedAtUtc;
+  final bool hasLinkedAccount;
 }
 
 class OperationView {

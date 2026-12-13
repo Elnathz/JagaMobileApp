@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
@@ -20,6 +21,15 @@ class _RecordingRepo implements JagaRepository {
 
   @override
   bool get supportsTaskReassignment => inner.supportsTaskReassignment;
+
+  @override
+  bool get supportsRosterAccountAdmin => inner.supportsRosterAccountAdmin;
+
+  @override
+  bool get supportsRoadReports => inner.supportsRoadReports;
+
+  @override
+  bool get supportsHandovers => inner.supportsHandovers;
 
   @override
   List<VolunteerCandidateView> volunteerCandidates() =>
@@ -166,6 +176,45 @@ class _RecordingRepo implements JagaRepository {
   @override
   Stream<List<TaskView>> watchTasks(TaskFilter filter) =>
       inner.watchTasks(filter);
+
+  @override
+  Stream<List<AreaView>> watchAreas() => inner.watchAreas();
+
+  @override
+  Stream<List<ManagedAccountView>> watchManagedAccounts() =>
+      inner.watchManagedAccounts();
+
+  @override
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) =>
+      inner.watchRoadGraph(mode);
+
+  @override
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) =>
+      inner.watchRoadReports(mode);
+
+  @override
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  ) => inner.submitRoadReport(command);
+
+  @override
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  ) => inner.verifyRoadReport(command);
+
+  @override
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) =>
+      inner.watchHandovers(mode);
+
+  @override
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  ) => inner.createHandover(command);
+
+  @override
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  ) => inner.acknowledgeHandover(command);
 }
 
 Widget _wrap({
@@ -187,6 +236,10 @@ Widget _wrap({
 }
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+  });
+
   group(
     'WBS 3.02 / UI21-23, UI25, UI28: Coordinator Households, Assignment & Outreach',
     () {
