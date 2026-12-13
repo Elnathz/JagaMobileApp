@@ -18,7 +18,7 @@
     }
 
     # SSE stream requires unbuffered immediate flushing
-    @sse path /api/v1/events/stream
+    @sse path /api/v1/stream
     reverse_proxy @sse 127.0.0.1:18081 {
         flush_interval -1
         header_up X-Real-IP {remote_host}
