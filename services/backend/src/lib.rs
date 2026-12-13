@@ -9,6 +9,7 @@ pub mod middleware;
 pub mod sync;
 
 use axum::{
+    extract::DefaultBodyLimit,
     routing::{get, patch, post},
     Router,
 };
@@ -192,6 +193,7 @@ pub fn build_router(state: AppState) -> Router {
     let csv_import_routes = Router::new()
         .route("/api/v1/roster/import/preview", post(preview_csv_import))
         .route("/api/v1/roster/import/commit", post(commit_csv_import))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES));
 
     let sync_event_routes = Router::new()
