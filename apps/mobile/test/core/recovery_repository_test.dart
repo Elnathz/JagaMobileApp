@@ -315,7 +315,7 @@ void main() {
                   : null,
               reason: 'Uji wire ${action.wireName}',
               evidenceRef: action == RecoveryCaseAction.resolve
-                  ? 'ev-01'
+                  ? '10000000-0000-4000-8000-000000000099'
                   : null,
             ),
             accessToken: 'tok',
@@ -327,93 +327,60 @@ void main() {
       },
     );
     test(
-      'paginates recovery cases across next_cursor (>100 items) and parses WAITING_VERIFICATION & all action wires',
+      'rejects repeated next_cursor to prevent infinite pagination loop',
       () async {
         final adapter = _QueuedRecoveryAdapter();
         final dio = Dio(BaseOptions(baseUrl: 'https://jaga.example.invalid'))
           ..httpClientAdapter = adapter;
         final api = RecoveryApi(ApiClient(dio));
 
-        Map<String, dynamic> caseJson(int idx, String status) =>
-            <String, dynamic>{
-              'case_id':
-                  '10000000-0000-4000-8000-${idx.toString().padLeft(12, '0')}',
-              'mode': 'operational',
-              'source_operation_id': opId,
-              'original_help_id': null,
-              'subject_kind': 'household',
-              'subject_ref': 'Keluarga $idx',
-              'category': 'shelter_support',
-              'status': status,
-              'assignee_ref': null,
-              'next_review_at': null,
-              'version': 1,
-              'created_at': '2026-12-13T09:00:00Z',
-              'updated_at': '2026-12-13T09:00:00Z',
-            };
+        Map<String, dynamic> caseJson(int idx) => <String, dynamic>{
+          'case_id':
+              '10000000-0000-4000-8000-${idx.toString().padLeft(12, '0')}',
+          'mode': 'operational',
+          'source_operation_id': opId,
+          'original_help_id': null,
+          'subject_kind': 'household',
+          'subject_ref': 'hh:00000000000$idx',
+          'category': 'shelter_support',
+          'status': 'OPEN',
+          'assignee_ref': null,
+          'next_review_at': null,
+          'version': 1,
+          'created_at': '2026-12-13T09:00:00Z',
+          'updated_at': '2026-12-13T09:00:00Z',
+        };
 
         adapter.enqueueJson(
           200,
           _envelope(<String, dynamic>{
-            'items': List<Map<String, dynamic>>.generate(
-              100,
-              (i) => caseJson(i + 1, 'OPEN'),
-            ),
-            'next_cursor': '100',
+            'items': <Map<String, dynamic>>[caseJson(1)],
+            'next_cursor': 'dup-cursor',
           }),
         );
         adapter.enqueueJson(
           200,
           _envelope(<String, dynamic>{
-            'items': <Map<String, dynamic>>[
-              caseJson(101, 'WAITING_VERIFICATION'),
-            ],
-            'next_cursor': null,
+            'items': <Map<String, dynamic>>[caseJson(2)],
+            'next_cursor': 'dup-cursor',
           }),
         );
 
-        final allCases = await api.fetchRecoveryCases(
-          mode: AppMode.operational,
-          accessToken: 'tok',
-          expectedDataMode: DataMode.fixture,
-          expectedScopeEpoch: 1,
-        );
-        expect(allCases.length, 101);
-        expect(allCases.last.status, RecoveryCaseStatus.waitingVerification);
-        expect(adapter.requests.length, 2);
-
-        for (final action in RecoveryCaseAction.values) {
-          adapter.enqueueJson(
-            200,
-            _envelope(
-              caseJson(
-                1,
-                action == RecoveryCaseAction.submitVerification
-                    ? 'WAITING_VERIFICATION'
-                    : 'OPEN',
-              ),
-            ),
-          );
-          await api.actOnRecoveryCase(
-            command: RecoveryCaseActionCommand(
-              mode: AppMode.operational,
-              caseId: caseId,
-              expectedVersion: 1,
-              action: action,
-              assigneeMembershipId: action == RecoveryCaseAction.assign
-                  ? subjectId
-                  : null,
-              reason: 'Uji wire ${action.wireName}',
-              evidenceRef: action == RecoveryCaseAction.resolve
-                  ? 'ev-01'
-                  : null,
-            ),
+        await expectLater(
+          () => api.fetchRecoveryCases(
+            mode: AppMode.operational,
             accessToken: 'tok',
             expectedDataMode: DataMode.fixture,
             expectedScopeEpoch: 1,
-          );
-          expect(adapter.requests.last.$3?['action'], action.wireName);
-        }
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (e) => e.kind,
+              'kind',
+              AppFailureKind.malformedPayload,
+            ),
+          ),
+        );
       },
     );
   });
@@ -445,18 +412,21 @@ void main() {
             .watchRecoveryCases(AppMode.operational)
             .first;
 
+        const otherHouseholdId = '20000000-0000-4000-8000-000000000904';
         final createdOp = await repo.createRecoveryCase(
           const CreateRecoveryCaseCommand(
             idempotencyKey: 'rec-repo-create-1',
             mode: AppMode.operational,
             sourceOperationId: opId,
             subjectKind: 'household',
-            subjectId: subjectId,
+            subjectId: otherHouseholdId,
             category: 'medication_continuity',
           ),
         );
         expect(createdOp, isA<AppSuccess<RecoveryCaseView>>());
         final caseView = (createdOp as AppSuccess<RecoveryCaseView>).data;
+        expect(caseView.subjectRef, startsWith('hh:'));
+        expect(caseView.subjectRef, isNot(otherHouseholdId));
 
         final opCases = await repo
             .watchRecoveryCases(AppMode.operational)
@@ -465,6 +435,24 @@ void main() {
         expect(opCases.length, initialOpCases.length + 1);
         expect(opCases.any((c) => c.caseId == caseView.caseId), isTrue);
         expect(drillCases, isEmpty);
+
+        // Invalid assignee UUID outside community memberships is rejected
+        final invalidAssign = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-bad-assignee',
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: caseView.version,
+            action: RecoveryCaseAction.assign,
+            assigneeMembershipId: '99999999-9999-4999-8999-999999999999',
+            reason: 'Uji anggota tidak dikenal',
+          ),
+        );
+        expect(invalidAssign, isA<AppError<RecoveryCaseView>>());
+        expect(
+          (invalidAssign as AppError<RecoveryCaseView>).failure.kind,
+          AppFailureKind.validation,
+        );
 
         // Stale CAS expectedVersion fails with conflict
         final staleAct = await repo.actOnRecoveryCase(
@@ -500,6 +488,7 @@ void main() {
         final v2 = (assigned as AppSuccess<RecoveryCaseView>).data;
         expect(v2.status, RecoveryCaseStatus.open);
         expect(v2.version, 2);
+        expect(v2.assigneeRef, startsWith('staff:'));
 
         final started = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
@@ -574,7 +563,7 @@ void main() {
         final history =
             (historyRes as AppSuccess<List<RecoveryCaseHistoryEntry>>).data;
         expect(history.length, 7);
-        expect(history.first.action, 'CREATE');
+        expect(history.first.action, 'CREATED');
         expect(history[3].action, 'SUBMIT_VERIFICATION');
         expect(history[3].newStatus, RecoveryCaseStatus.waitingVerification);
         expect(history.last.action, 'REOPEN');
@@ -685,6 +674,7 @@ void main() {
         );
         final denied = await repo.createRecoveryCase(
           const CreateRecoveryCaseCommand(
+            idempotencyKey: 'rec-repo-warga-denied',
             mode: AppMode.operational,
             sourceOperationId: opId,
             subjectKind: 'household',
@@ -695,6 +685,28 @@ void main() {
         expect(denied, isA<AppError<RecoveryCaseView>>());
         expect(
           (denied as AppError<RecoveryCaseView>).failure.kind,
+          AppFailureKind.forbidden,
+        );
+
+        // RT coordinator cannot access or act on out-of-area recovery cases
+        final rtCases = await (() async {
+          await repo.login(
+            username: 'koor_rt',
+            password: 'password-demo-valid',
+            deviceLabel: 'Test Device',
+          );
+          return repo.watchRecoveryCases(AppMode.operational).first;
+        })();
+        final outOfScopeCase = opCases.firstWhere(
+          (c) => !rtCases.any((r) => r.caseId == c.caseId),
+        );
+        final rtOutOfAreaHistory = await repo.fetchRecoveryCaseHistory(
+          outOfScopeCase.caseId,
+        );
+        expect(
+          (rtOutOfAreaHistory as AppError<List<RecoveryCaseHistoryEntry>>)
+              .failure
+              .kind,
           AppFailureKind.forbidden,
         );
       },

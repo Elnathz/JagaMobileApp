@@ -292,7 +292,7 @@ void main() {
         expect(
           history.map((e) => e.action).toList(),
           containsAll(<String>[
-            'CREATE',
+            'CREATED',
             'PROGRESS',
             'RESOLVE',
             'CLOSE',

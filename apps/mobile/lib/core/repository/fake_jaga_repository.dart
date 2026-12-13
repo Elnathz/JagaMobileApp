@@ -4232,7 +4232,7 @@ class FakeJagaRepository implements JagaRepository {
           RecoveryCaseHistoryEntry(
             id: '10000000-0000-4000-8000-000000000d01',
             caseId: rt2Case.caseId,
-            action: 'CREATE',
+            action: 'CREATED',
             oldStatus: null,
             newStatus: RecoveryCaseStatus.open,
             oldVersion: null,
@@ -4247,7 +4247,7 @@ class FakeJagaRepository implements JagaRepository {
           RecoveryCaseHistoryEntry(
             id: '10000000-0000-4000-8000-000000000d02',
             caseId: rt1Case.caseId,
-            action: 'CREATE',
+            action: 'CREATED',
             oldStatus: null,
             newStatus: RecoveryCaseStatus.open,
             oldVersion: null,
@@ -4393,6 +4393,53 @@ class FakeJagaRepository implements JagaRepository {
     return true;
   }
 
+  String _opaqueSubjectRef(String kind, String id) {
+    final clean = id.replaceAll('-', '');
+    final short = clean.length >= 12 ? clean.substring(0, 12) : clean;
+    return switch (kind) {
+      'household' => 'hh:$short',
+      'resident' => 'res:$short',
+      _ => 'subj:$short',
+    };
+  }
+
+  String _opaqueStaffRef(String membershipId) {
+    final clean = membershipId.replaceAll('-', '');
+    final short = clean.length >= 12 ? clean.substring(0, 12) : clean;
+    return 'staff:$short';
+  }
+
+  bool _hasScopedVolunteerRecoveryGrant({
+    required AppMode mode,
+    String? areaId,
+    required Set<String> capabilities,
+  }) {
+    if (_session.role != UserRole.relawan) return false;
+    final hasCap = _session.capabilities.any(capabilities.contains);
+    if (!hasCap) return false;
+    if (_session.areaId != null &&
+        areaId != null &&
+        _session.areaId != areaId) {
+      return false;
+    }
+    final memberId = _session.membershipId;
+    if (memberId == null) return false;
+    final now = DateTime.now().toUtc();
+    final scopedGrants = _managedAccounts
+        .where((a) => a.membershipId == memberId && !a.disabled)
+        .expand((a) => a.activeGrants)
+        .where((g) => g.expiresAtUtc == null || g.expiresAtUtc!.isAfter(now));
+    if (scopedGrants.isEmpty) {
+      return true;
+    }
+    return scopedGrants.any(
+      (g) =>
+          g.mode == mode &&
+          capabilities.contains(g.capability) &&
+          (g.areaId == null || areaId == null || g.areaId == areaId),
+    );
+  }
+
   List<RecoveryCaseView> _scopedRecoveryCases(AppMode mode) {
     if (!_canAccessRecoveryMode(mode)) return const <RecoveryCaseView>[];
     final all = _recoveryCasesByMode[mode] ?? const <RecoveryCaseView>[];
@@ -4406,15 +4453,32 @@ class FakeJagaRepository implements JagaRepository {
         filtered = all.where(
           (c) =>
               (c.subjectKind == 'household' &&
-                  c.subjectRef == _wargaOwnHouseholdId) ||
+                  (c.subjectRef == _wargaOwnHouseholdId ||
+                      c.subjectRef ==
+                          _opaqueSubjectRef(
+                            'household',
+                            _wargaOwnHouseholdId,
+                          ))) ||
               (c.subjectKind == 'resident' &&
-                  ownResidentIds.contains(c.subjectRef)),
+                  ownResidentIds.any(
+                    (id) =>
+                        c.subjectRef == id ||
+                        c.subjectRef == _opaqueSubjectRef('resident', id),
+                  )),
         );
       case UserRole.relawan:
         filtered = all.where(
           (c) =>
               c.assigneeMembershipId == _session.membershipId ||
-              (_session.areaId != null && c.areaId == _session.areaId),
+              _hasScopedVolunteerRecoveryGrant(
+                mode: mode,
+                areaId: c.areaId,
+                capabilities: const {
+                  'manage_recovery',
+                  'manage_operation',
+                  'review_conflict',
+                },
+              ),
         );
       case UserRole.koordinatorRt:
         filtered = all.where((c) => c.areaId == _session.areaId);
@@ -4876,7 +4940,7 @@ class FakeJagaRepository implements JagaRepository {
       sourceOperationId: command.sourceOperationId,
       originalHelpId: command.originalHelpId,
       subjectKind: command.subjectKind,
-      subjectRef: command.subjectId,
+      subjectRef: _opaqueSubjectRef(command.subjectKind, command.subjectId),
       subjectLabel: label,
       areaId: areaId,
       category: cleanCategory,
@@ -4896,7 +4960,7 @@ class FakeJagaRepository implements JagaRepository {
       RecoveryCaseHistoryEntry(
         id: _uuid.v4(),
         caseId: caseId,
-        action: 'CREATE',
+        action: command.originalHelpId != null ? 'CARRY_OVER' : 'CREATED',
         oldStatus: null,
         newStatus: RecoveryCaseStatus.open,
         oldVersion: null,
@@ -5052,6 +5116,22 @@ class FakeJagaRepository implements JagaRepository {
             userMessage: 'Pilih petugas untuk ditugaskan terlebih dahulu.',
           );
         }
+        final validMember =
+            volunteerCandidates().any((v) => v.membershipId == targetId) ||
+            _managedAccounts.any(
+              (a) =>
+                  a.membershipId == targetId &&
+                  !a.disabled &&
+                  a.role != UserRole.warga &&
+                  a.role != UserRole.guest,
+            );
+        if (!validMember) {
+          throw AppFailure.validation(
+            code: 'INVALID_ASSIGNEE',
+            userMessage:
+                'Petugas yang ditugaskan bukan anggota aktif komunitas.',
+          );
+        }
         nextAssigneeId = targetId;
         nextAssigneeLabel =
             volunteerCandidates()
@@ -5132,7 +5212,9 @@ class FakeJagaRepository implements JagaRepository {
       category: current.category,
       status: nextStatus,
       assigneeMembershipId: nextAssigneeId,
-      assigneeRef: nextAssigneeLabel,
+      assigneeRef: nextAssigneeId == null
+          ? null
+          : _opaqueStaffRef(nextAssigneeId),
       assigneeLabel: nextAssigneeLabel,
       assignedToMe:
           nextAssigneeId != null && nextAssigneeId == _session.membershipId,
@@ -5484,6 +5566,10 @@ class FakeJagaRepository implements JagaRepository {
     if (!exists) {
       throw AppFailure.notFound();
     }
+    final visible = _scopedRecoveryCases(mode).any((c) => c.caseId == caseId);
+    if (!visible) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
     return List<RecoveryCaseHistoryEntry>.unmodifiable(
       _recoveryHistoryByMode[mode]?[caseId] ??
           const <RecoveryCaseHistoryEntry>[],
@@ -5495,10 +5581,14 @@ class FakeJagaRepository implements JagaRepository {
     String operationId, {
     bool external = false,
   }) => guardIo(() async {
-    if (!_canReadPrivateScope ||
-        (_session.role != UserRole.koordinatorDesa &&
-            _session.role != UserRole.koordinatorRt &&
-            !_session.capabilities.contains('manage_recovery'))) {
+    final hasEvalAuthority =
+        _session.role == UserRole.koordinatorDesa ||
+        _session.role == UserRole.koordinatorRt ||
+        (_session.role == UserRole.relawan &&
+            _session.capabilities.any(
+              (c) => c == 'manage_recovery' || c == 'manage_operation',
+            ));
+    if (!_canReadPrivateScope || !hasEvalAuthority) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     final eval = _buildOperationEvaluation(
