@@ -59,9 +59,21 @@ Ketika masa tanggap darurat mereda, pekerjaan di lapangan belum selesai. JAGA me
 
 ---
 
+## Sistem Snapshot & Cadangan Offline MAGMA (`LIVE`, `DATA ARSIP`, `DATA DEMO`)
+
+Agar aplikasi tetap bisa digunakan di lapangan maupun saat pengujian ketika layanan eksternal MAGMA sulit dijangkau, timeout, dibatasi jaringan, atau ponsel sedang mode pesawat, JAGA memakai tiga mode sumber data yang selalu diberi penanda jelas di layar:
+
+- **LIVE (`MAGMA`):** Data terbaru diambil langsung dari MAGMA melalui server backend JAGA dan waktu pengambilannya dicatat otomatis. Setiap respons yang valid disimpan sebagai snapshot arsip dan tidak pernah ditimpa oleh respons kosong atau error.
+- **DATA ARSIP (`archive`):** Saat koneksi ke MAGMA atau server sedang terganggu setelah sebelumnya pernah berhasil sinkron, sistem menampilkan data snapshot terakhir yang valid beserta jam pengambilan arsip dan peringatan bahwa data bukan kondisi real-time.
+- **DATA DEMO (`demo`):** Jika belum ada arsip tersimpan sama sekali (misalnya baru pertama kali memasang aplikasi tanpa internet), aplikasi memuat data contoh resmi dari dokumentasi MAGMA dengan label **`DATA DEMO`** dan peringatan jelas bahwa informasi tersebut hanya contoh demonstrasi, bukan kondisi bencana aktual.
+
+Selain katalog dan laporan aktivitas gunung api (VAR), aplikasi juga mendukung tampilan **Gempa Bumi**, **Potensi Tsunami**, dan **Gerakan Tanah (Longsor)** dari skema MAGMA dengan fitur pencarian dan penanda mode data yang sama.
+
+---
+
 ## Siapa Saja yang Bisa Menggunakan?
 
-- **Publik / Tamu (Tanpa Login):** Melihat status gunung api, laporan MAGMA Indonesia (PVMBG), peta posko, rute evakuasi publik, dan panduan resmi.
+- **Publik / Tamu (Tanpa Login):** Melihat status gunung api, laporan MAGMA Indonesia (PVMBG), info gempa bumi, potensi tsunami, dan gerakan tanah (longsor), peta posko, rute evakuasi publik, dan panduan resmi, tetap dapat diakses offline lewat snapshot arsip maupun data demo.
 - **Warga:** Mengonfirmasi penerimaan arahan untuk keluarganya, melaporkan keberadaan mandiri, memperbarui kebutuhan khusus keluarga, dan mengirim permintaan bantuan.
 - **Relawan:** Melihat tugas di wilayah tugasnya, mencatat kedatangan warga di posko, melaporkan jalan tertutup, memindahkan data offline lewat QR Code, dan menyalin catatan kertas ke sistem.
 - **Koordinator RT:** Mengelola daftar warga di RT miliknya, memverifikasi kebutuhan warga, dan memeriksa catatan yang bentrok.
@@ -75,7 +87,7 @@ Di balik tampilan yang sederhana untuk warga, JAGA dibangun dengan arsitektur be
 
 - **Aplikasi Mobile (`apps/mobile`):** Dibangun menggunakan **Flutter** dan **Dart** dengan penyimpanan lokal **SQLite (`drift`)** agar semua aksi lapangan masuk ke antrean *outbox* secara atomik saat offline. Setiap paket data offline (`JAGA2`) disusun dengan kanonikalisasi RFC 8785 (JCS) dan ditandatangani di perangkat memakai **Ed25519** yang terikat pada *lease* berbatas waktu, lalu disinkronkan melalui **REST + Server-Sent Events (SSE)** saat foreground atau lewat **QR Relay**. Peta menggunakan **`flutter_map`** dan perhitungan rute koridor memakai algoritma **Dijkstra** bertingkat (`<= 500 m`, fallback `<= 800 m`, atau `NO_ROUTE`).
 - **Backend API (`services/backend`):** Dibangun menggunakan **Rust (`axum`, `sqlx`)** dan **PostgreSQL 16** dengan pemisahan hak akses database (`jaga_migrator` untuk skema dan `jaga_runtime` untuk operasi harian), pemrosesan event idempoten (*exact-once*) tanpa menimpa data diam-diam, serta antrean `review_cases` jika ada data bentrok dari dua posko.
-- **Integrasi MAGMA Indonesia (PVMBG):** Koneksi ke `https://vsi.esdm.go.id/data` berjalan **100% di sisi server** (kredensial tidak pernah masuk ke aplikasi Android maupun repositori Git). Token login dienkripsi dengan **ChaCha20-Poly1305 AEAD** di database, dilindungi pembatas kuota atomik (**maks. 1 login/jam**, **60 req/menit**, **5.000 req/hari**), cache server, serta status kesegaran data (`live`, `cached`, `stale`, atau `unavailable`) yang ditampilkan jujur ke pengguna.
+- **Integrasi MAGMA Indonesia (PVMBG) & Snapshot Manager:** Koneksi ke `https://vsi.esdm.go.id/data` berjalan **100% di sisi server** (kredensial tidak pernah masuk ke aplikasi Android maupun repositori Git). Token login dienkripsi dengan **ChaCha20-Poly1305 AEAD** di database, dilindungi pembatas kuota atomik (**maks. 1 login/jam**, **60 req/menit**, **5.000 req/hari**), menyimpan snapshot valid di `upstream_cache` maupun penyimpanan lokal mobile, menangani error timeout/401/403/429 tanpa merusak arsip yang sudah ada, serta menampilkan status data (`live`, `archive`, atau `demo`) secara jujur ke pengguna.
 - **Keamanan & Pengujian:** Container Docker multi-stage non-root (`read_only` rootfs), reverse proxy TLS (Caddy/Nginx), serta pipeline GitHub Actions (`cargo fmt`, `cargo clippy`, `cargo audit`, `cargo deny`, 79+ integration test backend, pengujian Flutter, dan verifikasi `pg_dump`/`pg_restore`).
 
 ---
