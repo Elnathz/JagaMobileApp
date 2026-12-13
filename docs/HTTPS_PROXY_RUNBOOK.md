@@ -10,6 +10,15 @@ Untuk konfigurasi exposure yang sudah disetujui, operator harus mengatur `JAGA_H
 
 Landing page statis menggunakan `infra/proxy/docker-compose.web.yml` dan `infra/proxy/web.nginx.conf`. Konfigurasi `infra/proxy/jaga.caddy` mengarah ke `jaga-web:8080` dan `jaga-api:18081`. Deploy publik, file APK unduhan, sertifikat, dan perubahan VPS belum diverifikasi oleh perubahan ini.
 
+Build APK pada workstation atau GitHub Actions, bukan VPS:
+
+```bash
+cd apps/mobile
+flutter build apk --release --dart-define=API_BASE_URL=https://api.jaga.mulaipulih.my.id
+```
+
+Output adalah `apps/mobile/build/app/outputs/flutter-apk/app-release.apk` dan saat ini memakai debug signing key. Setelah image backend dan HTTPS lolos gate, salin APK yang telah diverifikasi ke `/opt/jaga/downloads/jaga.apk`; cocokkan SHA-256 file sumber dan tujuan. Direktori unduhan dibaca sebagai volume read-only oleh container web. Tombol unduh hanya muncul ketika file dapat diakses. Workflow `android-apk.yml` mengunggah APK sebagai artefak pada push ke `main`; workflow ini tidak mengirimkannya ke VPS secara otomatis.
+
 ---
 
 ## 1. Fakta Preflight VPS Target (13 Des 2026)
