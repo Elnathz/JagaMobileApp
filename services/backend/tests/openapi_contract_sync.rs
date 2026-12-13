@@ -132,10 +132,6 @@ fn validate_sync_envelope(yaml: &str, data_schema: &str, response: &Value) -> Re
     let data = &envelope["data"];
     validate_object_against_schema(yaml, "ResponseMeta", meta)?;
     validate_object_against_schema(yaml, data_schema, data)?;
-    let server_time = meta["server_time"]
-        .as_str()
-        .ok_or("missing meta.server_time")?;
-    OffsetDateTime::parse(server_time, &Rfc3339).map_err(|_| "invalid meta.server_time")?;
     let expected_epoch = match data_schema {
         "BootstrapData" => &data["session"]["scope_epoch"],
         "SyncPullData" => &data["scope_epoch"],
@@ -178,6 +174,7 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 struct PropertySpec {
     allowed_types: Vec<String>,
+    format: Option<String>,
     enum_values: Option<Vec<String>>,
     ref_schema: Option<String>,
     items_ref: Option<String>,
@@ -186,6 +183,7 @@ struct PropertySpec {
 
 fn parse_property_spec(lines: &[String]) -> PropertySpec {
     let mut allowed_types = Vec::new();
+    let mut format = None;
     let mut enum_values = None;
     let mut ref_schema = None;
     let mut items_ref = None;
@@ -202,6 +200,8 @@ fn parse_property_spec(lines: &[String]) -> PropertySpec {
                     allowed_types = vec![val.trim_matches('"').to_string()];
                 }
             }
+        } else if let Some(rest) = line.strip_prefix("format:") {
+            format = Some(rest.trim().trim_matches('"').to_string());
         } else if let Some(rest) = line.strip_prefix("enum:") {
             enum_values = Some(parse_inline_list(rest));
         } else if let Some(rest) = line.strip_prefix("$ref:") {
@@ -224,6 +224,7 @@ fn parse_property_spec(lines: &[String]) -> PropertySpec {
     }
     PropertySpec {
         allowed_types,
+        format,
         enum_values,
         ref_schema,
         items_ref,
@@ -308,6 +309,28 @@ fn value_matches_json_type(val: &Value, expected: &str) -> bool {
     }
 }
 
+fn value_matches_format(value: &Value, format: &str) -> bool {
+    if value.is_null() {
+        // The type check decides whether null is permitted before this function runs.
+        return true;
+    }
+    match format {
+        "uuid" => value.as_str().is_some_and(|text| {
+            Uuid::parse_str(text)
+                .is_ok_and(|id| id.hyphenated().to_string().eq_ignore_ascii_case(text))
+        }),
+        "date-time" => value
+            .as_str()
+            .is_some_and(|text| OffsetDateTime::parse(text, &Rfc3339).is_ok()),
+        "int32" => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+        "int64" => value.as_i64().is_some(),
+        _ => false,
+    }
+}
+
+// Test helper for the bootstrap and pull response schemas. It covers required fields,
+// types, enums, array item shapes and the formats used by these DTOs. It is not a
+// general OpenAPI or JSON Schema validator (for example, arbitrary bounds and compositions).
 fn validate_object_against_schema(
     yaml: &str,
     schema_name: &str,
@@ -343,6 +366,13 @@ fn validate_object_against_schema(
                 "{schema_name}.{k}: value {v} does not match {:?}",
                 spec.allowed_types
             ));
+        }
+        if let Some(format) = &spec.format {
+            if !value_matches_format(v, format) {
+                return Err(format!(
+                    "{schema_name}.{k}: value does not match format {format}"
+                ));
+            }
         }
         if let (Some(enums), Some(s)) = (&spec.enum_values, v.as_str()) {
             if !enums.iter().any(|e| e == s) {
@@ -737,6 +767,22 @@ async fn openapi_bootstrap_and_sync_pull_actual_responses_match_schema() {
         .unwrap()
         .remove("entity");
     assert!(validate_sync_envelope(&yaml, "SyncPullData", &missing_entity).is_err());
+
+    let mut invalid_uuid = actual_boot.clone();
+    invalid_uuid["snapshot"]["residents"][0]["id"] = json!("not-a-uuid");
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &invalid_uuid).is_err());
+
+    let mut invalid_time = pull_resp.clone();
+    invalid_time["data"]["items"][0]["created_at"] = json!("13-12-2026");
+    assert!(validate_sync_envelope(&yaml, "SyncPullData", &invalid_time).is_err());
+
+    let mut oversized_capacity = actual_boot.clone();
+    oversized_capacity["snapshot"]["sites"][0]["capacity"] = json!(i64::from(i32::MAX) + 1);
+    assert!(validate_object_against_schema(&yaml, "BootstrapData", &oversized_capacity).is_err());
+
+    let mut oversized_seq = pull_resp.clone();
+    oversized_seq["data"]["items"][0]["seq"] = json!(u64::MAX);
+    assert!(validate_sync_envelope(&yaml, "SyncPullData", &oversized_seq).is_err());
 
     // 3. Negative schema validation cases (wrong type, non-nullable null, invalid enum, missing field)
     let mut bad_type = actual_boot.clone();
