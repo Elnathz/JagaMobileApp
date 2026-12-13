@@ -1,102 +1,106 @@
-# JAGA — Jaringan Akuntabilitas dan Kesiapsiagaan Geologi Komunitas
+# JAGA: Aplikasi Pendamping Warga dan Relawan untuk Kesiapsiagaan hingga Pemulihan Bencana
 
-**JAGA** adalah aplikasi mobile Android (Flutter) dan backend API (Rust + PostgreSQL) untuk mendukung kesiapsiagaan, tanggap darurat evakuasi, dan pemulihan pascabencana geologi di tingkat komunitas (Desa/Kelurahan dan RT). JAGA menjembatani laporan resmi aktivitas gunung api serta peta bahaya geologi dari **MAGMA Indonesia (PVMBG)** dengan koordinasi operasional warga, relawan posko, dan koordinator lapangan—termasuk saat jaringan seluler terputus (*offline-first*).
+**JAGA** adalah aplikasi Android yang membantu warga, relawan posko, dan pengurus RT/desa saling terhubung saat menghadapi ancaman bencana geologi (seperti erupsi gunung api). Aplikasi ini menampilkan informasi resmi gunung api dari **MAGMA Indonesia (PVMBG)** dalam bahasa yang mudah dipahami, sekaligus membantu pencatatan warga, penunjuk jalur evakuasi ke posko, hingga tindak lanjut bantuan setelah kondisi membaik.
 
-> **Posisi & Batas Kewenangan:** JAGA merupakan sarana koordinasi dan akuntabilitas komunitas, **bukan** kanal peringatan dini resmi pemerintah dan **bukan** penentu keselamatan jalan. Setiap layar informasi gunung api menampilkan atribusi **`MAGMA Indonesia, PVMBG`** beserta penafian **`"JAGA bukan kanal peringatan resmi PVMBG"`**.
+JAGA dirancang agar tetap bisa dipakai di wilayah lereng gunung atau posko darurat yang **sinyal internetnya terputus**.
 
----
-
-## 1. Permasalahan yang Diselesaikan
-
-Saat aktivitas gunung api naik ke **Level III (Siaga)** atau **Level IV (Awas)**, buletin dan rekomendasi resmi PVMBG sudah tersedia untuk publik. Namun di tingkat desa dan RT, pelaksanaan di lapangan kerap terkendala oleh empat celah operasional:
-
-1. **Diseminasi Informasi Tidak Terukur:** Pesan berantai di grup percakapan sering dianggap sudah menjangkau semua warga, padahal pengurus RT belum tahu Kepala Keluarga (KK) mana yang benar-benar telah membaca dan memahami rekomendasi resmi PVMBG.
-2. **Warga Rentan Tanpa Ponsel/Akun Tertinggal:** Lansia, penyandang disabilitas, ibu hamil, dan warga dengan kebutuhan obat rutin sulit diprioritaskan apabila sistem menuntut setiap orang mendaftarkan akun mandiri.
-3. **Sinyal Seluler Putus & Konflik Pencatatan Posko:** Jaringan di lereng gunung kerap terputus saat krisis. Pencatatan kertas di beberapa posko berisiko menimbulkan hitungan ganda saat pengungsi berpindah tempat, menyulitkan pelacakan keluarga terpisah, dan memicu selisih data saat jaringan kembali pulih.
-4. **Jalan Desa Tertutup Mendadak & Kasus Tercecer ke Pemulihan:** Penutupan jalur evakuasi lokal oleh material vulkanik atau pohon tumbang sering tidak terpropagasi cepat ke warga, sementara permintaan bantuan darurat yang belum tuntas sering hilang ketika fase beralih ke pemulihan (*recovery*).
+> **Catatan Penting:** JAGA adalah alat bantu koordinasi warga dan relawan, **bukan** kanal peringatan dini resmi pemerintah dan **bukan** penentu aman atau tidaknya suatu jalan. Setiap informasi gunung api di dalam aplikasi selalu mencantumkan sumber **`MAGMA Indonesia, PVMBG`** beserta keterangan **`JAGA bukan kanal peringatan resmi PVMBG.`**.
 
 ---
 
-## 2. Fitur Utama dan Cara Kerja Aplikasi
+## Unduh Aplikasi
 
-### Empat Pilar Fungsional
+Aplikasi Android JAGA dapat diunduh melalui situs berikut:
 
-1. **Diseminasi Terukur & Evakuasi Inklusif**
-   - **Siklus Informasi Terikat Versi Laporan:** Koordinator membuka siklus informasi yang dikunci pada salinan tetap (*immutable snapshot*) versi laporan aktivitas gunung api. Cakupan penerimaan dihitung independen per KK dari bukti nyata (aplikasi, kunjungan relawan, radio, atau formulir kertas); pesan siaran tidak pernah dihitung otomatis sebagai konfirmasi.
-   - **Registri Individu Tanpa Akun & Prioritas Fungsional:** Pengurus RT mendata anggota keluarga secara individual meskipun yang bersangkutan tidak memegang ponsel atau akun. Urutan prioritas bantuan dihitung deterministik dari kebutuhan fungsional yang belum terpenuhi (`mobility_support`, `assistive_device`, `escort`, `transport`, `medication_continuity`, dll.) disertai alasan (*reason tags*) dan jejak audit *override* koordinator.
-   - **Akuntabilitas Keberadaan (*Whereabouts*):** Membedakan laporan mandiri warga (*self-report*) dari verifikasi fisik petugas posko (`VERIFIED_SHELTER`, `VERIFIED_ASSEMBLY`, `VERIFIED_DEPARTED`), mencegah satu warga memiliki dua *active stay* sekaligus, serta memisahkan pengunjung luar desa (*unlisted visitors*) dari daftar target warga.
-
-2. **Rute Koridor Evakuasi Adaptif**
-   - Menghitung rute koridor jalan kaki/evakuasi terarah menuju posko terdekat menggunakan algoritma Dijkstra bertingkat: prioritas koridor aktif **<= 500 m**, fallback **<= 800 m**, atau mengembalikan status jujur **`NO_ROUTE`** bila seluruh jalur terverifikasi tertutup.
-   - Relawan dapat melaporkan hambatan/penutupan ruas jalan dari lapangan; status penutupan baru aktif setelah diverifikasi koordinator (*Compare-And-Swap* / revisi graf), lalu menyebar melalui *Server-Sent Events* (SSE) dan sinkronisasi klien. Pada tahap rilis saat ini, graf lokal memakai data sintetis berlabel `SIMULASI`.
-
-3. **Ketahanan Operasi Offline & Estafet QR `JAGA2`**
-   - Seluruh mutasi lapangan dikemas sebagai amplop **`JAGA2`** berkanonikalisasi *strict* RFC 8785 (JCS) dan ditandatangani di perangkat memakai kunci **Ed25519** yang terikat pada *Offline Capability Lease* berbatas waktu dari server.
-   - **Durable Outbox SQLite & QR Relay:** Saat internet mati, event tersimpan atomik di SQLite lokal (`drift`) dan tetap aman meski aplikasi ditutup paksa. Relawan di posko tanpa sinyal dapat menampilkan paket `JAGA2` sebagai **QR Code** untuk dipindai ponsel kurir yang menuju area bersinyal. Server memverifikasi tanda tangan dan *grant* aktor asli secara idempoten (*exact-once*, tanpa *Last-Write-Wins* diam-diam), lalu mengarahkan benturan observasi atau transkripsi formulir kertas ke antrean **`review_cases`**.
-
-4. **Kontinuitas Fase Bencana, Laporan Agregat & Isolasi Latihan (`Drill`)**
-   - Mengelola transisi fase **Kesiapsiagaan -> Tanggap Darurat -> Pemulihan (*Recovery*)**: permintaan bantuan yang belum selesai saat operasi ditutup otomatis dibawa (*carry-over*) ke antrean pemulihan beserta penugasan dan evaluasi akhir, ditambah fitur ekspor/pratinjau CSV teragregasi (`reporting.rs`).
-   - **Mode `drill` Terisolasi Penuh:** Latihan warga/relawan menggunakan ruang penyimpanan, *cursor* sinkronisasi, dan hitungan okupansi terpisah sehingga tidak pernah mencemari data operasional nyata.
-
-### Matriks Peran Pengguna (*Server-Enforced Scope*)
-
-| Peran | Hak Akses & Ruang Lingkup |
-|---|---|
-| **Pengunjung Publik (Tanpa Login)** | Melihat katalog gunung api, status & laporan VAR MAGMA, peta KRB & posko publik, rute koridor publik (GPS opsional / titik awal manual), serta panduan resmi kesiapsiagaan. |
-| **Warga** | Mengonfirmasi penerimaan informasi bagi KK sendiri, memperbarui keberadaan mandiri & kebutuhan fungsional anggota keluarga, mengajukan permintaan bantuan. |
-| **Relawan** | Mengakses hanya tugas aktif dan resource yang tercakup dalam *scoped grant* (per mode, area RT, posko, operasi, dan kapabilitas seperti `verify_whereabouts`, `transcribe_paper`, `contingency_record`). |
-| **Koordinator RT** | Mengelola daftar warga, verifikasi kebutuhan, dan penyelesaian *review case* terbatas pada area RT miliknya sendiri (`member.area_id`). |
-| **Koordinator Desa** | Memiliki wewenang lintas RT dalam komunitas untuk membuka siklus informasi & operasi evakuasi, verifikasi penutupan jalan, menerbitkan *grant*, dan transisi fase pemulihan. |
+- **https://jaga.mulaipullih.my.id**
 
 ---
 
-## 3. Pemanfaatan API MAGMA
+## Mengapa JAGA Dibuat?
 
-Integrasi dengan **PVMBG MAGMA Open API v2** dan layanan peta geologi publik dijalankan dari `services/backend/src/magma/live.rs` sesuai ketentuan teknis panitia (lihat rincian lengkap di [docs/MAGMA_MAPPING.md](docs/MAGMA_MAPPING.md)):
+Saat status gunung api naik ke **Siaga (Level III)** atau **Awas (Level IV)**, informasi resmi sebenarnya sudah dirilis oleh pemerintah. Namun di lapangan, pengurus RT, relawan, dan warga sering menghadapi kendala nyata:
 
-| Komponen | Endpoint Resmi (`https://vsi.esdm.go.id/data`) | Implementasi & Pengamanan di JAGA |
-|---|---|---|
-| **Autentikasi Stakeholder** | `POST /api/login/stakeholder` | Berjalan 100% di sisi server (kredensial tidak pernah masuk ke APK atau git). Token dienkripsi **ChaCha20-Poly1305 AEAD** di PostgreSQL (`upstream_token_state`), *cooldown* maks. **1 login berhasil/jam** & *budget* maks. **10 percobaan gagal/jam**. |
-| **Katalog & Status Gunung Api** | `GET /api/v2/volcano/list` & `GET /api/v2/volcano/list/status` | Menyinkronkan `ga_code`, nama, koordinat WGS84 tervalidasi, dan status resmi `1..4` -> `Level I (Normal)` s.d. `Level IV (Awas)` secara verbatim. Dijaga *atomic quota gate* di database (**60 req/menit & 5.000 req/hari**) + *cache* server (`TTL >= 180s`). |
-| **Laporan Aktivitas (VAR)** | `GET /api/v2/volcano/var` & `GET /api/v2/volcano/var/{code}` | Menyimpan `noticenumber`, tanggal, visual, kegempaan, serta `rekomendasi` resmi apa adanya ke `report_versions` dengan *content hash* SHA-256 sebagai dasar pembukaan siklus informasi. |
-| **Peta Bahaya (WMS) & Cek Titik** | `GET /api/public/geohazard/map-layer/wms` & `GET /api/public/geohazard/my-location` | Mendukung overlay peta kawasan rawan bencana ruang kerja `pmbgi` (`pmbgi:KRB_GA_2023_KSP`, `pmbgi:ga_rek`, dll.) serta pemeriksaan koordinat lokasi. |
-
-- **Status Kesegaran Data (*Freshness*):** Setiap respons menyertakan `mode` (`live` | `fixture`) dan `freshness` (`live` | `cached` | `stale` | `unavailable`). Bila upstream terkena batas kuota atau pembatasan jaringan/WAF, sistem menyajikan salinan terakhir berlabel `stale` atau menjalankan mode simulasi deterministik (`MAGMA_MODE=fixture`) secara transparan.
+1. **Pesan grup tidak menjamin semua warga tahu.** Broadcast di grup percakapan sering tenggelam, sehingga pengurus RT tidak tahu keluarga mana yang sudah membaca arahan dan mana yang belum tersampaikan.
+2. **Warga rentan sering terlewat.** Lansia, penyandang disabilitas, ibu hamil, atau warga tanpa ponsel sering tertinggal jika aplikasi mewajibkan setiap orang membuat akun sendiri.
+3. **Sinyal mati saat kondisi genting.** Pencatatan manual di kertas pada beberapa posko berisiko membuat satu warga tercatat ganda atau anggota keluarga terpisah sulit dilacak.
+4. **Jalan desa tertutup dan bantuan tercecer.** Jalur evakuasi bisa mendadak tertutup material atau pohon tumbang, sementara permintaan bantuan yang belum selesai saat evakuasi sering hilang begitu masa tanggap darurat berakhir.
 
 ---
 
-## 4. Teknologi yang Digunakan
+## Cara Kerja JAGA di Tiga Fase Bencana
 
-- **Mobile Client (`apps/mobile`):** Flutter 3 / Dart 3 (`sdk >=3.10.0 <4.0.0`), `flutter_riverpod`, `go_router`, `dio` (HTTP + SSE client), `drift` & `drift_flutter` (SQLite *outbox* & proyeksi terlingkup), `flutter_secure_storage`, `cryptography` & `crypto` (Ed25519 `JAGA2` & SHA-256), `qr_flutter` & `mobile_scanner`, `flutter_map`, `latlong2`, `geolocator`, `share_plus`, `url_launcher`.
-- **Backend API (`services/backend`):** Rust (`axum 0.8`, `tokio`, `sqlx 0.8`, `reqwest 0.12`, `tower-http`, `tracing`, `argon2`, `ed25519-dalek`, `chacha20poly1305`, `sha2`).
-- **Database:** PostgreSQL 16 dengan pemisahan peran DDL (`jaga_migrator`) dan DML runtime (`jaga_runtime`), transaksi penomoran *change-log cursor* per komunitas+mode, serta *advisory/row lock* untuk konkurensi.
-- **Deployment, Keamanan & CI/CD:** Docker multi-stage build non-root (`read_only` rootfs, `cap_drop: ALL`, `infra/docker-compose.prod.yml` & `infra/docker-compose.edge.yml`), TLS reverse proxy Caddy/Nginx (`infra/proxy/`), serta GitHub Actions (`cargo fmt`, `cargo clippy`, `cargo audit`, `cargo deny`, 79+ *integration tests*, *container smoke test*, dan uji `pg_dump`/`pg_restore` terisolasi via `scripts/backup_restore_verify.sh`).
-- Inventaris lengkap versi terkunci dan lisensi pihak ketiga tersedia di [docs/LICENSES.md](docs/LICENSES.md).
+JAGA mendampingi komunitas secara utuh dalam tiga tahap: **sebelum kejadian**, **saat kejadian**, dan **sesudah kejadian**.
+
+### 1. Sebelum Kejadian (Kesiapsiagaan)
+
+Tahap ini membantu warga dan pengurus lingkungan bersiap sebelum keadaan darurat terjadi:
+
+- **Pantau status resmi tanpa login:** Siapa saja bisa melihat daftar gunung api, level aktivitas resmi (`Level I Normal` sampai `Level IV Awas`), laporan aktivitas terbaru dari MAGMA Indonesia (PVMBG), peta kawasan rawan bencana, letak posko, serta panduan kesiapsiagaan.
+- **Pendataan warga termasuk yang tanpa ponsel:** Pengurus RT bisa mendata anggota keluarga satu per satu beserta kebutuhan khususnya (seperti bantuan mobilitas, alat bantu, pendamping, transportasi, atau obat rutin). Warga yang tidak memiliki ponsel tetap tercatat dan bisa diprioritaskan.
+- **Latihan evakuasi terpisah (`Mode Latihan`):** Desa atau RT bisa mengadakan simulasi atau latihan bencana menggunakan ruang data terpisah, sehingga catatan latihan tidak akan tercampur dengan data kejadian nyata.
+
+### 2. Saat Kejadian (Tanggap Darurat & Evakuasi)
+
+Saat pengurus desa membuka operasi evakuasi berdasarkan arahan pihak berwenang, JAGA membantu koordinasi lapangan dengan cepat dan rapi:
+
+- **Memastikan informasi benar-benar sampai ke setiap keluarga:** Konfirmasi penerimaan informasi dihitung per Kepala Keluarga (KK) melalui aplikasi warga, kunjungan relawan, radio, atau formulir kertas, bukan dari sekadar pesan siaran.
+- **Menentukan prioritas bantuan secara jelas:** Sistem mengurutkan kebutuhan bantuan warga berdasarkan kondisi dan kebutuhan fungsional yang belum terpenuhi, lengkap dengan alasan dan catatan perubahan jika koordinator melakukan penyesuaian.
+- **Rute jalur evakuasi ke posko terdekat:** Warga dan relawan bisa melihat rute koridor menuju posko. Jika ada jalan yang tertutup, relawan dapat melaporkannya dari lapangan. Setelah diverifikasi oleh koordinator, rute di aplikasi otomatis diperbarui ke jalur alternatif atau secara jujur menampilkan bahwa rute belum tersedia jika semua jalur tertutup. *(Pada tahap rilis saat ini, peta rute koridor masih memakai data simulasi bertanda `SIMULASI`.)*
+- **Pencatatan posko dan keberadaan warga:** Membedakan laporan mandiri warga dari pengecekan langsung oleh petugas posko, sehingga satu warga tidak tercatat aktif di dua posko sekaligus.
+- **Tetap berjalan tanpa internet (Offline + Estafet QR Code):** Saat sinyal seluler mati, semua catatan tersimpan aman di memori ponsel dan tidak hilang meskipun aplikasi ditutup. Relawan di posko tanpa sinyal dapat menampilkan data catatannya sebagai **QR Code** agar dipindai ponsel relawan lain yang bergerak menuju area bersinyal.
+
+### 3. Sesudah Kejadian (Pemulihan)
+
+Ketika masa tanggap darurat mereda, pekerjaan di lapangan belum selesai. JAGA memastikan proses pemulihan tetap tertib:
+
+- **Peralihan fase sesuai arahan berwenang:** Status operasi hanya berpindah ke fase pemulihan berdasarkan keputusan pihak berwenang, bukan otomatis berubah hanya karena status gunung api turun.
+- **Bantuan yang belum selesai tidak hilang:** Permintaan bantuan warga yang belum tertangani saat evakuasi otomatis terbawa ke daftar tindak lanjut di fase pemulihan.
+- **Kepulangan warga dicatat terpisah dari tuntasnya pemulihan:** Warga yang sudah pulang ke rumah tetap tercatat terpisah dari status penyelesaian bantuan atau evaluasi kerusakan, ditambah fitur pratinjau dan ekspor laporan desa/RT.
 
 ---
 
-## 5. Petunjuk Instalasi dan Penggunaan
+## Siapa Saja yang Bisa Menggunakan?
+
+- **Publik / Tamu (Tanpa Login):** Melihat status gunung api, laporan MAGMA Indonesia (PVMBG), peta posko, rute evakuasi publik, dan panduan resmi.
+- **Warga:** Mengonfirmasi penerimaan arahan untuk keluarganya, melaporkan keberadaan mandiri, memperbarui kebutuhan khusus keluarga, dan mengirim permintaan bantuan.
+- **Relawan:** Melihat tugas di wilayah tugasnya, mencatat kedatangan warga di posko, melaporkan jalan tertutup, memindahkan data offline lewat QR Code, dan menyalin catatan kertas ke sistem.
+- **Koordinator RT:** Mengelola daftar warga di RT miliknya, memverifikasi kebutuhan warga, dan memeriksa catatan yang bentrok.
+- **Koordinator Desa:** Membuka siklus informasi dan operasi evakuasi, memverifikasi laporan penutupan jalan, mengatur hak akses relawan, mengelola transisi ke fase pemulihan, dan mengunduh rekap laporan.
+
+---
+
+## Penjelasan Teknis Singkat
+
+Di balik tampilan yang sederhana untuk warga, JAGA dibangun dengan arsitektur berikut:
+
+- **Aplikasi Mobile (`apps/mobile`):** Dibangun menggunakan **Flutter** dan **Dart** dengan penyimpanan lokal **SQLite (`drift`)** agar semua aksi lapangan masuk ke antrean *outbox* secara atomik saat offline. Setiap paket data offline (`JAGA2`) disusun dengan kanonikalisasi RFC 8785 (JCS) dan ditandatangani di perangkat memakai **Ed25519** yang terikat pada *lease* berbatas waktu, lalu disinkronkan melalui **REST + Server-Sent Events (SSE)** saat foreground atau lewat **QR Relay**. Peta menggunakan **`flutter_map`** dan perhitungan rute koridor memakai algoritma **Dijkstra** bertingkat (`<= 500 m`, fallback `<= 800 m`, atau `NO_ROUTE`).
+- **Backend API (`services/backend`):** Dibangun menggunakan **Rust (`axum`, `sqlx`)** dan **PostgreSQL 16** dengan pemisahan hak akses database (`jaga_migrator` untuk skema dan `jaga_runtime` untuk operasi harian), pemrosesan event idempoten (*exact-once*) tanpa menimpa data diam-diam, serta antrean `review_cases` jika ada data bentrok dari dua posko.
+- **Integrasi MAGMA Indonesia (PVMBG):** Koneksi ke `https://vsi.esdm.go.id/data` berjalan **100% di sisi server** (kredensial tidak pernah masuk ke aplikasi Android maupun repositori Git). Token login dienkripsi dengan **ChaCha20-Poly1305 AEAD** di database, dilindungi pembatas kuota atomik (**maks. 1 login/jam**, **60 req/menit**, **5.000 req/hari**), cache server, serta status kesegaran data (`live`, `cached`, `stale`, atau `unavailable`) yang ditampilkan jujur ke pengguna.
+- **Keamanan & Pengujian:** Container Docker multi-stage non-root (`read_only` rootfs), reverse proxy TLS (Caddy/Nginx), serta pipeline GitHub Actions (`cargo fmt`, `cargo clippy`, `cargo audit`, `cargo deny`, 79+ integration test backend, pengujian Flutter, dan verifikasi `pg_dump`/`pg_restore`).
+
+---
+
+## Cara Menjalankan Proyek (Untuk Pengembang)
 
 ### Prasyarat
 - Docker dan Docker Compose
-- Toolchain Rust stabil (`rustc` & `cargo`)
-- Flutter SDK (`>= 3.10`) dan Android SDK / Android Emulator (atau perangkat Android)
+- Rust toolchain stabil (`rustc` dan `cargo`)
+- Flutter SDK (`>= 3.10`) dan Android SDK / Android Emulator
 
-### Menjalankan Database & Backend (Mode Fixture Deterministik)
+### 1. Menjalankan Database & Backend (Mode Latihan / Fixture)
 
 ```bash
 # 1. Clone repository
 git clone https://github.com/Elnathz/JagaMobileApp.git
 cd JagaMobileApp
 
-# 2. Salin environment contoh (bawaan: MAGMA_MODE=fixture, aman tanpa kredensial live)
+# 2. Salin konfigurasi contoh (bawaan: MAGMA_MODE=fixture, aman tanpa kredensial live)
 cp .env.example .env
 
 # 3. Jalankan PostgreSQL 16 lokal
 docker compose -p jaga-dev up -d db
 
 # 4. Jalankan migrasi & isi data simulasi deterministik
-#    (12 KK, 24 warga sintetis, 16 target operasi, 2 posko, graf rute A-B-D / A-C-D)
 cd services/backend
 cargo run --locked --bin seed
 
@@ -104,10 +108,9 @@ cargo run --locked --bin seed
 cargo run --locked --bin jaga_backend
 ```
 
-Verifikasi kesiapan backend dengan `curl -fsS http://127.0.0.1:18081/health` dan `curl -fsS http://127.0.0.1:18081/ready`.  
-*(Untuk mengaktifkan `MAGMA_MODE=live`, lengkapi `MAGMA_APP_ID`, `MAGMA_SECRET_KEY`, `MAGMA_LIVE_MAPPING_VERIFIED=true`, `LEASE_SIGNING_KEY_ID`, dan `LEASE_SIGNING_KEY_HEX` di berkas `.env` lokal sesuai [docs/MAGMA_MAPPING.md](docs/MAGMA_MAPPING.md). Jangan pernah commit berkas `.env`.)*
+Cek kesiapan server lewat `curl -fsS http://127.0.0.1:18081/health` dan `curl -fsS http://127.0.0.1:18081/ready`. Untuk menghubungkan ke API MAGMA secara langsung (`MAGMA_MODE=live`), lengkapi `MAGMA_APP_ID`, `MAGMA_SECRET_KEY`, `MAGMA_LIVE_MAPPING_VERIFIED=true`, `LEASE_SIGNING_KEY_ID`, dan `LEASE_SIGNING_KEY_HEX` di file `.env` lokal sesuai [docs/MAGMA_MAPPING.md](docs/MAGMA_MAPPING.md).
 
-### Menjalankan Aplikasi Flutter / Build APK
+### 2. Menjalankan Aplikasi Android (Flutter)
 
 ```bash
 cd apps/mobile
@@ -116,41 +119,40 @@ flutter pub get
 # Jalankan di Android Emulator (10.0.2.2 mengarah ke localhost komputer induk)
 flutter run --dart-define=API_URL=http://10.0.2.2:18081
 
-# Build APK rilis (pada build release, API_URL wajib memakai https://)
+# Build APK rilis (build release wajib memakai https://)
 flutter build apk --release --dart-define=API_URL=https://<domain-server-jaga>
 ```
 
-> Jika `--dart-define=API_URL` tidak diisi, aplikasi berjalan dalam mode pratinjau lokal (`FakeJagaRepository`, berlabel `SIMULASI`).
+Jika `--dart-define=API_URL` tidak diisi, aplikasi berjalan dalam mode pratinjau lokal (`FakeJagaRepository`, berlabel `SIMULASI`).
 
-### Akun Simulasi (*Seed Accounts*)
+### 3. Akun Percobaan (`seed`)
 
-Program `seed` menyediakan akun percobaan berikut dengan kata sandi awal **`JagaDemo2026!Simulasi`**:
+Perintah `seed` membuat akun percobaan berikut dengan kata sandi awal **`JagaDemo2026!Simulasi`**:
 
-| Peran | Username | Cakupan Wilayah | Skenario Uji |
+| Peran | Username | Wilayah | Kegunaan Uji |
 |---|---|---|---|
-| **Publik / Tamu** | *(Tanpa Login)* | Data publik | Katalog gunung api, laporan VAR, peta posko, rute koridor `500m`/`800m`, panduan resmi. |
-| **Koordinator Desa** | `koordinator_demo` | Seluruh Komunitas (`RT 01` & `RT 03`) | Dashboard siklus `7/12` KK, operasi `16` target, verifikasi jalan tertutup, resolusi *review case*, fase *recovery*, CSV export. |
-| **Koordinator RT** | `rt01_first_login_demo` | Khusus `RT 01` | Alur wajib ganti kata sandi login pertama dan isolasi akses antar-RT. |
-| **Relawan** | `relawan_demo` | `RT 01` (*Scoped Grant*) | *Rapid check-in* offline, ketahanan SQLite saat *force-close*, QR relay `JAGA2`, lapor jalan tutup, transkripsi kertas. |
-| **Warga** | `warga_demo` | Keluarga sendiri (`RT 01`) | Konfirmasi penerimaan informasi KK, laporan keberadaan mandiri, kebutuhan fungsional, permintaan bantuan. |
+| **Publik / Tamu** | *(Tanpa Login)* | Data publik | Katalog gunung api, laporan VAR, peta posko, rute koridor, panduan resmi. |
+| **Koordinator Desa** | `koordinator_demo` | Seluruh Komunitas (`RT 01` & `RT 03`) | Pantau siklus `7/12` KK, operasi `16` target, verifikasi jalan tutup, selesaikan review case, fase pemulihan, ekspor CSV. |
+| **Koordinator RT** | `rt01_first_login_demo` | Khusus `RT 01` | Alur wajib ganti kata sandi saat login pertama dan pembatasan akses antar-RT. |
+| **Relawan** | `relawan_demo` | `RT 01` | Check-in offline, ketahanan SQLite saat aplikasi ditutup paksa, QR relay `JAGA2`, lapor jalan tutup, salin formulir kertas. |
+| **Warga** | `warga_demo` | Keluarga sendiri (`RT 01`) | Konfirmasi penerimaan info KK, laporan keberadaan mandiri, kebutuhan khusus keluarga, permintaan bantuan. |
 
 ---
 
-## 6. Struktur Repository & Dokumen Rujukan
+## Struktur Folder & Dokumentasi Lengkap
 
 ```text
 JagaMobileApp/
 ├── apps/mobile/          # Aplikasi Flutter Android (UI, Drift SQLite, JAGA2 crypto, SSE client)
-├── services/backend/     # Peladen Rust (Axum, SQLx migrations, MAGMA adapter, 79+ integration tests)
+├── services/backend/     # Server Rust (Axum, SQLx migrations, MAGMA adapter, 79+ integration tests)
 ├── contracts/            # Kontrak API OpenAPI (contracts/openapi.yaml)
-├── infra/                # Compose produksi/edge, role DB (db_roles.sql), template env & Caddy/Nginx TLS
-├── scripts/              # Preflight VPS, deploy/rollback, dan backup_restore_verify.sh
-├── fixtures/             # Vektor uji golden JAGA2 & fixture deterministik
-└── docs/                 # Dokumentasi arsitektur, kontrak, keamanan, dan pengujian
+├── infra/                # Konfigurasi Docker produksi/edge, role DB, template env & Caddy/Nginx TLS
+├── scripts/              # Script preflight VPS, deploy/rollback, dan backup_restore_verify.sh
+├── fixtures/             # Vektor uji golden JAGA2 & data simulasi deterministik
+└── docs/                 # Dokumentasi produk, arsitektur, keamanan, dan pengujian
 ```
 
-### Indeks Dokumentasi Utama
-- **Produk & Arsitektur:** [docs/PRD.md](docs/PRD.md) · [docs/TDD.md](docs/TDD.md) · [docs/FLOWCHART.md](docs/FLOWCHART.md) · [docs/ROUTING_LIFECYCLE_CONTRACT.md](docs/ROUTING_LIFECYCLE_CONTRACT.md)
-- **Integrasi MAGMA & Kontrak API:** [docs/MAGMA_MAPPING.md](docs/MAGMA_MAPPING.md) · [contracts/openapi.yaml](contracts/openapi.yaml)
-- **Deployment, HTTPS & Keamanan:** [docs/ARCHITECTURE_DEPLOYMENT.md](docs/ARCHITECTURE_DEPLOYMENT.md) · [docs/RELEASE_AND_ROLLBACK.md](docs/RELEASE_AND_ROLLBACK.md) · [docs/HTTPS_PROXY_RUNBOOK.md](docs/HTTPS_PROXY_RUNBOOK.md) · [docs/VPS_PREFLIGHT.md](docs/VPS_PREFLIGHT.md)
-- **Pengujian, Lisensi & Kepatuhan:** [docs/TEST_PLAN.md](docs/TEST_PLAN.md) · [docs/LICENSES.md](docs/LICENSES.md) · [docs/AI_USAGE.md](docs/AI_USAGE.md) · [docs/RULEBOOK.md](docs/RULEBOOK.md)
+- **Produk & Alur:** [docs/PRD.md](docs/PRD.md) · [docs/TDD.md](docs/TDD.md) · [docs/FLOWCHART.md](docs/FLOWCHART.md) · [docs/ROUTING_LIFECYCLE_CONTRACT.md](docs/ROUTING_LIFECYCLE_CONTRACT.md)
+- **Integrasi MAGMA & API:** [docs/MAGMA_MAPPING.md](docs/MAGMA_MAPPING.md) · [contracts/openapi.yaml](contracts/openapi.yaml)
+- **Deployment & Keamanan:** [docs/ARCHITECTURE_DEPLOYMENT.md](docs/ARCHITECTURE_DEPLOYMENT.md) · [docs/RELEASE_AND_ROLLBACK.md](docs/RELEASE_AND_ROLLBACK.md) · [docs/HTTPS_PROXY_RUNBOOK.md](docs/HTTPS_PROXY_RUNBOOK.md) · [docs/VPS_PREFLIGHT.md](docs/VPS_PREFLIGHT.md)
+- **Pengujian & Kepatuhan:** [docs/TEST_PLAN.md](docs/TEST_PLAN.md) · [docs/LICENSES.md](docs/LICENSES.md) · [docs/AI_USAGE.md](docs/AI_USAGE.md) · [docs/RULEBOOK.md](docs/RULEBOOK.md)

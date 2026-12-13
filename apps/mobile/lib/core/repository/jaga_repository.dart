@@ -176,6 +176,26 @@ abstract interface class JagaRepository {
     MapContingencyCommand command,
   );
 
+  // --- Coordinator Aggregate Reporting & CSV Import (WBS 4.06 / 4.10) ---
+  bool get supportsReporting => false;
+  Future<AppResult<AggregateExportView>> fetchAggregateExport({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  });
+  Future<AppResult<String>> exportAggregateCsv({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  });
+  Future<AppResult<CsvImportPreviewView>> previewCsvImport({
+    required String csvContent,
+    AppMode mode = AppMode.operational,
+  });
+  Future<AppResult<CsvImportCommitResult>> commitCsvImport({
+    required String csvContent,
+    required String idempotencyKey,
+    AppMode mode = AppMode.operational,
+  });
+
   // --- Map & Geohazard KRB Proxy ---
   String? get krbWmsProxyBaseUrl;
   Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
