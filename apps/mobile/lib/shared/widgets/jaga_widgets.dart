@@ -66,6 +66,51 @@ class JagaSimulationBanner extends StatelessWidget {
   );
 }
 
+/// Permanent isolated drill banner across all authenticated surfaces when
+/// drill mode is active (`WBS 3.15 / UI47 / FR24`).
+class JagaDrillBanner extends StatelessWidget {
+  const JagaDrillBanner({super.key, this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    return Semantics(
+      liveRegion: true,
+      label:
+          'SIMULASI LATIHAN. Mode latihan terisolasi dari operasi nyata dan tidak mengirim peringatan darurat.',
+      child: Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: compact ? 8 : 10,
+        ),
+        decoration: BoxDecoration(
+          color: c.warningTint,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: c.warningText.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.science_outlined, size: 18, color: c.warningText),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'SIMULASI LATIHAN · Terpisah dari operasi nyata dan tanpa siaran darurat.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: c.warningText,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Cleans internal fixture/placeholder labels into honest plain Indonesian
 /// without fabricating official authority or verified field claims. Official
 /// live PVMBG/MAGMA source attributions are preserved verbatim.

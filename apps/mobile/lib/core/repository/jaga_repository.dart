@@ -36,8 +36,10 @@ abstract interface class JagaRepository {
   // --- Scoped Community & Evacuation Projections ---
   Stream<CycleView?> watchActiveCycle();
   Stream<OperationView?> watchActiveOperation();
+  Stream<List<AreaView>> watchAreas();
   Stream<List<HouseholdView>> watchHouseholds();
   Stream<List<ResidentView>> watchResidents();
+  Stream<List<ManagedAccountView>> watchManagedAccounts();
   Stream<List<TaskView>> watchTasks(TaskFilter filter);
   Stream<List<HelpRequestView>> watchHelpRequests();
   Stream<DashboardView> watchDashboard();
@@ -73,6 +75,7 @@ abstract interface class JagaRepository {
   );
 
   // --- Online-Only Admin Mutations ---
+  bool get supportsRosterAccountAdmin;
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command);
 
   // --- Corridor Road Reports & Verification (v0.6 / WBS 3.19) ---
@@ -89,6 +92,16 @@ abstract interface class JagaRepository {
   Future<AppResult<String>> exportQr(String eventId);
   Future<AppResult<QrPreview>> inspectQr(String rawEnvelope);
   Future<AppResult<RelayReceipt>> importQr(QrPreview preview);
+
+  // --- Shift & Device Handover (WBS 3.15 / UI46 / FR29) ---
+  bool get supportsHandovers => false;
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode);
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  );
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  );
 
   void dispose();
 }

@@ -71,8 +71,18 @@ class AppController extends ChangeNotifier {
   bool _inGuestView = false;
   bool _passwordChangedLocally = false;
   int _adminSeq = 0;
+  static const _handoverUuid = Uuid();
   String? _lastError;
   SyncRunResult? _lastSyncResult;
+  LocalNotificationPermission _notificationPermission =
+      LocalNotificationPermission.notRequested;
+  bool _foregroundReminderEnabled = true;
+  bool _soundFeedbackEnabled = true;
+  bool _vibrationFeedbackEnabled = true;
+  String? _localNotificationPreview;
+  List<HandoverRecordView> _handovers = const <HandoverRecordView>[];
+  StreamSubscription<List<HandoverRecordView>>? _handoverSub;
+  AppMode? _boundHandoverMode;
 
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
@@ -82,8 +92,10 @@ class AppController extends ChangeNotifier {
   List<SiteView> _sites = const <SiteView>[];
   CycleView? _activeCycle;
   OperationView? _activeOperation;
+  List<AreaView> _areas = const <AreaView>[];
   List<HouseholdView> _households = const <HouseholdView>[];
   List<ResidentView> _residents = const <ResidentView>[];
+  List<ManagedAccountView> _managedAccounts = const <ManagedAccountView>[];
   List<TaskView> _tasks = const <TaskView>[];
   List<HelpRequestView> _helpRequests = const <HelpRequestView>[];
   DashboardView _dashboard = const DashboardView(
@@ -147,8 +159,15 @@ class AppController extends ChangeNotifier {
   List<SiteView> get publicSites => _sites;
   CycleView? get activeCycle => _activeCycle;
   OperationView? get activeOperation => _activeOperation;
+  List<AreaView> get scopedAreas => _areas;
   List<HouseholdView> get households => _households;
   List<ResidentView> get scopedResidents => _residents;
+  List<ManagedAccountView> get managedAccounts => _managedAccounts;
+  bool get supportsRosterAccountAdmin => repository.supportsRosterAccountAdmin;
+  bool get canIssueGrants =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.capabilities.contains('issue_grants'));
   List<TaskView> get scopedTasks => _tasks;
   List<HelpRequestView> get scopedHelpRequests => _helpRequests;
   DashboardView get dashboard => _dashboard;
@@ -226,6 +245,38 @@ class AppController extends ChangeNotifier {
   int get pendingCount => _syncView.pendingCount + _syncView.relayedCount;
 
   AppMode get activeAppMode => _isDrillMode ? AppMode.drill : _session.appMode;
+
+  bool get supportsHandovers => repository.supportsHandovers;
+  List<HandoverRecordView> get scopedHandovers => _handovers;
+  int get unresolvedHandoverWorkCount =>
+      _helpRequests
+          .where((r) => r.status != 'RESOLVED' && r.status != 'CLOSED')
+          .length +
+      _tasks
+          .where((t) => t.status != 'VERIFIED' && t.status != 'CANCELLED')
+          .length;
+
+  bool get canManageHandover =>
+      !isPrivateScopeLocked &&
+      !mustChangePassword &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko ||
+          _session.role == UserRole.relawan);
+
+  bool get canAcknowledgeHandover =>
+      !isPrivateScopeLocked &&
+      !mustChangePassword &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko);
+
+  LocalNotificationPermission get notificationPermission =>
+      _notificationPermission;
+  bool get foregroundReminderEnabled => _foregroundReminderEnabled;
+  bool get soundFeedbackEnabled => _soundFeedbackEnabled;
+  bool get vibrationFeedbackEnabled => _vibrationFeedbackEnabled;
+  String? get localNotificationPreview => _localNotificationPreview;
 
   ReportAckContext? acknowledgementContextFor(ReportVersionView report) =>
       _acknowledgementContext(report.id, report.dataMode);
@@ -323,6 +374,7 @@ class AppController extends ChangeNotifier {
         unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       }
       _rebindRoadStreamsIfNeeded();
+      _rebindHandoverStreamIfNeeded();
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -337,8 +389,13 @@ class AppController extends ChangeNotifier {
       repository.watchActiveOperation(),
       (value) => _activeOperation = value,
     );
+    listen(repository.watchAreas(), (value) => _areas = value);
     listen(repository.watchHouseholds(), (value) => _households = value);
     listen(repository.watchResidents(), (value) => _residents = value);
+    listen(
+      repository.watchManagedAccounts(),
+      (value) => _managedAccounts = value,
+    );
     listen(
       repository.watchTasks(const TaskFilter(onlyAssignedToMe: false)),
       (value) => _tasks = value,
@@ -348,6 +405,7 @@ class AppController extends ChangeNotifier {
     listen(repository.watchSync(), (value) => _syncView = value);
     listen(repository.watchInbox(), (value) => _inbox = value);
     _rebindRoadStreamsIfNeeded();
+    _rebindHandoverStreamIfNeeded();
   }
 
   void _rebindRoadStreamsIfNeeded() {
@@ -370,11 +428,25 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  void _rebindHandoverStreamIfNeeded() {
+    final targetMode = activeAppMode;
+    if (_boundHandoverMode == targetMode) return;
+    _boundHandoverMode = targetMode;
+    _handoverSub?.cancel();
+    _handoverSub = repository.watchHandovers(targetMode).listen((value) {
+      if (_boundHandoverMode == targetMode) {
+        _handovers = value;
+        notifyListeners();
+      }
+    });
+  }
+
   void enterGuestMode() {
     _inGuestView = true;
     _isDrillMode = false;
     _lastError = null;
     _rebindRoadStreamsIfNeeded();
+    _rebindHandoverStreamIfNeeded();
     notifyListeners();
   }
 
@@ -604,9 +676,52 @@ class AppController extends ChangeNotifier {
       _roadReportDrafts.clear();
       _loadedRoadDraftNamespace = null;
       _rebindRoadStreamsIfNeeded();
+      _rebindHandoverStreamIfNeeded();
       unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       notifyListeners();
     }
+  }
+
+  void setNotificationPermission(LocalNotificationPermission value) {
+    _notificationPermission = value;
+    _localNotificationPreview = null;
+    notifyListeners();
+  }
+
+  void setForegroundReminderEnabled(bool enabled) {
+    _foregroundReminderEnabled = enabled;
+    notifyListeners();
+  }
+
+  void setSoundFeedbackEnabled(bool enabled) {
+    _soundFeedbackEnabled = enabled;
+    notifyListeners();
+  }
+
+  void setVibrationFeedbackEnabled(bool enabled) {
+    _vibrationFeedbackEnabled = enabled;
+    notifyListeners();
+  }
+
+  void triggerLocalNotificationFeedback() {
+    if (_notificationPermission == LocalNotificationPermission.denied) {
+      _localNotificationPreview =
+          'Izin notifikasi perangkat ditolak. Pratinjau suara tidak diputar; pembaruan tetap dapat ditarik langsung saat aplikasi dibuka.';
+    } else if (!_foregroundReminderEnabled) {
+      _localNotificationPreview =
+          'Pengingat di dalam aplikasi sedang dimatikan. Pembaruan tetap muncul di Pusat Sinkronisasi dan Kotak Masuk.';
+    } else {
+      final modeText = _soundFeedbackEnabled && _vibrationFeedbackEnabled
+          ? 'suara dan getar lokal'
+          : _soundFeedbackEnabled
+          ? 'suara lokal'
+          : _vibrationFeedbackEnabled
+          ? 'getar lokal'
+          : 'tampilan tenang di layar';
+      _localNotificationPreview =
+          'Pratinjau umpan balik aktif ($modeText). Ini uji tampilan lokal, bukan alarm darurat atau pengiriman latar belakang seketika.';
+    }
+    notifyListeners();
   }
 
   /// Builds strictly sanitized public report text with zero PII (WBS 2.04 / FR07).
@@ -1056,6 +1171,342 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  /// WBS 3.03: Online RT area creation (Koordinator Desa only).
+  Future<AdminResult?> createArea({
+    required String name,
+    required String code,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Pengelolaan wilayah RT belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanName = name.trim();
+    final cleanCode = code.trim().toUpperCase();
+    if (cleanName.isEmpty || cleanCode.isEmpty) {
+      _lastError = 'Nama dan kode wilayah RT wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{'name': cleanName, 'code': cleanCode};
+    return _runAdmin(
+      action: 'CREATE_AREA',
+      logicalKey: jsonEncode(['CREATE_AREA', payload]),
+      payload: payload,
+      fallbackError: 'Gagal menambahkan wilayah RT.',
+    );
+  }
+
+  /// WBS 3.03 / UI29: Online household creation with provenance.
+  Future<AdminResult?> createHousehold({
+    required String areaId,
+    required String localCode,
+    String? rosterSource,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Penambahan rumah tangga belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanCode = localCode.trim().toUpperCase();
+    if (areaId.trim().isEmpty || cleanCode.isEmpty) {
+      _lastError = 'Wilayah RT dan nomor rumah tangga wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'area_id': areaId.trim(),
+      'local_code': cleanCode,
+      if (rosterSource != null && rosterSource.trim().isNotEmpty)
+        'roster_source': rosterSource.trim(),
+    };
+    return _runAdmin(
+      action: 'CREATE_HOUSEHOLD',
+      logicalKey: jsonEncode(['CREATE_HOUSEHOLD', payload]),
+      payload: payload,
+      fallbackError: 'Gagal menambahkan rumah tangga.',
+    );
+  }
+
+  /// WBS 3.03 / UI29: Soft-deactivate household (never deletes active snapshot).
+  Future<AdminResult?> deactivateHousehold({
+    required HouseholdView household,
+    required String reason,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Arsip rumah tangga belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      _lastError = 'Alasan penonaktifan keluarga wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'household_id': household.id,
+      'reason': cleanReason,
+    };
+    return _runAdmin(
+      action: 'DEACTIVATE_HOUSEHOLD',
+      logicalKey: jsonEncode([
+        'DEACTIVATE_HOUSEHOLD',
+        household.version,
+        payload,
+      ]),
+      expectedVersion: household.version,
+      payload: payload,
+      fallbackError: 'Gagal menonaktifkan keluarga.',
+    );
+  }
+
+  /// WBS 3.03 / UI36: Create resident without requiring app account.
+  Future<AdminResult?> createResident({
+    required String householdId,
+    required String displayName,
+    required String ageBand,
+    List<String> needCodes = const <String>[],
+    bool markAssessed = false,
+    String? assessedSource,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Pendaftaran warga baru belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanName = displayName.trim();
+    if (householdId.trim().isEmpty || cleanName.isEmpty) {
+      _lastError = 'Rumah tangga dan nama warga wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final sortedNeeds = List<String>.from(needCodes)..sort();
+    final payload = <String, dynamic>{
+      'household_id': householdId.trim(),
+      'display_name': cleanName,
+      if (ageBand.trim().isNotEmpty) 'age_band': ageBand.trim(),
+      'need_codes': sortedNeeds,
+      'mark_assessed': markAssessed,
+      if (assessedSource != null && assessedSource.trim().isNotEmpty)
+        'assessed_source': assessedSource.trim(),
+    };
+    return _runAdmin(
+      action: 'CREATE_RESIDENT',
+      logicalKey: jsonEncode(['CREATE_RESIDENT', payload]),
+      payload: payload,
+      fallbackError: 'Gagal menyimpan data warga baru.',
+    );
+  }
+
+  /// WBS 3.03 / UI29: Soft-deactivate resident (blocks active snapshot deletion).
+  Future<AdminResult?> deactivateResident({
+    required ResidentView resident,
+    required String reason,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError = 'Arsip warga belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      _lastError = 'Alasan penonaktifan warga wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'resident_id': resident.id,
+      'reason': cleanReason,
+    };
+    return _runAdmin(
+      action: 'DEACTIVATE_RESIDENT',
+      logicalKey: jsonEncode([
+        'DEACTIVATE_RESIDENT',
+        resident.version,
+        payload,
+      ]),
+      expectedVersion: resident.version,
+      payload: payload,
+      fallbackError: 'Gagal menonaktifkan warga.',
+    );
+  }
+
+  /// WBS 3.03 / UI30: Provision account with one-time initial password (never persisted).
+  Future<AdminResult?> createManagedAccount({
+    required String username,
+    required String initialPassword,
+    required String role,
+    String? areaId,
+    String? householdId,
+    String? residentId,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError = 'Pembuatan akun belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanUsername = username.trim().toLowerCase();
+    if (cleanUsername.length < 3 || initialPassword.length < 12) {
+      _lastError =
+          'Nama pengguna minimal 3 karakter dan sandi sementara minimal 12 karakter.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'username': cleanUsername,
+      'initial_password': initialPassword,
+      'role': role.trim().toLowerCase(),
+      if (areaId != null && areaId.trim().isNotEmpty) 'area_id': areaId.trim(),
+      if (householdId != null && householdId.trim().isNotEmpty)
+        'household_id': householdId.trim(),
+      if (residentId != null && residentId.trim().isNotEmpty)
+        'resident_id': residentId.trim(),
+    };
+    return _runAdmin(
+      action: 'CREATE_ACCOUNT',
+      logicalKey: jsonEncode([
+        'CREATE_ACCOUNT',
+        cleanUsername,
+        role,
+        areaId,
+        householdId,
+      ]),
+      payload: payload,
+      fallbackError: 'Gagal membuat akun baru.',
+    );
+  }
+
+  /// WBS 3.03 / UI30: Reset account temporary password (revokes sessions/devices).
+  Future<AdminResult?> resetManagedAccountPassword({
+    required ManagedAccountView account,
+    required String temporaryPassword,
+    String? reason,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError = 'Reset sandi belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    if (temporaryPassword.length < 12) {
+      _lastError = 'Sandi sementara baru wajib minimal 12 karakter.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'account_id': account.accountId,
+      'temporary_password': temporaryPassword,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    };
+    return _runAdmin(
+      action: 'RESET_ACCOUNT_PASSWORD',
+      logicalKey: jsonEncode([
+        'RESET_ACCOUNT_PASSWORD',
+        account.accountId,
+        account.scopeEpoch,
+      ]),
+      expectedVersion: account.scopeEpoch,
+      payload: payload,
+      fallbackError: 'Gagal mereset kata sandi akun.',
+    );
+  }
+
+  /// WBS 3.03 / UI30: Disable account and revoke sessions/devices/grants.
+  Future<AdminResult?> disableManagedAccount({
+    required ManagedAccountView account,
+    required String reason,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Penonaktifan akun belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) {
+      _lastError = 'Alasan penonaktifan akun wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'account_id': account.accountId,
+      'reason': cleanReason,
+    };
+    return _runAdmin(
+      action: 'DISABLE_ACCOUNT',
+      logicalKey: jsonEncode([
+        'DISABLE_ACCOUNT',
+        account.accountId,
+        account.scopeEpoch,
+        cleanReason,
+      ]),
+      expectedVersion: account.scopeEpoch,
+      payload: payload,
+      fallbackError: 'Gagal menonaktifkan akun.',
+    );
+  }
+
+  /// WBS 3.03 / UI30: Issue scoped staff grant with expiry.
+  Future<AdminResult?> issueStaffGrant({
+    required ManagedAccountView account,
+    required String capability,
+    required AppMode mode,
+    String? areaId,
+    String? siteId,
+    int expiryHours = 24,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Penerbitan izin staf belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'membership_id': account.membershipId,
+      'capability': capability,
+      'mode': mode.wireName,
+      'expiry_hours': expiryHours,
+      if (areaId != null && areaId.trim().isNotEmpty) 'area_id': areaId.trim(),
+      if (siteId != null && siteId.trim().isNotEmpty) 'site_id': siteId.trim(),
+    };
+    return _runAdmin(
+      action: 'ISSUE_GRANT',
+      logicalKey: jsonEncode(['ISSUE_GRANT', account.scopeEpoch, payload]),
+      expectedVersion: account.scopeEpoch,
+      payload: payload,
+      fallbackError: 'Gagal menerbitkan izin delegasi staf.',
+    );
+  }
+
+  /// WBS 3.03 / UI30: Revoke active staff grant and bump scope epoch.
+  Future<AdminResult?> revokeStaffGrant({
+    required ManagedAccountView account,
+    required StaffGrantView grant,
+    String? reason,
+  }) async {
+    if (!repository.supportsRosterAccountAdmin) {
+      _lastError =
+          'Pencabutan izin staf belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'grant_id': grant.id,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    };
+    return _runAdmin(
+      action: 'REVOKE_GRANT',
+      logicalKey: jsonEncode(['REVOKE_GRANT', account.scopeEpoch, grant.id]),
+      expectedVersion: account.scopeEpoch,
+      payload: payload,
+      fallbackError: 'Gagal mencabut izin delegasi.',
+    );
+  }
+
   /// WBS 2.15: Opens an evacuation operation online with explicit authority reference.
   /// Never triggered automatically by MAGMA status changes.
   Future<AdminResult?> openOperation({
@@ -1493,11 +1944,120 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.15 / UI46: Records a shift or lost-device handover with retry-safe UUID idempotency.
+  Future<HandoverRecordView?> createHandover({
+    required HandoverKind kind,
+    required String incomingRoleLabel,
+    required String siteOrAreaLabel,
+    String? note,
+  }) async {
+    final mode = activeAppMode;
+    final cleanNote = note?.trim();
+    final logicalKey =
+        'handover:${_session.accountId ?? ''}:${mode.wireName}:${kind.name}:${incomingRoleLabel.trim()}:${siteOrAreaLabel.trim()}:${cleanNote ?? ''}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.createHandover(
+        CreateHandoverCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          kind: kind,
+          incomingRoleLabel: incomingRoleLabel,
+          siteOrAreaLabel: siteOrAreaLabel,
+          outgoingPendingCount: pendingCount,
+          unresolvedCaseCount: unresolvedHandoverWorkCount,
+          requiresDeviceRevoke: kind == HandoverKind.lostDevice,
+          note: cleanNote?.isEmpty == true ? null : cleanNote,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<HandoverRecordView>(data: final created):
+          _pendingAdminKeys.remove(logicalKey);
+          return created;
+        case AppError<HandoverRecordView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Catatan serah terima gagal dikirim.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.15 / UI46: Authorized incoming acknowledgement of a shift/device handover.
+  Future<HandoverRecordView?> acknowledgeHandover(
+    HandoverRecordView item,
+  ) async {
+    final mode = activeAppMode;
+    final logicalKey =
+        'handover_ack:${_session.accountId ?? ''}:${mode.wireName}:${item.id}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.acknowledgeHandover(
+        AckHandoverCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          handoverId: item.id,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<HandoverRecordView>(data: final updated):
+          _pendingAdminKeys.remove(logicalKey);
+          return updated;
+        case AppError<HandoverRecordView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Konfirmasi serah terima gagal diproses.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
+    _handoverSub?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }

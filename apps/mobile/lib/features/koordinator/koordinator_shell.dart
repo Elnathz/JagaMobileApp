@@ -7,7 +7,9 @@ import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
 import '../roads/road_report_screen.dart';
+import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
+import 'roster_accounts_screen.dart';
 
 class KoordinatorShell extends StatefulWidget {
   const KoordinatorShell({super.key, required this.controller});
@@ -475,20 +477,13 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
             ),
             const SizedBox(height: 10),
           ],
-          if (controller.isDrillMode)
-            Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: c.warningTint,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: c.warningText.withValues(alpha: 0.4)),
-              ),
-              child: JagaStatusDot(
-                label: 'Mode Latihan aktif, terisolasi dari operasi nyata',
-                color: c.warningText,
-              ),
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(
+              key: ValueKey('coordinator-summary-drill-banner'),
+              compact: true,
             ),
+            const SizedBox(height: 12),
+          ],
           Row(
             children: [
               Expanded(
@@ -926,6 +921,10 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
             const JagaSimulationBanner(compact: true),
             const SizedBox(height: 10),
           ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
+            const SizedBox(height: 10),
+          ],
           if (controller.isPrivateScopeLocked) ...[
             JagaPrivateScopeLockedBanner(
               leaseStatus: controller.session.leaseStatus,
@@ -938,6 +937,23 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
           Text(
             'Antrean prioritas pendampingan operasional, bukan triase medis. Status Belum dinilai tidak pernah dianggap rutin.',
             style: tt.bodyMedium,
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('open-roster-accounts-button'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => CoordinatorRosterAndAccountsScreen(
+                    controller: controller,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.manage_accounts_outlined, size: 18),
+              label: const Text('Kelola Roster & Akun'),
+            ),
           ),
           if (unassessedCount > 0) ...[
             const SizedBox(height: 10),
@@ -1382,6 +1398,13 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
             const JagaSimulationBanner(compact: true),
             const SizedBox(height: 10),
           ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(
+              key: ValueKey('coordinator-ops-drill-banner'),
+              compact: true,
+            ),
+            const SizedBox(height: 10),
+          ],
           if (controller.isPrivateScopeLocked) ...[
             JagaPrivateScopeLockedBanner(
               leaseStatus: controller.session.leaseStatus,
@@ -1632,18 +1655,78 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
           ],
           const SizedBox(height: 16),
           JagaSectionCard(
-            child: SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Mode Latihan Terisolasi'),
-              subtitle: const Text(
-                'Uji alur evakuasi tanpa mengirim notifikasi ke operasi nyata',
-              ),
-              value: controller.isDrillMode,
-              onChanged: controller.isPrivateScopeLocked
-                  ? null
-                  : controller.setDrillMode,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile.adaptive(
+                  key: const ValueKey('coordinator-drill-mode-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Mode Latihan Terisolasi'),
+                  subtitle: const Text(
+                    'Uji alur evakuasi tanpa mengirim notifikasi ke operasi nyata',
+                  ),
+                  value: controller.isDrillMode,
+                  onChanged: controller.isPrivateScopeLocked
+                      ? null
+                      : controller.setDrillMode,
+                ),
+                const Divider(height: 20),
+                Text('Serah Terima Shift & Perangkat', style: tt.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Catatan lokal menunggu: ${controller.pendingCount} · Pekerjaan terbuka: ${controller.unresolvedHandoverWorkCount}',
+                  style: tt.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('coordinator-open-handover-button'),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              ShiftHandoverScreen(controller: controller),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.swap_horiz, size: 18),
+                    label: const Text('Kelola serah terima jaga'),
+                  ),
+                ),
+              ],
             ),
           ),
+          if (controller.isDrillMode) ...[
+            const SizedBox(height: 16),
+            JagaSectionCard(
+              key: const ValueKey('coordinator-drill-evaluation-card'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  JagaStatusDot(
+                    label: 'Evaluasi Mode Latihan Terisolasi',
+                    color: c.warningText,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Angka latihan dicatat terpisah dari laporan operasi resmi dan tidak dikirim ke warga di luar latihan.',
+                    style: tt.bodySmall,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Serah terima latihan: ${controller.scopedHandovers.length} · Catatan pending lokal: ${controller.pendingCount}',
+                    style: tt.bodyMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Siaran ke operasi nyata: 0 (diblokir saat latihan)',
+                    style: tt.bodySmall?.copyWith(color: c.successText),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
