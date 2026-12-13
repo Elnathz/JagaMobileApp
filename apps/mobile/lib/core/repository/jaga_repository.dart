@@ -82,5 +82,15 @@ abstract interface class JagaRepository {
   Future<AppResult<QrPreview>> inspectQr(String rawEnvelope);
   Future<AppResult<RelayReceipt>> importQr(QrPreview preview);
 
+  // --- Shift & Device Handover (WBS 3.15 / UI46 / FR29) ---
+  bool get supportsHandovers => false;
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode);
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  );
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  );
+
   void dispose();
 }

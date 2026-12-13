@@ -399,6 +399,27 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
+  bool get supportsHandovers => false;
+
+  @override
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) =>
+      Stream<List<HandoverRecordView>>.value(const <HandoverRecordView>[]);
+
+  @override
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  ) async => AppError<HandoverRecordView>(
+    _unavailable('Serah terima shift dan perangkat'),
+  );
+
+  @override
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  ) async => AppError<HandoverRecordView>(
+    _unavailable('Konfirmasi serah terima shift dan perangkat'),
+  );
+
+  @override
   void dispose() {
     _disposed = true;
     _sessionCtrl.close();

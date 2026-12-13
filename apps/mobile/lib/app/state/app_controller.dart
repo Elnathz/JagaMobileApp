@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/errors/app_failure.dart';
 import '../../core/errors/app_result.dart';
@@ -65,8 +66,18 @@ class AppController extends ChangeNotifier {
   bool _inGuestView = false;
   bool _passwordChangedLocally = false;
   int _adminSeq = 0;
+  static const _handoverUuid = Uuid();
   String? _lastError;
   SyncRunResult? _lastSyncResult;
+  LocalNotificationPermission _notificationPermission =
+      LocalNotificationPermission.notRequested;
+  bool _foregroundReminderEnabled = true;
+  bool _soundFeedbackEnabled = true;
+  bool _vibrationFeedbackEnabled = true;
+  String? _localNotificationPreview;
+  List<HandoverRecordView> _handovers = const <HandoverRecordView>[];
+  StreamSubscription<List<HandoverRecordView>>? _handoverSub;
+  AppMode? _boundHandoverMode;
 
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
@@ -152,6 +163,38 @@ class AppController extends ChangeNotifier {
 
   AppMode get activeAppMode => _isDrillMode ? AppMode.drill : _session.appMode;
 
+  bool get supportsHandovers => repository.supportsHandovers;
+  List<HandoverRecordView> get scopedHandovers => _handovers;
+  int get unresolvedHandoverWorkCount =>
+      _helpRequests
+          .where((r) => r.status != 'RESOLVED' && r.status != 'CLOSED')
+          .length +
+      _tasks
+          .where((t) => t.status != 'VERIFIED' && t.status != 'CANCELLED')
+          .length;
+
+  bool get canManageHandover =>
+      !isPrivateScopeLocked &&
+      !mustChangePassword &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko ||
+          _session.role == UserRole.relawan);
+
+  bool get canAcknowledgeHandover =>
+      !isPrivateScopeLocked &&
+      !mustChangePassword &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko);
+
+  LocalNotificationPermission get notificationPermission =>
+      _notificationPermission;
+  bool get foregroundReminderEnabled => _foregroundReminderEnabled;
+  bool get soundFeedbackEnabled => _soundFeedbackEnabled;
+  bool get vibrationFeedbackEnabled => _vibrationFeedbackEnabled;
+  String? get localNotificationPreview => _localNotificationPreview;
+
   ReportAckContext? acknowledgementContextFor(ReportVersionView report) =>
       _acknowledgementContext(report.id, report.dataMode);
 
@@ -235,6 +278,7 @@ class AppController extends ChangeNotifier {
       if (value.isAuthenticated) {
         _inGuestView = false;
       }
+      _rebindHandoverStreamIfNeeded();
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -264,12 +308,27 @@ class AppController extends ChangeNotifier {
     listen(repository.watchDashboard(), (value) => _dashboard = value);
     listen(repository.watchSync(), (value) => _syncView = value);
     listen(repository.watchInbox(), (value) => _inbox = value);
+    _rebindHandoverStreamIfNeeded();
+  }
+
+  void _rebindHandoverStreamIfNeeded() {
+    final targetMode = activeAppMode;
+    if (_boundHandoverMode == targetMode) return;
+    _boundHandoverMode = targetMode;
+    _handoverSub?.cancel();
+    _handoverSub = repository.watchHandovers(targetMode).listen((value) {
+      if (_boundHandoverMode == targetMode) {
+        _handovers = value;
+        notifyListeners();
+      }
+    });
   }
 
   void enterGuestMode() {
     _inGuestView = true;
     _isDrillMode = false;
     _lastError = null;
+    _rebindHandoverStreamIfNeeded();
     notifyListeners();
   }
 
@@ -481,8 +540,51 @@ class AppController extends ChangeNotifier {
     if (_session.role == UserRole.koordinatorDesa ||
         _session.role == UserRole.koordinatorRt) {
       _isDrillMode = enabled;
+      _rebindHandoverStreamIfNeeded();
       notifyListeners();
     }
+  }
+
+  void setNotificationPermission(LocalNotificationPermission value) {
+    _notificationPermission = value;
+    _localNotificationPreview = null;
+    notifyListeners();
+  }
+
+  void setForegroundReminderEnabled(bool enabled) {
+    _foregroundReminderEnabled = enabled;
+    notifyListeners();
+  }
+
+  void setSoundFeedbackEnabled(bool enabled) {
+    _soundFeedbackEnabled = enabled;
+    notifyListeners();
+  }
+
+  void setVibrationFeedbackEnabled(bool enabled) {
+    _vibrationFeedbackEnabled = enabled;
+    notifyListeners();
+  }
+
+  void triggerLocalNotificationFeedback() {
+    if (_notificationPermission == LocalNotificationPermission.denied) {
+      _localNotificationPreview =
+          'Izin notifikasi perangkat ditolak. Pratinjau suara tidak diputar; pembaruan tetap dapat ditarik langsung saat aplikasi dibuka.';
+    } else if (!_foregroundReminderEnabled) {
+      _localNotificationPreview =
+          'Pengingat di dalam aplikasi sedang dimatikan. Pembaruan tetap muncul di Pusat Sinkronisasi dan Kotak Masuk.';
+    } else {
+      final modeText = _soundFeedbackEnabled && _vibrationFeedbackEnabled
+          ? 'suara dan getar lokal'
+          : _soundFeedbackEnabled
+          ? 'suara lokal'
+          : _vibrationFeedbackEnabled
+          ? 'getar lokal'
+          : 'tampilan tenang di layar';
+      _localNotificationPreview =
+          'Pratinjau umpan balik aktif ($modeText). Ini uji tampilan lokal, bukan alarm darurat atau pengiriman latar belakang seketika.';
+    }
+    notifyListeners();
   }
 
   /// Builds strictly sanitized public report text with zero PII (WBS 2.04 / FR07).
@@ -1395,8 +1497,117 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.15 / UI46: Records a shift or lost-device handover with retry-safe UUID idempotency.
+  Future<HandoverRecordView?> createHandover({
+    required HandoverKind kind,
+    required String incomingRoleLabel,
+    required String siteOrAreaLabel,
+    String? note,
+  }) async {
+    final mode = activeAppMode;
+    final cleanNote = note?.trim();
+    final logicalKey =
+        'handover:${_session.accountId ?? ''}:${mode.wireName}:${kind.name}:${incomingRoleLabel.trim()}:${siteOrAreaLabel.trim()}:${cleanNote ?? ''}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.createHandover(
+        CreateHandoverCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          kind: kind,
+          incomingRoleLabel: incomingRoleLabel,
+          siteOrAreaLabel: siteOrAreaLabel,
+          outgoingPendingCount: pendingCount,
+          unresolvedCaseCount: unresolvedHandoverWorkCount,
+          requiresDeviceRevoke: kind == HandoverKind.lostDevice,
+          note: cleanNote?.isEmpty == true ? null : cleanNote,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<HandoverRecordView>(data: final created):
+          _pendingAdminKeys.remove(logicalKey);
+          return created;
+        case AppError<HandoverRecordView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Catatan serah terima gagal dikirim.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.15 / UI46: Authorized incoming acknowledgement of a shift/device handover.
+  Future<HandoverRecordView?> acknowledgeHandover(
+    HandoverRecordView item,
+  ) async {
+    final mode = activeAppMode;
+    final logicalKey =
+        'handover_ack:${_session.accountId ?? ''}:${mode.wireName}:${item.id}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.acknowledgeHandover(
+        AckHandoverCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          handoverId: item.id,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<HandoverRecordView>(data: final updated):
+          _pendingAdminKeys.remove(logicalKey);
+          return updated;
+        case AppError<HandoverRecordView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Konfirmasi serah terima gagal diproses.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _handoverSub?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }
