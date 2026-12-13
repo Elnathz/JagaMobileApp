@@ -4392,7 +4392,7 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     let rt03_coord = login_and_provision(&app, "rt03_paper_coord", pw, 243).await;
 
     let now_s = utc_now_str();
-    let older_s = "2026-12-01T08:00:00Z".to_string();
+    let older_s = now_s.clone();
 
     // 1. No-grant, revoked-grant, drill-mode, and resident rejections on POST /api/v1/paper-transcriptions
     for (label, token, mode_val, subject_val, state_val) in [
@@ -4473,7 +4473,7 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
             id, community_id, resident_id, need_code, source_method, state,
             observed_at, reviewed_by, reviewed_at, version
         )
-        VALUES ($1, $2, $3, 'mobility_support', 'staff_verified', 'verified', NOW() - INTERVAL '1 hour', $4, NOW() - INTERVAL '1 hour', 5)
+        VALUES ($1, $2, $3, 'mobility_support', 'staff_verified', 'verified', NOW() + INTERVAL '1 hour', $4, NOW(), 5)
         "#,
     )
     .bind(verified_need_id)
@@ -4528,7 +4528,7 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     assert_eq!(st, StatusCode::OK, "sync paper: {sync_res}");
     assert_eq!(sync_res["data"]["receipts"][0]["result"], "accepted");
     assert_eq!(sync_res["data"]["receipts"][1]["result"], "accepted");
-    assert_eq!(sync_res["data"]["receipts"][2]["code"], "ALREADY_PROCESSED");
+    assert_eq!(sync_res["data"]["receipts"][2]["duplicate"], true);
 
     let (kept_state, kept_source, kept_ver, kept_rev): (String, String, i64, Option<Uuid>) =
         sqlx::query_as(

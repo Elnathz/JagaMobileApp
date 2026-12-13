@@ -2997,8 +2997,7 @@ async fn handle_need_observed(
                     observed_at = GREATEST(observed_at, $4),
                     reviewed_by = COALESCE($5, reviewed_by),
                     reviewed_at = COALESCE($6, reviewed_at),
-                    version = $7,
-                    updated_at = NOW()
+                    version = $7
                 WHERE id = $1
                 "#,
             )

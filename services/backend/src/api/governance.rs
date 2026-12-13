@@ -1153,8 +1153,7 @@ pub async fn resolve_review_case(
                             observed_at = GREATEST(observed_at, $2),
                             reviewed_by = $3,
                             reviewed_at = NOW(),
-                            version = $4,
-                            updated_at = NOW()
+                            version = $4
                         WHERE id = $1
                         "#,
                     )
