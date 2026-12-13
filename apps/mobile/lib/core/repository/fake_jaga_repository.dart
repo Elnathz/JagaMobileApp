@@ -77,6 +77,7 @@ class FakeJagaRepository implements JagaRepository {
   final _dashboardCtrl = StreamController<DashboardView>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
+  final _handoverChangesCtrl = StreamController<void>.broadcast();
 
   late List<VolcanoView> _volcanoes;
   ReportVersionView? _latestReport;
@@ -91,6 +92,10 @@ class FakeJagaRepository implements JagaRepository {
   late List<HelpRequestView> _helpRequests;
   late List<InboxItemView> _inbox;
 
+  final List<HandoverRecordView> _handovers = <HandoverRecordView>[];
+  final Map<String, ({String payloadHash, HandoverRecordView data})>
+  _handoverReceipts =
+      <String, ({String payloadHash, HandoverRecordView data})>{};
   final List<_QueuedFakeEvent> _outbox = <_QueuedFakeEvent>[];
   final Map<String, String> _qrEnvelopes = <String, String>{};
   DateTime? _lastServerContactUtc;
@@ -361,6 +366,28 @@ class FakeJagaRepository implements JagaRepository {
         isRead: false,
       ),
     ];
+
+    // Operational shift handover sample; drill namespace starts isolated/empty.
+    _handovers
+      ..clear()
+      ..add(
+        HandoverRecordView(
+          id: '10000000-0000-4000-8000-000000000901',
+          mode: AppMode.operational,
+          kind: HandoverKind.shiftChange,
+          outgoingAccountId: '10000000-0000-4000-8000-000000000014',
+          outgoingActorLabel: 'Relawan Jaga Sebelumnya',
+          incomingRoleLabel: 'Petugas Posko / Koordinator',
+          siteOrAreaLabel: 'Posko Balai Desa Tanjungreka',
+          outgoingPendingCount: 1,
+          unresolvedCaseCount: 2,
+          requiresDeviceRevoke: false,
+          note:
+              'Lanjutkan pantauan antrean mobilitas RT 01 dan cek kedatangan.',
+          createdAtUtc: now.subtract(const Duration(minutes: 25)),
+          status: HandoverStatus.waitingAck,
+        ),
+      );
   }
 
   String? _areaIdForSubject(String subjectKind, String subjectId) {
@@ -589,6 +616,7 @@ class FakeJagaRepository implements JagaRepository {
           ? List<InboxItemView>.unmodifiable(_inbox)
           : const <InboxItemView>[],
     );
+    _handoverChangesCtrl.add(null);
   }
 
   void _assertCanMutateLocally({
@@ -1686,7 +1714,231 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  bool get supportsHandovers => true;
+
+  List<HandoverRecordView> _visibleHandovers(AppMode mode) {
+    if (!_canReadPrivateScope ||
+        _session.role == UserRole.guest ||
+        _session.role == UserRole.warga) {
+      return const <HandoverRecordView>[];
+    }
+    return _handovers
+        .where((item) => item.mode == mode)
+        .toList(growable: false);
+  }
+
+  @override
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) => _seeded(
+    () => _visibleHandovers(mode),
+    _handoverChangesCtrl.stream.map((_) => _visibleHandovers(mode)),
+  );
+
+  @override
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.relawan,
+        UserRole.petugasPosko,
+        UserRole.koordinatorRt,
+        UserRole.koordinatorDesa,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message:
+            'Koneksi terputus. Catatan lokal tetap aman di perangkat sampai serah terima dikirim online.',
+      );
+    }
+    final idemClean = command.idempotencyKey.trim();
+    if (idemClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Idempotency-Key serah terima wajib diisi.',
+      );
+    }
+    final siteClean = command.siteOrAreaLabel.trim();
+    final roleClean = command.incomingRoleLabel.trim();
+    final noteClean = command.note?.trim();
+    if (siteClean.isEmpty || roleClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Lokasi dan peran penerima serah terima wajib diisi.',
+      );
+    }
+    if (command.kind == HandoverKind.lostDevice &&
+        (noteClean == null || noteClean.length < 5)) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Isi keterangan ringkas perangkat hilang sebelum mencatat pencabutan akses.',
+      );
+    }
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'action': 'create_handover',
+              'mode': command.mode.wireName,
+              'kind': command.kind.name,
+              'incoming_role': roleClean,
+              'site': siteClean,
+              'note': noteClean?.isEmpty == true ? null : noteClean,
+              'revoke': command.requiresDeviceRevoke,
+            }),
+          ),
+        )
+        .toString();
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:create:$idemClean';
+    final cached = _handoverReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) return cached.data;
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key serah terima sudah dipakai dengan isi berbeda.',
+      );
+    }
+
+    final outgoingLabel = switch (_session.role) {
+      UserRole.koordinatorDesa => 'Koordinator Desa',
+      UserRole.koordinatorRt => 'Koordinator RT',
+      UserRole.petugasPosko => 'Petugas Posko',
+      UserRole.relawan => 'Relawan Lapangan',
+      _ => 'Petugas Jaga',
+    };
+    final now = DateTime.now().toUtc();
+    final created = HandoverRecordView(
+      id: _uuid.v4(),
+      mode: command.mode,
+      kind: command.kind,
+      outgoingAccountId: _session.accountId ?? '',
+      outgoingActorLabel: outgoingLabel,
+      incomingRoleLabel: roleClean,
+      siteOrAreaLabel: siteClean,
+      outgoingPendingCount: command.outgoingPendingCount,
+      unresolvedCaseCount: command.unresolvedCaseCount,
+      requiresDeviceRevoke: command.requiresDeviceRevoke,
+      createdAtUtc: now,
+      status: HandoverStatus.waitingAck,
+      note: noteClean?.isEmpty == true ? null : noteClean,
+    );
+    _handovers.insert(0, created);
+    _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: created);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return created;
+  });
+
+  @override
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.petugasPosko,
+        UserRole.koordinatorRt,
+        UserRole.koordinatorDesa,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Konfirmasi serah terima memerlukan koneksi internet.',
+      );
+    }
+    final idemClean = command.idempotencyKey.trim();
+    if (idemClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Idempotency-Key konfirmasi serah terima wajib diisi.',
+      );
+    }
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'action': 'ack_handover',
+              'mode': command.mode.wireName,
+              'handover_id': command.handoverId,
+            }),
+          ),
+        )
+        .toString();
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:ack:$idemClean';
+    final cached = _handoverReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) return cached.data;
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key konfirmasi serah terima sudah dipakai untuk catatan lain.',
+      );
+    }
+
+    final idx = _handovers.indexWhere(
+      (h) => h.id == command.handoverId && h.mode == command.mode,
+    );
+    if (idx == -1) {
+      throw AppFailure.notFound();
+    }
+    final current = _handovers[idx];
+    if (current.outgoingAccountId == _session.accountId) {
+      throw AppFailure.forbidden(
+        code: 'SELF_HANDOVER_ACK_FORBIDDEN',
+        userMessage:
+            'Penerima serah terima harus petugas atau koordinator lain.',
+      );
+    }
+    if (current.status == HandoverStatus.acknowledged) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'HANDOVER_ALREADY_ACKNOWLEDGED',
+        userMessage: 'Serah terima ini sudah diterima petugas sebelumnya.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    final ackLabel = switch (_session.role) {
+      UserRole.koordinatorDesa => 'Koordinator Desa',
+      UserRole.koordinatorRt => 'Koordinator RT',
+      UserRole.petugasPosko => 'Petugas Posko',
+      _ => 'Petugas Penerima',
+    };
+    final updated = HandoverRecordView(
+      id: current.id,
+      mode: current.mode,
+      kind: current.kind,
+      outgoingAccountId: current.outgoingAccountId,
+      outgoingActorLabel: current.outgoingActorLabel,
+      incomingRoleLabel: current.incomingRoleLabel,
+      siteOrAreaLabel: current.siteOrAreaLabel,
+      outgoingPendingCount: current.outgoingPendingCount,
+      unresolvedCaseCount: current.unresolvedCaseCount,
+      requiresDeviceRevoke: current.requiresDeviceRevoke,
+      createdAtUtc: current.createdAtUtc,
+      status: HandoverStatus.acknowledged,
+      note: current.note,
+      acknowledgedAtUtc: now,
+      acknowledgedByLabel: ackLabel,
+    );
+    _handovers[idx] = updated;
+    _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: updated);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
   void dispose() {
+    _handoverChangesCtrl.close();
     _sessionCtrl.close();
     _volcanoesCtrl.close();
     _reportCtrl.close();
