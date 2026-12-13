@@ -1,0 +1,41 @@
+# cargo-deny policy for jaga_backend (WBS 3.10.2 / 4.03.1)
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+ignore = [
+    # Transitive of ed25519-dalek 2.2.0; patched in 5.1.0 (major bump not yet in ed25519-dalek 2.x)
+    "RUSTSEC-2026-0620",
+    # Transitive of sqlx 0.8.6 sqlite driver; JAGA runtime uses PostgreSQL only
+    "RUSTSEC-2026-0459",
+    # Transitive of sqlx 0.8.6 mysql driver; JAGA runtime uses PostgreSQL only
+    "RUSTSEC-2023-0071",
+]
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "OpenSSL",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

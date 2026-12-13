@@ -4283,3 +4283,621 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
 
     temp.cleanup().await;
 }
+
+/// WBS 3.11.2: Paper transcription (`transcribe_paper` + `POST /api/v1/paper-transcriptions` +
+/// `NEED_OBSERVED` `paper_transcribed` -> immutable `paper_transcriptions` + `review_cases` ->
+/// coordinator review):
+/// - Residents and volunteers lacking a matching active area/operation grant are rejected.
+/// - The supplied operation must match the community and mode.
+/// - Drill transcriptions and their reviews leave operational needs untouched.
+/// - Neither volunteer nor coordinator can self-verify a `paper_transcribed` observation.
+/// - Existing `verified` `resident_needs` (and newer `observed_at`) are NEVER overwritten by
+///   newer or older paper transcriptions before explicit coordinator review.
+/// - Duplicate `NEED_OBSERVED` `event_id` is idempotent (single provenance + review case).
+/// - Resolving with `reject` leaves `resident_needs` untouched; resolving with `accept_selected`
+///   promotes to `verified` with `reviewed_by`/`reviewed_at`; RT03 cannot resolve RT01 case.
+#[tokio::test]
+async fn paper_transcription_enforces_grant_scope_non_verification_and_review_audit() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 Paper', TRUE)")
+        .bind(rt03_id)
+        .bind(fix.community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-P-001', TRUE)")
+        .bind(hh03_id)
+        .bind(fix.community_id)
+        .bind(rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 Paper', 'ADULT', TRUE)")
+        .bind(res_rt03)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut actors = std::collections::HashMap::new();
+    for (uname, role, area) in [
+        ("vol_paper_rt01", "volunteer", Some(rt01_id)),
+        ("vol_site_paper", "volunteer", Some(rt01_id)),
+        ("vol_no_grant", "volunteer", Some(rt01_id)),
+        ("vol_revoked", "volunteer", Some(rt01_id)),
+        ("rt01_paper_coord", "coordinator", Some(rt01_id)),
+        ("rt03_paper_coord", "coordinator", Some(rt03_id)),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        actors.insert(uname, (acc, mem));
+    }
+
+    // Active `transcribe_paper` grant in RT01 (operational only) for vol_paper_rt01
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(actors["vol_paper_rt01"].1)
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Revoked grant for vol_revoked
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, revoked_at, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, NOW(), $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(actors["vol_revoked"].1)
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, $5, $6, $7)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(actors["vol_site_paper"].1)
+        .bind(rt01_id)
+        .bind(fix.site_a)
+        .bind(fix.op_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let other_community_id = Uuid::new_v4();
+    let other_operation_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, label) VALUES ($1, 'Komunitas Uji Paper Lain')")
+        .bind(other_community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO operations (
+            id, community_id, mode, volcano_id, authority_ref, authority_source,
+            authority_issued_at, created_by
+        )
+        SELECT $1, $2, mode, volcano_id, authority_ref, authority_source,
+               authority_issued_at, created_by
+        FROM operations WHERE community_id = $3 AND id = $4
+        "#,
+    )
+    .bind(other_operation_id)
+    .bind(other_community_id)
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let vol_paper = login_and_provision(&app, "vol_paper_rt01", pw, 241).await;
+    let vol_site_paper = login_and_provision(&app, "vol_site_paper", pw, 246).await;
+    let vol_no_grant = login_and_provision(&app, "vol_no_grant", pw, 244).await;
+    let vol_revoked = login_and_provision(&app, "vol_revoked", pw, 245).await;
+    let rt01_coord = login_and_provision(&app, "rt01_paper_coord", pw, 242).await;
+    let rt03_coord = login_and_provision(&app, "rt03_paper_coord", pw, 243).await;
+
+    let now_s = utc_now_str();
+    let older_s = now_s.clone();
+
+    // 1. No-grant, revoked-grant, drill-mode, and resident rejections on POST /api/v1/paper-transcriptions
+    for (label, token, mode_val, subject_val, state_val) in [
+        (
+            "resident",
+            &fix.resident.access_token,
+            "operational",
+            fix.res_rt01,
+            "reported",
+        ),
+        (
+            "no_grant",
+            &vol_no_grant.access_token,
+            "operational",
+            fix.res_rt01,
+            "reported",
+        ),
+        (
+            "revoked_grant",
+            &vol_revoked.access_token,
+            "operational",
+            fix.res_rt01,
+            "reported",
+        ),
+        (
+            "site_scoped_grant",
+            &vol_site_paper.access_token,
+            "operational",
+            fix.res_rt01,
+            "reported",
+        ),
+        (
+            "cross_rt",
+            &vol_paper.access_token,
+            "operational",
+            res_rt03,
+            "reported",
+        ),
+        (
+            "drill_mode",
+            &vol_paper.access_token,
+            "drill",
+            fix.res_rt01,
+            "reported",
+        ),
+        (
+            "vol_self_verify",
+            &vol_paper.access_token,
+            "operational",
+            fix.res_rt01,
+            "verified",
+        ),
+        (
+            "coord_self_verify",
+            &rt01_coord.access_token,
+            "operational",
+            fix.res_rt01,
+            "verified",
+        ),
+    ] {
+        let (st, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/paper-transcriptions",
+            Some(token),
+            Some(json!({
+                "mode": mode_val,
+                "subject_id": subject_val,
+                "operation_id": fix.op_id,
+                "need_code": "escort",
+                "observed_state": state_val,
+                "original_observer_label": "Relawan Posko RT01",
+                "observed_at": now_s
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for case {label}");
+    }
+
+    for operation_id in [other_operation_id, fix.drill_op_id, Uuid::new_v4()] {
+        let (status, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/paper-transcriptions",
+            Some(&rt01_coord.access_token),
+            Some(json!({
+                "mode": "operational",
+                "subject_id": fix.res_rt01,
+                "operation_id": operation_id,
+                "need_code": "escort",
+                "observed_state": "reported",
+                "original_observer_label": "Kertas Posko RT01",
+                "observed_at": now_s
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let transcription_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_transcriptions")
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(transcription_count, 0);
+
+    // 2. Existing verified resident need MUST NOT be overwritten by newer or older paper transcription
+    let verified_need_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO resident_needs (
+            id, community_id, resident_id, need_code, source_method, state,
+            observed_at, reviewed_by, reviewed_at, version
+        )
+        VALUES ($1, $2, $3, 'mobility_support', 'staff_verified', 'verified', NOW() + INTERVAL '1 hour', $4, NOW(), 5)
+        "#,
+    )
+    .bind(verified_need_id)
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let paper_older_ev = vol_paper.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": older_s,
+        "payload": {
+            "need_code": "mobility_support",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let dup_event_id = Uuid::new_v4();
+    let paper_newer_ev = vol_paper.sign_event(json!({
+        "schema_version": 2,
+        "event_id": dup_event_id,
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "mobility_support",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (st, sync_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&vol_paper.access_token),
+        Some(json!({ "events": [paper_older_ev, paper_newer_ev, paper_newer_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "sync paper: {sync_res}");
+    assert_eq!(sync_res["data"]["receipts"][0]["result"], "accepted");
+    assert_eq!(sync_res["data"]["receipts"][1]["result"], "accepted");
+    assert_eq!(sync_res["data"]["receipts"][2]["duplicate"], true);
+
+    let (kept_state, kept_source, kept_ver, kept_rev): (String, String, i64, Option<Uuid>) =
+        sqlx::query_as(
+            "SELECT state, source_method, version, reviewed_by FROM resident_needs WHERE id = $1",
+        )
+        .bind(verified_need_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept_state, "verified");
+    assert_eq!(kept_source, "staff_verified");
+    assert_eq!(kept_ver, 5);
+    assert_eq!(kept_rev, Some(fix.coord.account_id));
+
+    let dup_tx_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM paper_transcriptions WHERE community_id = $1 AND source_event_id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(dup_event_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(dup_tx_count, 1, "duplicate event_id must be idempotent");
+
+    // 3. End-to-end POST /api/v1/paper-transcriptions -> review_cases -> reject & accept resolution
+    let (st, created_reject) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/paper-transcriptions",
+        Some(&vol_paper.access_token),
+        Some(json!({
+            "mode": "operational",
+            "subject_id": fix.res_rt01,
+            "operation_id": fix.op_id,
+            "need_code": "escort",
+            "observed_state": "reported",
+            "original_observer_label": "Kertas Posko RT01 #1",
+            "observed_at": now_s
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "create reject case: {created_reject}"
+    );
+    let reject_rev_id = created_reject["data"]["review_case_id"].as_str().unwrap();
+    let reject_tx_id = created_reject["data"]["transcription_id"].as_str().unwrap();
+
+    // Unreviewed need is `reported` with `reviewed_by = NULL`
+    let (escort_state, escort_rev): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state, reviewed_by FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'escort'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(escort_state, "reported");
+    assert!(escort_rev.is_none());
+
+    // RT03 coordinator cannot see or resolve RT01's review case
+    let (st, rt03_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/reviews?mode=operational&kind=paper_transcription",
+        Some(&rt03_coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(rt03_list["data"].as_array().unwrap().is_empty());
+
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{reject_rev_id}/resolve"),
+        Some(&rt03_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Coba lintas RT",
+            "selected_evidence_id": reject_tx_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // RT01 coordinator rejects -> `resident_needs` remains `reported` with `reviewed_by = NULL`
+    let (st, rej_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{reject_rev_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "reject",
+            "reason": "Tulisan kertas tidak terbaca"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "reject paper: {rej_ok}");
+    assert_eq!(rej_ok["data"]["status"], "RESOLVED");
+    let rejected_scope: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT scope_area_id, scope_operation_id FROM changes WHERE community_id = $1 AND mode = 'operational' AND entity_kind = 'review_case' AND entity_id = $2 AND entity_version = 2",
+    )
+    .bind(fix.community_id)
+    .bind(Uuid::parse_str(reject_rev_id).unwrap())
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(rejected_scope, (Some(rt01_id), Some(fix.op_id)));
+
+    let (still_state, still_rev): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state, reviewed_by FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'escort'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(still_state, "reported");
+    assert!(still_rev.is_none());
+
+    // New transcription accepted -> promotes `escort` to `verified` with `reviewed_by = rt01_coord`
+    let (st, created_accept) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/paper-transcriptions",
+        Some(&vol_paper.access_token),
+        Some(json!({
+            "mode": "operational",
+            "subject_id": fix.res_rt01,
+            "need_code": "escort",
+            "observed_state": "reported",
+            "original_observer_label": "Kertas Posko RT01 #2",
+            "observed_at": now_s
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let accept_rev_id = created_accept["data"]["review_case_id"].as_str().unwrap();
+    let accept_tx_id = created_accept["data"]["transcription_id"].as_str().unwrap();
+
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{accept_rev_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Form kertas RT01 cocok dengan arsip posko",
+            "selected_evidence_id": accept_tx_id,
+            "operation_id": fix.drill_op_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st, rev_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{accept_rev_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Form kertas RT01 cocok dengan arsip posko",
+            "selected_evidence_id": accept_tx_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "accept paper: {rev_ok}");
+    assert_eq!(rev_ok["data"]["status"], "RESOLVED");
+
+    let (final_state, final_rev): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state, reviewed_by FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'escort'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(final_state, "verified");
+    assert_eq!(final_rev, Some(rt01_coord.account_id));
+
+    let (status, drill_paper) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/paper-transcriptions",
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "mode": "drill",
+            "subject_id": fix.res_rt01,
+            "operation_id": fix.drill_op_id,
+            "need_code": "transport",
+            "observed_state": "unknown",
+            "original_observer_label": "Kertas Latihan RT01",
+            "observed_at": now_s
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create drill: {drill_paper}");
+
+    let drill_review_id = drill_paper["data"]["review_case_id"].as_str().unwrap();
+    let drill_transcription_id = drill_paper["data"]["transcription_id"].as_str().unwrap();
+    let (status, drill_review) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{drill_review_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Form latihan RT01 cocok dengan arsip posko",
+            "selected_evidence_id": drill_transcription_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "review drill: {drill_review}");
+    assert_eq!(drill_review["data"]["mode"], "drill");
+
+    let mismatched_operation = rt01_coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.drill_op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "transport",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (status, mismatched) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_coord.access_token),
+        Some(json!({"events": [mismatched_operation]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mismatched["data"]["receipts"][0]["result"], "rejected");
+    assert_eq!(
+        mismatched["data"]["receipts"][0]["code"],
+        "OPERATION_NOT_FOUND"
+    );
+
+    let signed_drill_id = Uuid::new_v4();
+    let signed_drill = rt01_coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": signed_drill_id,
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "drill",
+        "operation_id": fix.drill_op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "transport",
+            "observed_state": "unknown",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (status, signed_result) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_coord.access_token),
+        Some(json!({"events": [signed_drill]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(signed_result["data"]["receipts"][0]["result"], "accepted");
+    let mode: String =
+        sqlx::query_scalar("SELECT mode FROM paper_transcriptions WHERE source_event_id = $1")
+            .bind(signed_drill_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    assert_eq!(mode, "drill");
+
+    let drill_need_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'transport'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        drill_need_count, 0,
+        "drill must not update operational needs"
+    );
+
+    temp.cleanup().await;
+}
