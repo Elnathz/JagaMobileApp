@@ -2054,20 +2054,38 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
             .unwrap();
     }
 
+    let rep_ver_id = Uuid::new_v4();
+    let cycle_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO report_versions (id, volcano_id, mode, source_key, status_level, issued_at, observed_at, summary_text, source_label, is_current, is_historical, quality_flags, material_hash) VALUES ($1, $2, 'fixture', 'co-rep-1', 2, NOW(), NOW(), 'Siaga', 'SIMULASI', TRUE, FALSE, '[]'::jsonb, 'hash-co-1')")
+        .bind(rep_ver_id)
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO info_cycles (id, community_id, mode, report_version_id, status, created_by) VALUES ($1, $2, 'operational', $3, 'OPEN', $4)")
+        .bind(cycle_id)
+        .bind(community_id)
+        .bind(rep_ver_id)
+        .bind(desa_acc)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
     let hr_op1 = Uuid::new_v4();
     let hr_unbound = Uuid::new_v4();
     let hr_op2 = Uuid::new_v4();
     let hr_race = Uuid::new_v4();
-    for (hid, bound_op, cat) in [
-        (hr_op1, Some(op1_id), "mobility"),
-        (hr_unbound, None, "escort"),
-        (hr_op2, Some(op2_id), "medical"),
+    for (hid, bound_op, bound_cycle, cat) in [
+        (hr_op1, Some(op1_id), None, "mobility"),
+        (hr_unbound, None, Some(cycle_id), "escort"),
+        (hr_op2, Some(op2_id), None, "medical"),
     ] {
-        sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, $6, 'OPEN', $7, $8)")
+        sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, $6, $7, 'OPEN', $8, $9)")
             .bind(hid)
             .bind(community_id)
             .bind(hh01_id)
             .bind(res1)
+            .bind(bound_cycle)
             .bind(bound_op)
             .bind(cat)
             .bind(desa_acc)
