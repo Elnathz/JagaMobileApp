@@ -512,7 +512,7 @@ pub async fn commit_csv_import(
             WHERE community_id = $1
               AND action = 'roster.csv_import'
               AND reason LIKE $2
-            ORDER BY created_at DESC
+            ORDER BY server_at DESC
             LIMIT 1
             "#,
         )
