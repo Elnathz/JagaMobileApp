@@ -43,7 +43,18 @@ class StaffGrantView {
   final DateTime? expiresAtUtc;
   final DateTime? revokedAtUtc;
 
-  bool get isActive => revokedAtUtc == null;
+  bool isActiveAt(DateTime nowUtc) =>
+      revokedAtUtc == null &&
+      (expiresAtUtc == null || expiresAtUtc!.isAfter(nowUtc));
+
+  bool get isActive => isActiveAt(DateTime.now().toUtc());
+
+  bool isExpiredAt(DateTime nowUtc) =>
+      revokedAtUtc == null &&
+      expiresAtUtc != null &&
+      !expiresAtUtc!.isAfter(nowUtc);
+
+  bool get isExpired => isExpiredAt(DateTime.now().toUtc());
 }
 
 /// Scoped account and membership metadata. Never holds plaintext passwords or

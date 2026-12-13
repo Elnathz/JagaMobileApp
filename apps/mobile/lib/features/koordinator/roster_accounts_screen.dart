@@ -751,7 +751,9 @@ class _CoordinatorRosterAndAccountsScreenState
                         '${account.residentName != null ? ' (${account.residentName})' : ''}',
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
                       ),
-                    if (account.activeGrants.isNotEmpty) ...[
+                    if (account.activeGrants
+                        .where((g) => g.isActive)
+                        .isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Text('Izin delegasi aktif:', style: tt.labelMedium),
                       const SizedBox(height: 6),
@@ -759,7 +761,9 @@ class _CoordinatorRosterAndAccountsScreenState
                         spacing: 6,
                         runSpacing: 6,
                         children: [
-                          for (final grant in account.activeGrants)
+                          for (final grant in account.activeGrants.where(
+                            (g) => g.isActive,
+                          ))
                             Chip(
                               key: ValueKey('ra-grant-${grant.id}'),
                               label: Text(
@@ -785,6 +789,35 @@ class _CoordinatorRosterAndAccountsScreenState
                                         );
                                       }
                                     },
+                            ),
+                        ],
+                      ),
+                    ],
+                    if (account.activeGrants
+                        .where((g) => g.isExpired)
+                        .isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'Izin delegasi kedaluwarsa:',
+                        style: tt.labelMedium?.copyWith(color: c.textSecondary),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final grant in account.activeGrants.where(
+                            (g) => g.isExpired,
+                          ))
+                            Chip(
+                              key: ValueKey('ra-expired-grant-${grant.id}'),
+                              backgroundColor: c.neutralTint,
+                              label: Text(
+                                '${displayCapabilityLabel(grant.capability)} (${grant.mode == AppMode.drill ? 'Latihan' : 'Operasional'}) · Kedaluwarsa',
+                                style: tt.bodySmall?.copyWith(
+                                  color: c.textSecondary,
+                                ),
+                              ),
                             ),
                         ],
                       ),
@@ -1490,6 +1523,7 @@ class _CreateAccountSheetState extends State<_CreateAccountSheet> {
   String _role = 'resident';
   String? _areaId;
   String? _householdId;
+  String? _residentId;
   String? _modalError;
   String? _provisionedUsername;
   String? _provisionedTempPassword;
@@ -1685,7 +1719,79 @@ class _CreateAccountSheetState extends State<_CreateAccountSheet> {
                                 child: Text(displayHouseholdCode(hh.localCode)),
                               ),
                           ],
-                          onChanged: (v) => setState(() => _householdId = v),
+                          onChanged: (v) => setState(() {
+                            _householdId = v;
+                            _residentId = null;
+                          }),
+                        ),
+                        const SizedBox(height: 12),
+                        Builder(
+                          builder: (context) {
+                            final unlinkedMembers = widget
+                                .controller
+                                .scopedResidents
+                                .where(
+                                  (r) =>
+                                      r.active &&
+                                      r.householdId == _householdId &&
+                                      !r.hasLinkedAccount,
+                                )
+                                .toList();
+                            final linkedCount = widget
+                                .controller
+                                .scopedResidents
+                                .where(
+                                  (r) =>
+                                      r.active &&
+                                      r.householdId == _householdId &&
+                                      r.hasLinkedAccount,
+                                )
+                                .length;
+                            final selectedResident =
+                                unlinkedMembers.any((r) => r.id == _residentId)
+                                ? _residentId
+                                : null;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                DropdownButtonFormField<String?>(
+                                  key: const ValueKey(
+                                    'ra-acc-resident-dropdown',
+                                  ),
+                                  isExpanded: true,
+                                  initialValue: selectedResident,
+                                  decoration: const InputDecoration(
+                                    labelText:
+                                        'Anggota keluarga tertaut (opsional)',
+                                  ),
+                                  items: [
+                                    const DropdownMenuItem<String?>(
+                                      value: null,
+                                      child: Text(
+                                        'Semua anggota keluarga (cakupan rumah tangga)',
+                                      ),
+                                    ),
+                                    for (final member in unlinkedMembers)
+                                      DropdownMenuItem<String?>(
+                                        value: member.id,
+                                        child: Text(member.displayName),
+                                      ),
+                                  ],
+                                  onChanged: (v) =>
+                                      setState(() => _residentId = v),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  linkedCount > 0
+                                      ? 'Pilih nama warga untuk akun perorangan. $linkedCount anggota lain sudah memiliki akun aktif.'
+                                      : 'Pilih nama warga untuk menautkan ke satu individu, atau biarkan cakupan rumah tangga.',
+                                  style: tt.bodySmall?.copyWith(
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ],
                       if (_modalError != null) ...[
@@ -1720,6 +1826,9 @@ class _CreateAccountSheetState extends State<_CreateAccountSheet> {
                                         areaId: _areaId,
                                         householdId: _role == 'resident'
                                             ? _householdId
+                                            : null,
+                                        residentId: _role == 'resident'
+                                            ? _residentId
                                             : null,
                                       );
                                   if (!context.mounted) return;

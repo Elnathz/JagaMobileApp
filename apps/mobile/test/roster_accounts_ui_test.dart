@@ -425,6 +425,119 @@ void main() {
         },
       );
 
+      testWidgets(
+        'UI30 regression: Resident account links to specific ResidentView, blocks duplicate resident link, and expired grants render separately from active grants',
+        (tester) async {
+          final repo = FakeJagaRepository();
+          addTearDown(repo.dispose);
+          final controller = AppController(repository: repo);
+          addTearDown(controller.dispose);
+          await controller.signIn(
+            username: 'koor_desa',
+            password: 'demo-password',
+          );
+
+          await tester.pumpWidget(
+            _wrap(
+              controller: controller,
+              child: CoordinatorRosterAndAccountsScreen(controller: controller),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Switch to Akun & Izin tab and create resident-scoped account linked to Budi (...0601)
+          final accountsTab = find.byKey(const ValueKey('ra-tab-accounts'));
+          await tester.ensureVisible(accountsTab);
+          await tester.tap(accountsTab);
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.byKey(const ValueKey('ra-add-account-button')));
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byKey(const ValueKey('ra-acc-username-field')),
+            'warga_budi_01',
+          );
+          await tester.enterText(
+            find.byKey(const ValueKey('ra-acc-password-field')),
+            'SandiWargaAman123!',
+          );
+          await tester.tap(
+            find.byKey(const ValueKey('ra-acc-resident-dropdown')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Budi').last);
+          await tester.pumpAndSettle();
+          final accSubmit = find.byKey(const ValueKey('ra-acc-submit'));
+          await tester.ensureVisible(accSubmit);
+          await tester.tap(accSubmit);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('ra-acc-done-button')));
+          await tester.pumpAndSettle();
+
+          const budiId = '10000000-0000-4000-8000-000000000601';
+          const hh1Id = '10000000-0000-4000-8000-000000000501';
+          final linkedAcc = controller.managedAccounts.firstWhere(
+            (a) => a.username == 'warga_budi_01',
+          );
+          expect(linkedAcc.residentId, budiId);
+          expect(linkedAcc.residentName, 'Budi');
+          expect(
+            controller.scopedResidents
+                .firstWhere((r) => r.id == budiId)
+                .hasLinkedAccount,
+            isTrue,
+          );
+
+          // Same resident cannot be linked to a second active account
+          final dupLink = await repo.executeAdmin(
+            const AdminCommand(
+              action: 'CREATE_ACCOUNT',
+              idempotencyKey: 'dup-resident-link-test',
+              payload: <String, dynamic>{
+                'username': 'warga_budi_dup',
+                'initial_password': 'SandiWargaAman123!',
+                'role': 'resident',
+                'household_id': hh1Id,
+                'resident_id': budiId,
+              },
+            ),
+          );
+          expect(dupLink, isA<AppError<AdminResult>>());
+          expect(
+            (dupLink as AppError<AdminResult>).failure.code,
+            'RESIDENT_ALREADY_LINKED',
+          );
+
+          // Issue grant to relawan (...0014), then expire it -> isActive == false & UI shows Kedaluwarsa
+          final relawan = controller.managedAccounts.firstWhere(
+            (a) => a.username == 'relawan',
+          );
+          final grantRes = await controller.issueStaffGrant(
+            account: relawan,
+            capability: 'verify_whereabouts',
+            mode: AppMode.operational,
+            areaId: relawan.areaId,
+          );
+          expect(grantRes, isNotNull);
+          repo.expireGrantForTesting(grantRes!.resourceId);
+          await tester.pumpAndSettle();
+
+          final updatedRelawan = controller.managedAccounts.firstWhere(
+            (a) => a.username == 'relawan',
+          );
+          expect(updatedRelawan.activeGrants.single.isActive, isFalse);
+          expect(updatedRelawan.activeGrants.single.isExpired, isTrue);
+          expect(
+            find.byKey(ValueKey('ra-expired-grant-${grantRes.resourceId}')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(ValueKey('ra-grant-${grantRes.resourceId}')),
+            findsNothing,
+          );
+        },
+      );
+
       for (final isDark in [false, true]) {
         testWidgets(
           'Responsive QA at 320dp with 200% text scaling (dark=$isDark) for Roster & Akun has zero overflow',

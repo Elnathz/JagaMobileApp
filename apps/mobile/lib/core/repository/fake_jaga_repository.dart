@@ -1836,6 +1836,16 @@ class FakeJagaRepository implements JagaRepository {
           );
         }
         linkedRes = _residents[rIdx];
+        if (linkedRes.hasLinkedAccount ||
+            _managedAccounts.any(
+              (a) => !a.disabled && a.residentId == linkedRes!.id,
+            )) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'RESIDENT_ALREADY_LINKED',
+            userMessage: 'Warga ini sudah terhubung ke akun aktif lain.',
+          );
+        }
         _residents[rIdx] = ResidentView(
           id: linkedRes.id,
           householdId: linkedRes.householdId,
@@ -1996,11 +2006,83 @@ class FakeJagaRepository implements JagaRepository {
       scopeEpoch: nextEpoch,
       activeGrants: const <StaffGrantView>[],
     );
+    if (target.residentId != null) {
+      final rIdx = _residents.indexWhere((r) => r.id == target.residentId);
+      if (rIdx != -1) {
+        final res = _residents[rIdx];
+        _residents[rIdx] = ResidentView(
+          id: res.id,
+          householdId: res.householdId,
+          areaId: res.areaId,
+          areaLabel: res.areaLabel,
+          displayName: res.displayName,
+          ageBand: res.ageBand,
+          priorityBand: res.priorityBand,
+          needCodes: res.needCodes,
+          whereabouts: res.whereabouts,
+          verifiedSiteId: res.verifiedSiteId,
+          hasConflict: res.hasConflict,
+          hasPendingLocalEvent: res.hasPendingLocalEvent,
+          version: res.version,
+          active: res.active,
+          assessedSource: res.assessedSource,
+          assessedAtUtc: res.assessedAtUtc,
+          hasLinkedAccount: _managedAccounts.any(
+            (a) => !a.disabled && a.residentId == res.id,
+          ),
+        );
+      }
+    }
     return AdminResult(
       resourceId: target.accountId,
       version: nextEpoch,
       requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
     );
+  }
+
+  /// Test helper to force an issued staff grant into an expired timestamp.
+  void expireGrantForTesting(String grantId) {
+    final past = DateTime.now().toUtc().subtract(const Duration(minutes: 5));
+    for (var i = 0; i < _managedAccounts.length; i++) {
+      final acc = _managedAccounts[i];
+      if (!acc.activeGrants.any((g) => g.id == grantId)) continue;
+      _managedAccounts[i] = ManagedAccountView(
+        accountId: acc.accountId,
+        membershipId: acc.membershipId,
+        username: acc.username,
+        role: acc.role,
+        areaId: acc.areaId,
+        areaLabel: acc.areaLabel,
+        householdId: acc.householdId,
+        householdCode: acc.householdCode,
+        residentId: acc.residentId,
+        residentName: acc.residentName,
+        disabled: acc.disabled,
+        mustChangePassword: acc.mustChangePassword,
+        scopeEpoch: acc.scopeEpoch,
+        activeGrants: acc.activeGrants
+            .map(
+              (g) => g.id == grantId
+                  ? StaffGrantView(
+                      id: g.id,
+                      membershipId: g.membershipId,
+                      capability: g.capability,
+                      mode: g.mode,
+                      areaId: g.areaId,
+                      areaLabel: g.areaLabel,
+                      siteId: g.siteId,
+                      siteLabel: g.siteLabel,
+                      operationId: g.operationId,
+                      expiresAtUtc: past,
+                      revokedAtUtc: g.revokedAtUtc,
+                    )
+                  : g,
+            )
+            .toList(growable: false),
+      );
+      _emitAll();
+      return;
+    }
   }
 
   AdminResult _handleIssueGrantAdmin(AdminCommand command) {
