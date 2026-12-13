@@ -9,6 +9,7 @@ pub mod middleware;
 pub mod sync;
 
 use axum::{
+    extract::DefaultBodyLimit,
     routing::{get, patch, post},
     Router,
 };
@@ -48,6 +49,7 @@ use crate::{
             get_lifecycle_phase, get_operation_evaluation, list_recovery_case_history,
             list_recovery_cases, transition_lifecycle_phase,
         },
+        reporting::{commit_csv_import, export_aggregate_report, preview_csv_import},
         road_reports::{create_road_report, list_road_reports, verify_road_report},
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
@@ -187,7 +189,16 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/handovers/{id}/ack", post(ack_handover))
         .route("/api/v1/followups", get(list_followup_cases))
+        .route(
+            "/api/v1/reports/aggregate/export",
+            get(export_aggregate_report),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
+
+    let csv_import_routes = Router::new()
+        .route("/api/v1/roster/import/preview", post(preview_csv_import))
+        .route("/api/v1/roster/import/commit", post(commit_csv_import))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
     let sync_event_routes = Router::new()
         .route("/api/v1/sync/events", post(submit_sync_events))
@@ -209,9 +220,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/public/sites", get(list_public_sites))
         .route("/api/v1/public/guides", get(list_public_guides))
         .merge(admin_auth_routes)
+        .merge(csv_import_routes)
         .merge(sync_event_routes)
         .with_state(state)
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))

@@ -11,6 +11,7 @@ pub mod operations;
 pub mod public;
 pub mod realtime;
 pub mod recovery;
+pub mod reporting;
 pub mod road_reports;
 pub mod roster;
 pub mod routing;
