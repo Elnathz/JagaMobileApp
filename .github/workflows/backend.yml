@@ -97,8 +97,8 @@ jobs:
 
       - name: Dependency advisory & license audit
         run: |
-          cargo audit --locked
-          cargo deny check
+          cargo audit
+          cargo deny --locked check
 
       - name: Secret pattern scan
         working-directory: .
