@@ -323,6 +323,25 @@ class _RecordingRepo implements JagaRepository {
   Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
     MapContingencyCommand command,
   ) => inner.mapContingencyJournal(command);
+
+  @override
+  bool get supportsRecovery => inner.supportsRecovery;
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
+    String caseId,
+  ) => inner.fetchRecoveryCaseHistory(caseId);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  }) => inner.fetchOperationEvaluation(operationId, external: external);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  ) => inner.createOperationEvaluation(command);
 }
 
 Widget _wrap({

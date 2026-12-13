@@ -23,6 +23,7 @@ export 'network/governance_api.dart';
 export 'network/handovers_api.dart';
 export 'network/inbox_api.dart';
 export 'network/public_api.dart';
+export 'network/recovery_api.dart';
 export 'network/road_reports_api.dart';
 export 'network/sync_api.dart';
 export 'providers/core_providers.dart';

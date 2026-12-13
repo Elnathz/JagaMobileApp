@@ -14,6 +14,7 @@ import '../network/governance_api.dart';
 import '../network/handovers_api.dart';
 import '../network/inbox_api.dart';
 import '../network/public_api.dart';
+import '../network/recovery_api.dart';
 import '../network/road_reports_api.dart';
 import '../network/sync_api.dart';
 import '../network/wire_json.dart';
@@ -55,6 +56,7 @@ class HttpJagaRepository implements JagaRepository {
     AuthApi? authApi,
     GovernanceApi? governanceApi,
     HandoversApi? handoversApi,
+    RecoveryApi? recoveryApi,
     SseTransport? realtimeTransport,
     bool initialForeground = false,
     String? publicCommunity,
@@ -70,6 +72,7 @@ class HttpJagaRepository implements JagaRepository {
        _roadReportsApi = roadReportsApi ?? RoadReportsApi(client),
        _governanceApi = governanceApi ?? GovernanceApi(client),
        _handoversApi = handoversApi ?? HandoversApi(client),
+       _recoveryApi = recoveryApi ?? RecoveryApi(client),
        _authApi = authApi ?? AuthApi(client),
        _publicCommunity = publicCommunity?.trim().isEmpty == true
            ? null
@@ -124,6 +127,7 @@ class HttpJagaRepository implements JagaRepository {
   final RoadReportsApi _roadReportsApi;
   final GovernanceApi _governanceApi;
   final HandoversApi _handoversApi;
+  final RecoveryApi _recoveryApi;
   late final RealtimeController _realtime;
   final String? _publicCommunity;
   int _sessionRevision = 0;
@@ -144,6 +148,7 @@ class HttpJagaRepository implements JagaRepository {
   final _roadReportsCtrl = StreamController<AppMode>.broadcast();
   final _governanceCtrl = StreamController<AppMode>.broadcast();
   final _handoverCtrl = StreamController<AppMode>.broadcast();
+  final _recoveryCtrl = StreamController<AppMode>.broadcast();
 
   SessionState _session = SessionState.guest();
   List<InboxItemView> _inbox = const <InboxItemView>[];
@@ -162,6 +167,10 @@ class HttpJagaRepository implements JagaRepository {
       <AppMode, List<ContingencyJournalView>>{};
   final Map<AppMode, List<HandoverRecordView>> _handovers =
       <AppMode, List<HandoverRecordView>>{};
+  final Map<AppMode, List<RecoveryCaseView>> _recoveryCases =
+      <AppMode, List<RecoveryCaseView>>{};
+  final Map<AppMode, LifecyclePhaseView> _lifecyclePhases =
+      <AppMode, LifecyclePhaseView>{};
   final Set<String> _lazyRefreshStarted = <String>{};
   SyncView _sync = const SyncView(
     isSyncing: false,
@@ -1075,11 +1084,14 @@ class HttpJagaRepository implements JagaRepository {
     _followups.clear();
     _contingencyJournals.clear();
     _handovers.clear();
+    _recoveryCases.clear();
+    _lifecyclePhases.clear();
     _lazyRefreshStarted.clear();
     if (!_disposed) {
       for (final mode in AppMode.values) {
         _governanceCtrl.add(mode);
         _handoverCtrl.add(mode);
+        _recoveryCtrl.add(mode);
       }
     }
   }
@@ -1984,58 +1996,6 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
-  bool get supportsRecoveryLifecycle => false;
-
-  @override
-  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) =>
-      Stream<LifecyclePhaseView?>.value(null);
-
-  @override
-  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
-      Stream<List<RecoveryCaseView>>.value(const <RecoveryCaseView>[]);
-
-  @override
-  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
-    String caseId,
-    AppMode mode,
-  ) => Stream<List<RecoveryCaseHistoryEntry>>.value(
-    const <RecoveryCaseHistoryEntry>[],
-  );
-
-  @override
-  Stream<OperationEvaluationView?> watchOperationEvaluation(
-    AppMode mode, {
-    bool externalView = false,
-  }) => Stream<OperationEvaluationView?>.value(null);
-
-  @override
-  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
-    TransitionPhaseCommand command,
-  ) async =>
-      AppError<LifecyclePhaseView>(_unavailable('Transisi fase bencana'));
-
-  @override
-  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
-    CreateRecoveryCaseCommand command,
-  ) async =>
-      AppError<RecoveryCaseView>(_unavailable('Pembuatan kasus pemulihan'));
-
-  @override
-  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
-    RecoveryCaseActionCommand command,
-  ) async =>
-      AppError<RecoveryCaseView>(_unavailable('Tindak lanjut kasus pemulihan'));
-
-  @override
-  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
-    required AppMode mode,
-    String? notes,
-    bool externalView = false,
-  }) async => AppError<OperationEvaluationView>(
-    _unavailable('Ringkasan evaluasi operasi'),
-  );
-
-  @override
   void setForeground(bool isForeground) =>
       _realtime.setForeground(isForeground);
 
@@ -2199,6 +2159,391 @@ class HttpJagaRepository implements JagaRepository {
     return updated;
   });
 
+  // --- Disaster Lifecycle & Recovery Monitoring (WBS 3.21 / FR39–41) ---
+
+  @override
+  bool get supportsRecovery => true;
+
+  Future<void> _refreshRecoveryCasesFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _recoveryApi.fetchRecoveryCases(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _recoveryCases[mode] = List<RecoveryCaseView>.unmodifiable(items);
+    _recoveryCtrl.add(mode);
+  }
+
+  Future<void> _refreshLifecyclePhaseFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final phase = await _withBearerRetry(
+      (token) => _recoveryApi.fetchLifecyclePhase(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _lifecyclePhases[mode] = phase;
+    _recoveryCtrl.add(mode);
+  }
+
+  @override
+  bool get supportsRecoveryLifecycle => true;
+
+  bool _hasRecoveryCaseAuthority(SessionState session) =>
+      session.role == UserRole.koordinatorDesa ||
+      session.role == UserRole.koordinatorRt ||
+      (session.role == UserRole.relawan &&
+          session.capabilities.any(
+            (c) =>
+                c == 'manage_recovery' ||
+                c == 'manage_operation' ||
+                c == 'review_conflict',
+          ));
+
+  bool _hasEvaluationAuthority(SessionState session) =>
+      session.role == UserRole.koordinatorDesa ||
+      session.role == UserRole.koordinatorRt ||
+      (session.role == UserRole.relawan &&
+          session.capabilities.any(
+            (c) => c == 'manage_recovery' || c == 'manage_operation',
+          ));
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
+      _watchModeList(
+        mode: mode,
+        updates: _recoveryCtrl.stream,
+        canRead: () => _canReadStaffEndpoints,
+        current: () => _recoveryCases[mode],
+        refreshKey: 'recovery_cases:${mode.wireName}',
+        refresh: () => _refreshRecoveryCasesFor(mode),
+      );
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!_hasRecoveryCaseAuthority(session)) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.sourceOperationId) ||
+        !WireJson.uuidPattern.hasMatch(command.subjectId) ||
+        command.category.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Operasi sumber, subjek, dan kategori pemulihan wajib diisi.',
+      );
+    }
+    final created = await _withBearerRetry(
+      (token) => _recoveryApi.createRecoveryCase(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _recoveryCases[command.mode] ?? const <RecoveryCaseView>[];
+    _recoveryCases[command.mode] = List<RecoveryCaseView>.unmodifiable([
+      created,
+      ...list.where((c) => c.caseId != created.caseId),
+    ]);
+    if (!_disposed) _recoveryCtrl.add(command.mode);
+    return created;
+  });
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.caseId) ||
+        command.reason.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID kasus pemulihan dan alasan tindakan wajib diisi.',
+      );
+    }
+    final updated = await _withBearerRetry(
+      (token) => _recoveryApi.actOnRecoveryCase(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _recoveryCases[command.mode] ?? const <RecoveryCaseView>[];
+    final next = list.any((c) => c.caseId == updated.caseId)
+        ? list.map((c) => c.caseId == updated.caseId ? updated : c).toList()
+        : [updated, ...list];
+    _recoveryCases[command.mode] = List<RecoveryCaseView>.unmodifiable(next);
+    if (!_disposed) _recoveryCtrl.add(command.mode);
+    return updated;
+  });
+
+  @override
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  ) {
+    return Stream<List<RecoveryCaseHistoryEntry>>.multi((controller) {
+      Future<void> load() async {
+        final result = await fetchRecoveryCaseHistory(caseId);
+        if (controller.isClosed) return;
+        switch (result) {
+          case AppSuccess<List<RecoveryCaseHistoryEntry>>(:final data):
+            controller.add(data);
+          case AppError<List<RecoveryCaseHistoryEntry>>():
+            controller.add(const <RecoveryCaseHistoryEntry>[]);
+        }
+      }
+
+      unawaited(load());
+      final sub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) unawaited(load());
+      });
+      controller.onCancel = sub.cancel;
+    });
+  }
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
+    String caseId,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(caseId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID kasus pemulihan tidak valid.',
+      );
+    }
+    final history = await _withBearerRetry(
+      (token) => _recoveryApi.fetchRecoveryCaseHistory(
+        caseId: caseId,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    return history;
+  });
+
+  @override
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  }) {
+    return Stream<OperationEvaluationView?>.multi((controller) {
+      Future<void> load() async {
+        if (!_canReadStaffEndpoints) {
+          if (!controller.isClosed) controller.add(null);
+          return;
+        }
+        final op = await watchActiveOperation().first;
+        if (op == null || op.mode != mode) {
+          if (!controller.isClosed) controller.add(null);
+          return;
+        }
+        final result = await fetchOperationEvaluation(
+          op.id,
+          external: externalView,
+        );
+        if (controller.isClosed) return;
+        switch (result) {
+          case AppSuccess<OperationEvaluationView>(:final data):
+            controller.add(data);
+          case AppError<OperationEvaluationView>():
+            controller.add(null);
+        }
+      }
+
+      unawaited(load());
+      final sub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) unawaited(load());
+      });
+      controller.onCancel = sub.cancel;
+    });
+  }
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) {
+    return Stream<LifecyclePhaseView?>.multi((controller) {
+      StreamSubscription<SessionState>? sessionSub;
+      StreamSubscription<AppMode>? updateSub;
+
+      void emitCurrent() {
+        if (controller.isClosed) return;
+        if (!_canReadStaffEndpoints && _session.role != UserRole.warga) {
+          controller.add(null);
+          return;
+        }
+        final cached = _lifecyclePhases[mode];
+        controller.add(cached);
+        final key = 'lifecycle_phase:${mode.wireName}';
+        if (cached == null && _lazyRefreshStarted.add(key)) {
+          unawaited(
+            _refreshLifecyclePhaseFor(mode).catchError((_) {
+              _lazyRefreshStarted.remove(key);
+            }),
+          );
+        }
+      }
+
+      sessionSub = _sessionCtrl.stream.listen((_) => emitCurrent());
+      updateSub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) emitCurrent();
+      });
+      emitCurrent();
+
+      controller.onCancel = () async {
+        await sessionSub?.cancel();
+        await updateSub?.cancel();
+      };
+    });
+  }
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionPhaseCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role != UserRole.koordinatorDesa) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (command.authorityRef.trim().isEmpty ||
+        command.authoritySource.trim().isEmpty ||
+        command.reason.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Referensi otoritas, sumber, dan alasan transisi wajib diisi.',
+      );
+    }
+    final updated = await _withBearerRetry(
+      (token) => _recoveryApi.transitionLifecyclePhase(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    _lifecyclePhases[command.mode] = updated;
+    if (!_disposed) _recoveryCtrl.add(command.mode);
+    return updated;
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  }) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!_hasEvaluationAuthority(session)) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(operationId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID operasi tidak valid.',
+      );
+    }
+    final mode = session.appMode;
+    final eval = await _withBearerRetry(
+      (token) => _recoveryApi.fetchOperationEvaluation(
+        operationId: operationId,
+        expectedMode: mode,
+        external: external,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    return eval;
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  }) async {
+    final op = await watchActiveOperation().first;
+    if (op == null || op.mode != mode) {
+      return AppError<OperationEvaluationView>(
+        AppFailure.validation(
+          code: 'NO_ACTIVE_OPERATION',
+          userMessage: 'Belum ada operasi aktif untuk dibuatkan evaluasi.',
+        ),
+      );
+    }
+    return createOperationEvaluation(
+      CreateOperationEvaluationCommand(
+        mode: mode,
+        operationId: op.id,
+        notes: notes,
+        externalSuppressed: externalView,
+      ),
+    );
+  }
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!_hasEvaluationAuthority(session)) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.operationId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID operasi tidak valid.',
+      );
+    }
+    final eval = await _withBearerRetry(
+      (token) => _recoveryApi.createOperationEvaluation(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    return eval;
+  });
+
   @override
   void dispose() {
     _disposed = true;
@@ -2210,5 +2555,6 @@ class HttpJagaRepository implements JagaRepository {
     _roadReportsCtrl.close();
     _governanceCtrl.close();
     _handoverCtrl.close();
+    _recoveryCtrl.close();
   }
 }

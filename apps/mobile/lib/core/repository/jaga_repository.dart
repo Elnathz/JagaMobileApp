@@ -119,17 +119,25 @@ abstract interface class JagaRepository {
     AckHandoverCommand command,
   );
 
-  // --- Lifecycle, Recovery & Operation Evaluation (v0.6 / WBS 3.20 / UI56-60) ---
+  // --- Lifecycle, Recovery & Operation Evaluation (v0.6 / WBS 3.20 & 3.21 / FR39–41) ---
   bool get supportsRecoveryLifecycle => false;
+  bool get supportsRecovery => supportsRecoveryLifecycle;
   Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode);
   Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode);
   Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
     String caseId,
     AppMode mode,
   );
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
+    String caseId,
+  );
   Stream<OperationEvaluationView?> watchOperationEvaluation(
     AppMode mode, {
     bool externalView = false,
+  });
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
   });
   Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
     TransitionPhaseCommand command,
@@ -145,6 +153,9 @@ abstract interface class JagaRepository {
     String? notes,
     bool externalView = false,
   });
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  );
 
   // --- Coordinator Governance, Visitors, Follow-ups & Contingency (WBS 3.13) ---
   bool get supportsGovernance => false;
