@@ -554,6 +554,17 @@ async fn t09_t15_sites_operations_authority_gate_amendments_and_map() {
     assert_eq!(drill_open["data"]["status"], "OPEN");
 
     // 3. Amend target ADD + EXCLUDE preserves initial_targets_count
+    let (st, bootstrap) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bootstrap}");
+    let cursor = bootstrap["data"]["cursor"].as_str().unwrap();
+
     let (st, amended) = send_req(
         &app,
         Method::POST,
@@ -589,6 +600,30 @@ async fn t09_t15_sites_operations_authority_gate_amendments_and_map() {
     assert_eq!(excluded["data"]["initial_targets_count"], 2);
     assert_eq!(excluded["data"]["active_targets_count"], 2);
     assert_eq!(excluded["data"]["version"], 4);
+
+    let (st, pulled) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pulled}");
+    let target_changes: Vec<_> = pulled["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["entity_kind"] == "operation_target")
+        .collect();
+    assert_eq!(target_changes.len(), 2);
+    for change in target_changes {
+        assert_eq!(change["entity_id"], fix.res_extra.to_string());
+        assert_eq!(change["scope_operation_id"], op1_id);
+        assert_eq!(change["op"], "upsert");
+        assert_eq!(change["entity"]["in_initial_snapshot"], false);
+        assert!(change["entity"]["excluded_at"].is_string());
+    }
 
     // 4. GET /api/v1/map/operational returns RT aggregates + site markers, zero resident PII
     let (st, map_resp) = send_req(
@@ -911,6 +946,17 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
     assert_eq!(rt01_proj["status"], "VERIFIED_SHELTER");
     assert!(!rt01_proj["latest_report_observation_id"].is_null());
 
+    let (st, bootstrap) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bootstrap}");
+    let cursor = bootstrap["data"]["cursor"].as_str().unwrap();
+
     // 3. Conflicting arrival for res_rt03 at Site B with stale expected_version=1 -> review_required (no LWW)
     let ev_conflict = fix.coord.sign_event(json!({
         "schema_version": 2,
@@ -988,6 +1034,31 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
     assert_eq!(st, StatusCode::OK, "rco: {rco}");
     assert_eq!(rco["data"]["receipts"][0]["code"], "STAY_CHECKED_OUT");
     assert_eq!(rco["data"]["receipts"][0]["resource_version"], 5);
+
+    let (st, pulled) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pulled}");
+    let stays: Vec<_> = pulled["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["entity_kind"] == "stay")
+        .map(|item| &item["entity"])
+        .collect();
+    assert!(stays
+        .iter()
+        .any(|stay| stay["resident_id"] == fix.res_rt03.to_string() && stay["conflict"] == true));
+    assert!(stays
+        .iter()
+        .any(|stay| stay["resident_id"] == fix.res_rt01.to_string()
+            && stay["checked_out_at"].is_string()
+            && stay["checkout_observation_id"].is_string()));
 
     // 5. VISITOR_OBSERVED at Site A keeps unlisted_visitors separate, then match + amend
     let visitor_id = Uuid::new_v4();
@@ -1149,6 +1220,17 @@ async fn operation_stays_enforces_rt_area_and_volunteer_grant_scope() {
     }
     let rt01_tok = &scoped_tokens[0];
     let rt03_tok = &scoped_tokens[1];
+
+    let (st, bootstrap) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bootstrap}");
+    let cursor = bootstrap["data"]["cursor"].as_str().unwrap();
 
     let (_, s_a) = send_req(
         &app,
@@ -1363,6 +1445,40 @@ async fn operation_stays_enforces_rt_area_and_volunteer_grant_scope() {
     .await;
     assert_eq!(st, StatusCode::OK, "desa stays: {desa_stays}");
     assert_eq!(desa_stays["data"].as_array().unwrap().len(), 2);
+
+    for (token, resident_id, uri) in [
+        (
+            rt01_tok,
+            fix.res_rt01,
+            format!("/api/v1/sync/pull?cursor={cursor}"),
+        ),
+        (
+            rt03_tok,
+            fix.res_rt03,
+            "/api/v1/sync/pull?mode=operational".to_owned(),
+        ),
+        (
+            vol_tok,
+            fix.res_rt01,
+            "/api/v1/sync/pull?mode=operational".to_owned(),
+        ),
+    ] {
+        let (st, pulled) = send_req(&app, Method::GET, &uri, Some(token), None).await;
+        assert_eq!(st, StatusCode::OK, "{pulled}");
+        for kind in ["operation_target", "stay"] {
+            let changes: Vec<_> = pulled["data"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["entity_kind"] == kind)
+                .collect();
+            assert!(!changes.is_empty(), "missing {kind}");
+            for item in changes {
+                assert_eq!(item["scope_operation_id"], op_id.to_string());
+                assert_eq!(item["entity"]["resident_id"], resident_id.to_string());
+            }
+        }
+    }
 
     temp.cleanup().await;
 }

@@ -676,14 +676,7 @@ async fn openapi_bootstrap_and_sync_pull_actual_responses_match_schema() {
         .execute(&temp.pool)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE community_seq SET next_seq = 2 WHERE community_id = $1 AND mode = 'operational'",
-    )
-    .bind(community_id)
-    .execute(&temp.pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_operation_id) VALUES ($1, 'operational', 1, 'help_request', $2, 'upsert', 1, $3)")
+    sqlx::query("SELECT jaga_append_change($1, 'operational', 'help_request', $2, 'upsert', 1, NULL, $3, NULL)")
         .bind(community_id)
         .bind(hr_id)
         .bind(op_id)
@@ -737,6 +730,19 @@ async fn openapi_bootstrap_and_sync_pull_actual_responses_match_schema() {
     validate_sync_envelope(&yaml, "SyncPullData", &pull_resp).expect(
         "actual GET /api/v1/sync/pull handler response must satisfy OpenAPI SyncPullData schema",
     );
+    let items = pull_resp["data"]["items"].as_array().unwrap();
+    for (kind, collection) in [
+        ("operation_target", "operation_targets"),
+        ("stay", "stays"),
+        ("inbox_item", "inbox_items"),
+    ] {
+        let item = items
+            .iter()
+            .find(|item| item["entity_kind"] == kind)
+            .unwrap();
+        assert_eq!(item["entity"], actual_boot["snapshot"][collection][0]);
+    }
+
     let cursor = actual_boot["cursor"].as_str().unwrap();
     let (status, resumed_pull) = send_req(
         &app,
