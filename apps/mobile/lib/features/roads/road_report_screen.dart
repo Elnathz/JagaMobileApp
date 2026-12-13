@@ -552,11 +552,17 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                           }
                         });
                       },
-                      onDiscardDraft: () {
-                        controller.discardRoadReportDraft(draft);
+                      onDiscardDraft: () async {
+                        final ok = await controller.discardRoadReportDraft(
+                          draft,
+                        );
+                        if (!mounted) return;
                         setState(() {
-                          _feedbackIsError = false;
-                          _feedback = 'Draf laporan lokal dihapus.';
+                          _feedbackIsError = !ok;
+                          _feedback = ok
+                              ? 'Draf laporan lokal dihapus.'
+                              : (controller.lastError ??
+                                    'Gagal menghapus draf lokal.');
                         });
                       },
                     ),

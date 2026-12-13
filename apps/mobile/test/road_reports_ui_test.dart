@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
@@ -13,10 +14,30 @@ import 'package:jaga_mobile/core/network/auth_session_client.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:jaga_mobile/core/repository/http_jaga_repository.dart';
 import 'package:jaga_mobile/core/security/device_key_store.dart';
+import 'package:jaga_mobile/core/security/road_report_draft_store.dart';
 import 'package:jaga_mobile/core/security/session_store.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:jaga_mobile/features/roads/road_report_screen.dart';
 import 'package:material_ui/material_ui.dart';
+
+class _FailingDraftSecretStore implements SecretKeyStore {
+  final InMemorySecretStore inner = InMemorySecretStore();
+  bool failWrites = true;
+
+  @override
+  Future<void> delete(String key) => inner.delete(key);
+
+  @override
+  Future<String?> read(String key) => inner.read(key);
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (failWrites) {
+      throw StateError('keystore write unavailable');
+    }
+    await inner.write(key, value);
+  }
+}
 
 class _TrackingRoadRepository extends FakeJagaRepository {
   final List<CreateRoadReportCommand> capturedCreateCommands =
@@ -70,6 +91,10 @@ Future<void> _scrollToAndEnsure(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+  });
+
   group('WBS 3.19 / UI53–54: Road Report & Verification UI', () {
     testWidgets(
       'Guest views public corridor status read-only on VolcanoMapScreen and RoadConditionsScreen without mutating',
@@ -582,5 +607,260 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'Road drafts persist across controller/repository restart, isolate account/dataMode/appMode, gate on lock/auth, and clear atomically on retry',
+      (tester) async {
+        final sharedSecretStore = InMemorySecretStore();
+        final observedAt = DateTime.now().toUtc().subtract(
+          const Duration(minutes: 12),
+        );
+
+        // 1. First session: relawan goes offline and fails to submit road report
+        final repo1 = _TrackingRoadRepository();
+        addTearDown(repo1.dispose);
+        final ctrl1 = AppController(
+          repository: repo1,
+          roadDraftStore: RoadReportDraftStore(sharedSecretStore),
+        );
+        expect(
+          await ctrl1.signIn(username: 'relawan', password: 'demo-password'),
+          isTrue,
+        );
+        repo1.simulateOffline = true;
+
+        final seg01 = ctrl1.roadGraph!.segments.first;
+        final failedSubmit = await ctrl1.submitRoadReport(
+          segment: seg01,
+          category: RoadReportCategory.closed,
+          direction: RoadDirection.twoWay,
+          profile: RoadTravelProfile.car,
+          observedAtUtc: observedAt,
+          note: 'Pohon tumbang di tikungan jembatan.',
+        );
+        expect(failedSubmit, isNull);
+        expect(ctrl1.lastFailureCode, 'OFFLINE');
+        expect(repo1.capturedCreateCommands.length, 1);
+        final savedKey = repo1.capturedCreateCommands.single.idempotencyKey;
+        expect(ctrl1.scopedRoadReportDrafts.length, 1);
+        expect(
+          ctrl1.scopedRoadReportDrafts.single.pendingIdempotencyKey,
+          savedKey,
+        );
+        expect(ctrl1.scopedRoadReportDrafts.single.observedAtUtc, observedAt);
+
+        // Simulate app/process shutdown
+        ctrl1.dispose();
+        repo1.dispose();
+
+        // 2. Restarted process: fresh repository + fresh AppController sharing only SecretKeyStore
+        final repo2 = _TrackingRoadRepository();
+        addTearDown(repo2.dispose);
+        final ctrl2 = AppController(
+          repository: repo2,
+          roadDraftStore: RoadReportDraftStore(sharedSecretStore),
+        );
+        addTearDown(ctrl2.dispose);
+
+        // Must NOT expose drafts while unauthenticated / guest
+        expect(ctrl2.isAuthenticated, isFalse);
+        expect(ctrl2.scopedRoadReportDrafts, isEmpty);
+
+        // Another account (koor_desa) must NOT see relawan's draft, and drill mode must stay isolated
+        await ctrl2.signIn(username: 'koor_desa', password: 'demo-password');
+        expect(ctrl2.scopedRoadReportDrafts, isEmpty);
+
+        repo2.simulateOffline = true;
+        final koorFail = await ctrl2.submitRoadReport(
+          segment: ctrl2.roadGraph!.segments.first,
+          category: RoadReportCategory.hazard,
+          observedAtUtc: observedAt,
+          note: 'Draf khusus koor operasional.',
+        );
+        expect(koorFail, isNull);
+        expect(ctrl2.scopedRoadReportDrafts.length, 1);
+
+        // Switch koor_desa into drill mode -> operational draft must not leak into drill
+        ctrl2.setDrillMode(true);
+        await tester.pump();
+        expect(ctrl2.scopedRoadReportDrafts, isEmpty);
+        ctrl2.setDrillMode(false);
+        await tester.pump();
+        expect(ctrl2.scopedRoadReportDrafts.length, 1);
+
+        // Re-authenticate as relawan -> original draft & UUID idempotencyKey restore intact
+        repo2.simulateOffline = false;
+        expect(
+          await ctrl2.signIn(username: 'relawan', password: 'demo-password'),
+          isTrue,
+        );
+        expect(ctrl2.scopedRoadReportDrafts.length, 1);
+        final restored = ctrl2.scopedRoadReportDrafts.single;
+        expect(restored.pendingIdempotencyKey, savedKey);
+        expect(restored.observedAtUtc, observedAt);
+        expect(restored.category, RoadReportCategory.closed);
+        expect(restored.direction, RoadDirection.twoWay);
+        expect(restored.profile, RoadTravelProfile.car);
+        expect(restored.note, 'Pohon tumbang di tikungan jembatan.');
+
+        // Expired lease must immediately hide/lock drafts until scope re-validated
+        repo2.setLeaseStatusForTesting(LeaseStatus.expired);
+        await tester.pump();
+        expect(ctrl2.scopedRoadReportDrafts, isEmpty);
+
+        // Re-authenticate / restore valid scope and rebootstrap
+        expect(
+          await ctrl2.signIn(username: 'relawan', password: 'demo-password'),
+          isTrue,
+        );
+        expect(await ctrl2.refreshBootstrap(), isTrue);
+        expect(ctrl2.scopedRoadReportDrafts.length, 1);
+        expect(
+          ctrl2.scopedRoadReportDrafts.single.pendingIdempotencyKey,
+          savedKey,
+        );
+
+        // Retry via UI with original key when online
+        await tester.pumpWidget(
+          _wrap(
+            controller: ctrl2,
+            builder: (_) => RoadConditionsScreen(controller: ctrl2),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final retryBtn = find.byKey(ValueKey('road-draft-retry-$savedKey'));
+        await _scrollToAndEnsure(tester, retryBtn);
+        await tester.tap(retryBtn);
+        await tester.pumpAndSettle();
+
+        // capturedCreateCommands has [0] from koorFail + [1] from relawan's retried draft
+        expect(repo2.capturedCreateCommands.length, 2);
+        expect(repo2.capturedCreateCommands.last.idempotencyKey, savedKey);
+        expect(repo2.capturedCreateCommands.last.observedAtUtc, observedAt);
+        expect(ctrl2.scopedRoadReportDrafts, isEmpty);
+
+        // Logout hides everything & clears active view
+        await ctrl2.signOut();
+        expect(ctrl2.scopedRoadReportDrafts, isEmpty);
+
+        // 3. Third restart: verified committed draft does NOT come back, koor_desa draft still intact
+        final repo3 = _TrackingRoadRepository();
+        addTearDown(repo3.dispose);
+        final ctrl3 = AppController(
+          repository: repo3,
+          roadDraftStore: RoadReportDraftStore(sharedSecretStore),
+        );
+        addTearDown(ctrl3.dispose);
+        await ctrl3.signIn(username: 'relawan', password: 'demo-password');
+        expect(ctrl3.scopedRoadReportDrafts, isEmpty);
+        await ctrl3.signIn(username: 'koor_desa', password: 'demo-password');
+        expect(ctrl3.scopedRoadReportDrafts.length, 1);
+        expect(
+          ctrl3.scopedRoadReportDrafts.single.note,
+          'Draf khusus koor operasional.',
+        );
+
+        // Verify distinct namespace isolation across DataMode.live vs DataMode.fixture
+        const relawanLive = SessionState(
+          role: UserRole.relawan,
+          dataMode: DataMode.live,
+          appMode: AppMode.operational,
+          accountId: 'acc-relawan',
+          communityId: 'comm-1',
+          leaseStatus: LeaseStatus.active,
+        );
+        const relawanFixture = SessionState(
+          role: UserRole.relawan,
+          dataMode: DataMode.fixture,
+          appMode: AppMode.operational,
+          accountId: 'acc-relawan',
+          communityId: 'comm-1',
+          leaseStatus: LeaseStatus.active,
+        );
+        expect(
+          RoadReportDraftStore.namespaceForSession(
+            relawanLive,
+            activeAppMode: AppMode.operational,
+          ),
+          isNot(
+            RoadReportDraftStore.namespaceForSession(
+              relawanFixture,
+              activeAppMode: AppMode.operational,
+            ),
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Road draft storage failure surfaces explicit error without false saved claim and corrupt blob fails closed',
+      (tester) async {
+        // 1. Corrupt blob in store fails closed instead of crashing or trusting partial JSON
+        final corruptBacking = InMemorySecretStore();
+        await corruptBacking.write(
+          RoadReportDraftStore.storageKey,
+          '{"version":1,"namespaces":{"bad":123}}',
+        );
+        final storeFromCorrupt = RoadReportDraftStore(corruptBacking);
+        expect(await storeFromCorrupt.loadForNamespace('bad'), isEmpty);
+        expect(
+          await corruptBacking.read(RoadReportDraftStore.storageKey),
+          isNull,
+        );
+
+        // 2. Failing keystore write prevents claiming "Draf tersimpan di HP"
+        final repo = _TrackingRoadRepository();
+        addTearDown(repo.dispose);
+        final failingStore = _FailingDraftSecretStore();
+        final controller = AppController(
+          repository: repo,
+          roadDraftStore: RoadReportDraftStore(failingStore),
+        );
+        addTearDown(controller.dispose);
+        expect(
+          await controller.signIn(
+            username: 'relawan',
+            password: 'demo-password',
+          ),
+          isTrue,
+        );
+        repo.simulateOffline = true;
+
+        await tester.pumpWidget(
+          _wrap(
+            controller: controller,
+            builder: (_) => RoadConditionsScreen(controller: controller),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final createBtn = find.byKey(
+          const ValueKey('road-create-report-button'),
+        );
+        await _scrollToAndEnsure(tester, createBtn);
+        await tester.tap(createBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('road-form-note')),
+          'Batu besar menutup separuh jalan.',
+        );
+        final submitFormBtn = find.byKey(const ValueKey('road-form-submit'));
+        await tester.ensureVisible(submitFormBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitFormBtn);
+        await tester.pumpAndSettle();
+
+        expect(controller.lastFailureCode, 'DRAFT_STORAGE_ERROR');
+        expect(controller.scopedRoadReportDrafts, isEmpty);
+        // Bottom sheet stays open with error message instead of lying "Draf tersimpan di HP"
+        expect(find.text('Laporkan Akses Jalan'), findsOneWidget);
+        expect(
+          find.textContaining('draf gagal disimpan secara permanen'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

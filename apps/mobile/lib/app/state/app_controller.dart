@@ -11,6 +11,8 @@ import '../../core/maps/location_service.dart';
 import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import '../../core/repository/jaga_repository.dart';
+import '../../core/security/device_key_store.dart';
+import '../../core/security/road_report_draft_store.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
 typedef PasswordChangeHandler =
@@ -45,8 +47,10 @@ class AppController extends ChangeNotifier {
     this.locationService,
     this.passwordChangeHandler,
     this.shareTextHandler,
+    RoadReportDraftStore? roadDraftStore,
     this.enableOnlineMapTiles = false,
-  }) {
+  }) : _roadDraftStore =
+           roadDraftStore ?? RoadReportDraftStore(FlutterSecureSecretStore()) {
     _bindStreams();
   }
 
@@ -54,6 +58,7 @@ class AppController extends ChangeNotifier {
   final LocationService? locationService;
   final PasswordChangeHandler? passwordChangeHandler;
   final ShareTextHandler? shareTextHandler;
+  final RoadReportDraftStore _roadDraftStore;
   final bool enableOnlineMapTiles;
 
   final List<StreamSubscription<dynamic>> _subscriptions =
@@ -109,8 +114,10 @@ class AppController extends ChangeNotifier {
   static const _roadUuid = Uuid();
   RoadGraphSnapshotView? _roadGraph;
   List<RoadReportView> _roadReports = const <RoadReportView>[];
-  final List<({String namespaceKey, RoadReportView draft})> _roadReportDrafts =
-      <({String namespaceKey, RoadReportView draft})>[];
+  final List<RoadReportView> _roadReportDrafts = <RoadReportView>[];
+  String? _loadedRoadDraftNamespace;
+  int _roadDraftLoadEpoch = 0;
+  bool _disposed = false;
   StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
   StreamSubscription<List<RoadReportView>>? _roadReportsSub;
   AppMode? _boundRoadMode;
@@ -155,13 +162,66 @@ class AppController extends ChangeNotifier {
   List<RoadReportView> get roadReports => _roadReports;
   String? get lastFailureCode => _lastFailureCode;
 
-  String get _roadDraftNamespace =>
-      '${_session.dataMode.name}:${activeAppMode.wireName}:${_session.accountId ?? ""}';
+  String? get _validatedRoadDraftNamespace {
+    if (!repository.supportsRoadReports) return null;
+    return RoadReportDraftStore.namespaceForSession(
+      _session,
+      activeAppMode: activeAppMode,
+      mustChangePassword: mustChangePassword,
+    );
+  }
 
-  List<RoadReportView> get scopedRoadReportDrafts => _roadReportDrafts
-      .where((entry) => entry.namespaceKey == _roadDraftNamespace)
-      .map((entry) => entry.draft)
-      .toList(growable: false);
+  List<RoadReportView> get scopedRoadReportDrafts {
+    final ns = _validatedRoadDraftNamespace;
+    if (ns == null || _loadedRoadDraftNamespace != ns) {
+      return const <RoadReportView>[];
+    }
+    return List<RoadReportView>.unmodifiable(_roadReportDrafts);
+  }
+
+  /// Ensures durable road drafts for the currently verified scope are loaded.
+  Future<void> ensureRoadDraftsLoaded() =>
+      _syncRoadDraftsForActiveNamespace(force: true);
+
+  Future<void> _syncRoadDraftsForActiveNamespace({bool force = false}) async {
+    final targetNamespace = _validatedRoadDraftNamespace;
+    if (targetNamespace == null) {
+      _roadDraftLoadEpoch++;
+      if (_loadedRoadDraftNamespace != null || _roadReportDrafts.isNotEmpty) {
+        _loadedRoadDraftNamespace = null;
+        _roadReportDrafts.clear();
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
+      return;
+    }
+    if (!force && _loadedRoadDraftNamespace == targetNamespace) {
+      return;
+    }
+    final epoch = ++_roadDraftLoadEpoch;
+    try {
+      final loaded = await _roadDraftStore.loadForNamespace(targetNamespace);
+      if (_disposed ||
+          epoch != _roadDraftLoadEpoch ||
+          _validatedRoadDraftNamespace != targetNamespace) {
+        return;
+      }
+      _loadedRoadDraftNamespace = targetNamespace;
+      _roadReportDrafts
+        ..clear()
+        ..addAll(loaded);
+      notifyListeners();
+    } catch (_) {
+      if (_disposed || epoch != _roadDraftLoadEpoch) return;
+      _loadedRoadDraftNamespace = null;
+      _roadReportDrafts.clear();
+      _lastError =
+          'Draf laporan lokal belum dapat dipulihkan dari penyimpanan.';
+      _lastFailureCode = 'DRAFT_STORAGE_ERROR';
+      notifyListeners();
+    }
+  }
 
   int get pendingCount => _syncView.pendingCount + _syncView.relayedCount;
 
@@ -255,6 +315,12 @@ class AppController extends ChangeNotifier {
       }
       if (value.isAuthenticated) {
         _inGuestView = false;
+      }
+      final nextNs = _validatedRoadDraftNamespace;
+      if (nextNs != _loadedRoadDraftNamespace) {
+        _roadReportDrafts.clear();
+        _loadedRoadDraftNamespace = null;
+        unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       }
       _rebindRoadStreamsIfNeeded();
     });
@@ -357,6 +423,11 @@ class AppController extends ChangeNotifier {
           _recentReceipts.clear();
           _pendingAdminKeys.clear();
           _lastSyncResult = null;
+          _roadReportDrafts.clear();
+          _loadedRoadDraftNamespace = null;
+          _isBusy = false;
+          notifyListeners();
+          await _syncRoadDraftsForActiveNamespace(force: true);
           return true;
         case AppError<SessionState>(failure: final failure):
           _lastError = failure.userMessage;
@@ -405,6 +476,9 @@ class AppController extends ChangeNotifier {
       switch (result) {
         case AppSuccess<void>():
           _passwordChangedLocally = true;
+          _isBusy = false;
+          notifyListeners();
+          await _syncRoadDraftsForActiveNamespace(force: true);
           return true;
         case AppError<void>(failure: final failure):
           _lastError = failure.userMessage;
@@ -438,6 +512,9 @@ class AppController extends ChangeNotifier {
           _recentReceipts.clear();
           _pendingAdminKeys.clear();
           _lastSyncResult = null;
+          _roadDraftLoadEpoch++;
+          _loadedRoadDraftNamespace = null;
+          _roadReportDrafts.clear();
           return true;
         case AppError<void>(failure: final failure):
           _lastError = failure.userMessage;
@@ -462,7 +539,11 @@ class AppController extends ChangeNotifier {
     try {
       final result = await repository.bootstrap();
       switch (result) {
-        case AppSuccess<BootstrapSnapshot>():
+        case AppSuccess<BootstrapSnapshot>(data: final snapshot):
+          _session = snapshot.session;
+          _isBusy = false;
+          notifyListeners();
+          await _syncRoadDraftsForActiveNamespace(force: true);
           return true;
         case AppError<BootstrapSnapshot>(failure: final failure):
           _lastError = failure.userMessage;
@@ -520,7 +601,10 @@ class AppController extends ChangeNotifier {
     if (_session.role == UserRole.koordinatorDesa ||
         _session.role == UserRole.koordinatorRt) {
       _isDrillMode = enabled;
+      _roadReportDrafts.clear();
+      _loadedRoadDraftNamespace = null;
       _rebindRoadStreamsIfNeeded();
+      unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       notifyListeners();
     }
   }
@@ -1124,7 +1208,7 @@ class AppController extends ChangeNotifier {
         ? existingIdempotencyKey.trim()
         : _roadUuid.v4();
     final mode = activeAppMode;
-    final namespace = _roadDraftNamespace;
+    final namespace = _validatedRoadDraftNamespace;
     final cleanNote = note?.trim();
 
     _isBusy = true;
@@ -1147,17 +1231,17 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<RoadReportView>(data: final report):
-          _roadReportDrafts.removeWhere(
-            (e) =>
-                e.namespaceKey == namespace &&
-                e.draft.pendingIdempotencyKey == idemKey,
-          );
+          if (namespace != null) {
+            await _removeRoadDraft(namespace, idemKey);
+          }
           return report;
         case AppError<RoadReportView>(failure: final failure):
           _lastError = failure.userMessage;
           _lastFailureCode = failure.code;
-          if (failure.isRetryable && repository.supportsRoadReports) {
-            _saveOrKeepRoadDraft(
+          if (failure.isRetryable &&
+              repository.supportsRoadReports &&
+              namespace != null) {
+            await _saveOrKeepRoadDraft(
               namespaceKey: namespace,
               idemKey: idemKey,
               graphVersion: graph.graphVersion,
@@ -1175,8 +1259,10 @@ class AppController extends ChangeNotifier {
     } on AppFailure catch (failure) {
       _lastError = failure.userMessage;
       _lastFailureCode = failure.code;
-      if (failure.isRetryable && repository.supportsRoadReports) {
-        _saveOrKeepRoadDraft(
+      if (failure.isRetryable &&
+          repository.supportsRoadReports &&
+          namespace != null) {
+        await _saveOrKeepRoadDraft(
           namespaceKey: namespace,
           idemKey: idemKey,
           graphVersion: graph.graphVersion,
@@ -1200,7 +1286,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _saveOrKeepRoadDraft({
+  Future<bool> _saveOrKeepRoadDraft({
     required String namespaceKey,
     required String idemKey,
     required int graphVersion,
@@ -1211,34 +1297,58 @@ class AppController extends ChangeNotifier {
     required DateTime observedAtUtc,
     required String? note,
     required AppMode mode,
-  }) {
-    final alreadyExists = _roadReportDrafts.any(
-      (e) =>
-          e.namespaceKey == namespaceKey &&
-          e.draft.pendingIdempotencyKey == idemKey,
+  }) async {
+    final draft = RoadReportView(
+      reportId: idemKey,
+      graphVersion: graphVersion,
+      segmentId: segment.segmentId,
+      segmentLabel: segment.label,
+      category: category,
+      direction: direction,
+      profile: profile,
+      observedAtUtc: observedAtUtc,
+      receivedAtUtc: DateTime.now().toUtc(),
+      state: RoadReportState.pending,
+      version: 1,
+      note: note,
+      mode: mode,
+      isOwnReport: true,
+      isLocalDraft: true,
+      pendingIdempotencyKey: idemKey,
     );
-    if (alreadyExists) return;
-    _roadReportDrafts.insert(0, (
-      namespaceKey: namespaceKey,
-      draft: RoadReportView(
-        reportId: idemKey,
-        graphVersion: graphVersion,
-        segmentId: segment.segmentId,
-        segmentLabel: segment.label,
-        category: category,
-        direction: direction,
-        profile: profile,
-        observedAtUtc: observedAtUtc,
-        receivedAtUtc: DateTime.now().toUtc(),
-        state: RoadReportState.pending,
-        version: 1,
-        note: note,
-        mode: mode,
-        isOwnReport: true,
-        isLocalDraft: true,
-        pendingIdempotencyKey: idemKey,
-      ),
-    ));
+    try {
+      await _roadDraftStore.upsertDraft(namespaceKey, draft);
+      if (_disposed || _validatedRoadDraftNamespace != namespaceKey) {
+        return true;
+      }
+      _roadDraftLoadEpoch++;
+      _loadedRoadDraftNamespace = namespaceKey;
+      final exists = _roadReportDrafts.any(
+        (d) => (d.pendingIdempotencyKey ?? d.reportId) == idemKey,
+      );
+      if (!exists) {
+        _roadReportDrafts.insert(0, draft);
+      }
+      return true;
+    } catch (_) {
+      _lastError =
+          'Koneksi terputus dan draf gagal disimpan secara permanen di perangkat.';
+      _lastFailureCode = 'DRAFT_STORAGE_ERROR';
+      return false;
+    }
+  }
+
+  Future<void> _removeRoadDraft(String namespaceKey, String key) async {
+    try {
+      await _roadDraftStore.removeDraft(namespaceKey, key);
+    } finally {
+      if (!_disposed && _validatedRoadDraftNamespace == namespaceKey) {
+        _roadDraftLoadEpoch++;
+        _roadReportDrafts.removeWhere(
+          (d) => (d.pendingIdempotencyKey ?? d.reportId) == key,
+        );
+      }
+    }
   }
 
   Future<RoadReportView?> retryRoadReportDraft(RoadReportView draft) async {
@@ -1270,14 +1380,28 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  void discardRoadReportDraft(RoadReportView draft) {
+  Future<bool> discardRoadReportDraft(RoadReportView draft) async {
+    final ns = _validatedRoadDraftNamespace;
+    if (ns == null) return false;
     final key = draft.pendingIdempotencyKey ?? draft.reportId;
-    _roadReportDrafts.removeWhere(
-      (e) =>
-          e.namespaceKey == _roadDraftNamespace &&
-          (e.draft.pendingIdempotencyKey ?? e.draft.reportId) == key,
-    );
-    notifyListeners();
+    try {
+      await _roadDraftStore.removeDraft(ns, key);
+      if (!_disposed && _validatedRoadDraftNamespace == ns) {
+        _roadDraftLoadEpoch++;
+        _roadReportDrafts.removeWhere(
+          (d) => (d.pendingIdempotencyKey ?? d.reportId) == key,
+        );
+        notifyListeners();
+      }
+      return true;
+    } catch (_) {
+      _lastError = 'Draf lokal gagal dihapus dari penyimpanan.';
+      _lastFailureCode = 'DRAFT_STORAGE_ERROR';
+      if (!_disposed) {
+        notifyListeners();
+      }
+      return false;
+    }
   }
 
   /// WBS 3.19 / UI54: Authorized verification / rejection / reopen decision
@@ -1371,6 +1495,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
     for (final sub in _subscriptions) {
