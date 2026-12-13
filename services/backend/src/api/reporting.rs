@@ -2,11 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use axum::{
     extract::{Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -388,9 +389,9 @@ pub async fn preview_csv_import(
     Json(req): Json<CsvImportRequest>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<CsvImportPreviewDto>>), AppError> {
     member.require_coordinator()?;
-    if !matches!(req.mode.as_str(), "operational" | "drill") {
+    if req.mode != "operational" {
         return Err(AppError::InvalidInput(
-            "mode harus 'operational' atau 'drill'.".to_string(),
+            "Impor CSV roster hanya didukung pada mode 'operational'.".to_string(),
         ));
     }
 
@@ -431,19 +432,120 @@ pub async fn preview_csv_import(
     ))
 }
 
+fn extract_optional_idempotency_key(headers: &HeaderMap) -> Result<Option<Uuid>, AppError> {
+    let Some(raw) = headers.get("idempotency-key") else {
+        return Ok(None);
+    };
+    let s = raw
+        .to_str()
+        .map_err(|_| {
+            AppError::InvalidInput("Header Idempotency-Key harus UUID valid.".to_string())
+        })?
+        .trim();
+    if s.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Header Idempotency-Key tidak boleh kosong.".to_string(),
+        ));
+    }
+    let parsed = Uuid::parse_str(s).map_err(|_| {
+        AppError::InvalidInput("Header Idempotency-Key harus berupa UUID valid.".to_string())
+    })?;
+    Ok(Some(parsed))
+}
+
+fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn parse_csv_audit_replay(reason: &str) -> Option<(String, usize, usize, usize)> {
+    let mut payload_hash = None;
+    let mut hh = None;
+    let mut res = None;
+    let mut dup = None;
+    for part in reason.split(';') {
+        let trimmed = part.trim();
+        if let Some(v) = trimmed.strip_prefix("payload_sha256=") {
+            payload_hash = Some(v.to_string());
+        } else if let Some(v) = trimmed.strip_prefix("imported_households=") {
+            hh = v.parse::<usize>().ok();
+        } else if let Some(v) = trimmed.strip_prefix("imported_residents=") {
+            res = v.parse::<usize>().ok();
+        } else if let Some(v) = trimmed.strip_prefix("skipped_duplicates=") {
+            dup = v.parse::<usize>().ok();
+        }
+    }
+    Some((payload_hash?, hh?, res?, dup?))
+}
+
 pub async fn commit_csv_import(
     State(state): State<AppState>,
     member: ActiveMember,
+    headers: HeaderMap,
     Json(req): Json<CsvImportRequest>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<CsvImportCommitDto>>), AppError> {
     member.require_coordinator()?;
-    if !matches!(req.mode.as_str(), "operational" | "drill") {
+    if req.mode != "operational" {
         return Err(AppError::InvalidInput(
-            "mode harus 'operational' atau 'drill'.".to_string(),
+            "Impor CSV roster hanya didukung pada mode 'operational'.".to_string(),
         ));
     }
+    let idempotency_key = extract_optional_idempotency_key(&headers)?;
+    let payload_hash = sha256_hex(&req.csv_content);
 
     let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('csv_import:' || $1::text, 0))")
+        .bind(member.community_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if let Some(idem_key) = idempotency_key {
+        let existing_reason: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT reason
+            FROM audit_records
+            WHERE community_id = $1
+              AND action = 'roster.csv_import'
+              AND reason LIKE $2
+            ORDER BY created_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(format!("idempotency_key={idem_key};%"))
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(reason) = existing_reason {
+            if let Some((prev_hash, hh, res, dup)) = parse_csv_audit_replay(&reason) {
+                if prev_hash != payload_hash {
+                    return Err(AppError::Conflict(
+                        "IDEMPOTENCY_CONFLICT",
+                        "Idempotency-Key sudah digunakan untuk payload CSV yang berbeda."
+                            .to_string(),
+                    ));
+                }
+                tx.rollback().await?;
+                return Ok((
+                    StatusCode::OK,
+                    Json(wrap_response(
+                        CsvImportCommitDto {
+                            imported_households: hh,
+                            imported_residents: res,
+                            skipped_duplicates: dup,
+                        },
+                        state.magma_mode,
+                        Some(member.scope_epoch),
+                    )),
+                ));
+            }
+        }
+    }
     let eval = evaluate_csv_import_tx(&mut tx, &member, &req.csv_content).await?;
     if eval.invalid_rows > 0 {
         return Err(AppError::InvalidInput(format!(
@@ -507,7 +609,7 @@ pub async fn commit_csv_import(
             INSERT INTO residents (
                 id, community_id, household_id, display_name, age_band, assessed_source, active
             )
-            VALUES ($1, $2, $3, $4, $5, 'csv_import', TRUE)
+            VALUES ($1, $2, $3, $4, $5, NULL, TRUE)
             "#,
         )
         .bind(resident_id)
@@ -523,7 +625,7 @@ pub async fn commit_csv_import(
             &mut tx,
             ScopedChangeLogEntry {
                 community_id: member.community_id,
-                mode: &req.mode,
+                mode: "operational",
                 entity_kind: "resident",
                 entity_id: resident_id,
                 op: "upsert",
@@ -537,6 +639,18 @@ pub async fn commit_csv_import(
         last_seq = Some(seq);
     }
 
+    let audit_reason = if let Some(idem_key) = idempotency_key {
+        format!(
+            "idempotency_key={idem_key}; payload_sha256={payload_hash}; imported_households={imported_households}; imported_residents={imported_residents}; skipped_duplicates={}",
+            eval.duplicate_rows
+        )
+    } else {
+        format!(
+            "imported_households={imported_households}; imported_residents={imported_residents}; skipped_duplicates={}",
+            eval.duplicate_rows
+        )
+    };
+
     sqlx::query(
         r#"
         INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
@@ -546,16 +660,13 @@ pub async fn commit_csv_import(
     .bind(Uuid::new_v4())
     .bind(member.community_id)
     .bind(member.account_id)
-    .bind(format!(
-        "imported_households={imported_households}; imported_residents={imported_residents}; skipped_duplicates={}",
-        eval.duplicate_rows
-    ))
+    .bind(audit_reason)
     .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
     if let Some(seq) = last_seq {
-        state.notify_invalidate(member.community_id, &req.mode, seq, "resident", None);
+        state.notify_invalidate(member.community_id, "operational", seq, "resident", None);
     }
 
     Ok((

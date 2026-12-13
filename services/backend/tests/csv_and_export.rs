@@ -325,6 +325,109 @@ RT 01,KK-002,Ani Anak,CHILD
     .unwrap();
     assert_eq!(audit_count, 1);
 
+    // 6. Imported residents must remain UNASSESSED (assessed_source IS NULL)
+    let non_null_assessed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM residents WHERE community_id = $1 AND assessed_source IS NOT NULL",
+    )
+    .bind(community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        non_null_assessed, 0,
+        "csv import must not set assessed_source"
+    );
+
+    // 7. Mode drill must be rejected on CSV preview & commit
+    for path in [
+        "/api/v1/roster/import/preview",
+        "/api/v1/roster/import/commit",
+    ] {
+        let (st_drill, _) = send_req(
+            &app,
+            "POST",
+            path,
+            Some(&rt01_tok),
+            Some(json!({ "csv_content": clean_csv, "mode": "drill" })),
+        )
+        .await;
+        assert_eq!(st_drill, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    // 8. Concurrent duplicate commit must insert only once via advisory lock
+    let race_csv = "\
+area_label,household_code,display_name,age_band
+RT 01,KK-003,Warga Konkuren,ADULT
+";
+    let (r1, r2) = tokio::join!(
+        send_req(
+            &app,
+            "POST",
+            "/api/v1/roster/import/commit",
+            Some(&rt01_tok),
+            Some(json!({ "csv_content": race_csv })),
+        ),
+        send_req(
+            &app,
+            "POST",
+            "/api/v1/roster/import/commit",
+            Some(&rt01_tok),
+            Some(json!({ "csv_content": race_csv })),
+        ),
+    );
+    assert_eq!(r1.0, StatusCode::CREATED);
+    assert_eq!(r2.0, StatusCode::CREATED);
+    let d1: Value = serde_json::from_str(&r1.1).unwrap();
+    let d2: Value = serde_json::from_str(&r2.1).unwrap();
+    let total_inserted = d1["data"]["imported_residents"].as_i64().unwrap()
+        + d2["data"]["imported_residents"].as_i64().unwrap();
+    assert_eq!(
+        total_inserted, 1,
+        "concurrent CSV commit must not duplicate residents"
+    );
+
+    // 9. Idempotency-Key replay returns 200 with same counts; different payload returns 409
+    let idem_key = Uuid::new_v4().to_string();
+    let idem_csv = "\
+area_label,household_code,display_name,age_band
+RT 01,KK-004,Warga Idempoten,ADULT
+";
+    let req1 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/roster/import/commit")
+        .header("authorization", format!("Bearer {rt01_tok}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", &idem_key)
+        .body(Body::from(json!({ "csv_content": idem_csv }).to_string()))
+        .unwrap();
+    let resp1 = app.clone().oneshot(req1).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::CREATED);
+
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/roster/import/commit")
+        .header("authorization", format!("Bearer {rt01_tok}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", &idem_key)
+        .body(Body::from(json!({ "csv_content": idem_csv }).to_string()))
+        .unwrap();
+    let resp2 = app.clone().oneshot(req2).await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+
+    let req_conflict = Request::builder()
+        .method("POST")
+        .uri("/api/v1/roster/import/commit")
+        .header("authorization", format!("Bearer {rt01_tok}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", &idem_key)
+        .body(Body::from(
+            json!({ "csv_content": "area_label,household_code,display_name,age_band\nRT 01,KK-005,Lain,ADULT\n" })
+                .to_string(),
+        ))
+        .unwrap();
+    let resp_conflict = app.clone().oneshot(req_conflict).await.unwrap();
+    assert_eq!(resp_conflict.status(), StatusCode::CONFLICT);
+
     temp.cleanup().await;
 }
 
