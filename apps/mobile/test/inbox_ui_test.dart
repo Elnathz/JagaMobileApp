@@ -55,7 +55,11 @@ class _InboxTestRepository extends FakeJagaRepository {
   bool overrideCycle = false;
   bool delayMarkRead = false;
   bool failSync = false;
+  bool allowInbox = true;
   Completer<void>? markReadCompleter;
+
+  @override
+  bool get supportsInbox => allowInbox;
 
   void seedInbox(List<InboxItemView> items) {
     _customInbox = items;
@@ -763,8 +767,12 @@ void main() {
         );
         addTearDown(httpRepo.dispose);
 
-        expect(httpRepo.supportsInbox, isFalse);
-        final controller = AppController(repository: httpRepo);
+        expect(httpRepo.supportsInbox, isTrue);
+
+        // Verify unsupported-inbox repository still disables refresh cleanly
+        final unsupportedRepo = _InboxTestRepository()..allowInbox = false;
+        addTearDown(unsupportedRepo.dispose);
+        final controller = AppController(repository: unsupportedRepo);
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
