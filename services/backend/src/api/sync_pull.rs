@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -686,6 +688,7 @@ pub async fn pull_sync_projections(
         }
     }
 
+    let mut rt_handover_projections = HashMap::new();
     let mut rows = if member.is_desa_coordinator() {
         sqlx::query_as::<_, ChangeRow>(
             r#"
@@ -712,7 +715,7 @@ pub async fn pull_sync_projections(
             WHERE community_id = $1
               AND mode = $2
               AND seq > $3
-              AND (scope_area_id IS NULL OR scope_area_id = $4)
+              AND (scope_area_id IS NULL OR scope_area_id = $4 OR entity_kind = 'handover')
             ORDER BY seq ASC
             "#,
         )
@@ -724,7 +727,24 @@ pub async fn pull_sync_projections(
         .await?;
         let mut filtered = Vec::with_capacity((limit + 1) as usize);
         for row in candidates {
-            let allowed = if row.scope_area_id.is_some() || row.entity_kind == "cycle" {
+            let allowed = if row.entity_kind == "handover" {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    rt_handover_projections.entry(row.entity_id)
+                {
+                    let Some(projection) = super::governance::handover_sync_projection(
+                        &state.db,
+                        &member,
+                        &mode,
+                        row.entity_id,
+                    )
+                    .await?
+                    else {
+                        continue;
+                    };
+                    entry.insert(projection);
+                }
+                true
+            } else if row.scope_area_id.is_some() || row.entity_kind == "cycle" {
                 true
             } else {
                 match row.entity_kind.as_str() {
@@ -977,6 +997,8 @@ pub async fn pull_sync_projections(
     for row in rows {
         let entity = if row.op == "delete" {
             None
+        } else if row.entity_kind == "handover" && member.is_rt_coordinator() {
+            rt_handover_projections.get(&row.entity_id).cloned()
         } else {
             hydrate_projection(
                 &state,

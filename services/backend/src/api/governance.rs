@@ -1965,7 +1965,10 @@ async fn handover_manifest_access(
                       AND (
                           $6::BOOL
                           OR ($7::UUID IS NOT NULL AND COALESCE(h.area_id, h_res.area_id) = $7)
-                          OR ($8::BOOL AND t.assignee_membership_id = $9)
+                          OR (
+                              $8::BOOL AND t.assignee_membership_id = $9
+                              AND ($12::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $12)
+                          )
                       )
                 )
             )
@@ -1985,6 +1988,7 @@ async fn handover_manifest_access(
     .bind(party.membership_id)
     .bind(party.account_id)
     .bind(&ids)
+    .bind(party.area_id)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -2218,47 +2222,153 @@ pub(super) async fn lock_handover(
     Ok(found.map(|r| (r.row, r.mode)))
 }
 
+struct HandoverSelection<'a> {
+    status: Option<&'a str>,
+    operation_id: Option<Uuid>,
+    id: Option<Uuid>,
+    mode: Option<&'a str>,
+    limit: i64,
+}
+
+// Match metadata visibility across list and sync. Participants can retain history,
+// while RT oversight requires both a participating membership and a target in that RT.
+async fn load_visible_handovers(
+    conn: &mut sqlx::PgConnection,
+    member: &ActiveMember,
+    selection: HandoverSelection<'_>,
+) -> Result<Vec<HandoverListRow>, AppError> {
+    let rows = sqlx::query_as::<_, HandoverListRow>(
+        r#"
+        SELECT h.*, COALESCE(o.mode, 'operational') AS mode
+        FROM handovers h
+        LEFT JOIN operations o ON o.community_id = h.community_id AND o.id = h.operation_id
+        WHERE h.community_id = $1
+          AND (h.operation_id IS NULL OR o.id IS NOT NULL)
+          AND ($2::text IS NULL OR h.status = $2)
+          AND ($3::uuid IS NULL OR h.operation_id = $3)
+          AND ($8::uuid IS NULL OR h.id = $8)
+          AND ($9::text IS NULL OR COALESCE(o.mode, 'operational') = $9)
+          AND (
+              $4::bool
+              OR $5 IN (h.outgoing_actor_id, h.incoming_actor_id)
+              OR (
+                      $6::UUID IS NOT NULL
+                      AND (h.operation_id IS NOT NULL OR h.site_id IS NOT NULL)
+                      AND (
+                          (
+                              h.site_id IS NOT NULL
+                              AND (
+                                  EXISTS (
+                                      SELECT 1 FROM shelter_stays ss
+                                      JOIN operations ss_op
+                                        ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                                      JOIN operation_targets ot
+                                        ON ot.community_id = ss.community_id
+                                       AND ot.operation_id = ss.operation_id
+                                       AND ot.resident_id = ss.resident_id
+                                      WHERE ss.community_id = h.community_id
+                                        AND ss.site_id = h.site_id
+                                        AND ss_op.mode = COALESCE(o.mode, 'operational')
+                                        AND (h.operation_id IS NULL OR ss.operation_id = h.operation_id)
+                                        AND ot.area_id_snapshot = $6
+                                        AND ot.excluded_at IS NULL
+                                  )
+                                  OR (
+                                      h.operation_id IS NOT NULL
+                                      AND EXISTS (
+                                          SELECT 1 FROM operation_sites os
+                                          WHERE os.community_id = h.community_id
+                                            AND os.operation_id = h.operation_id
+                                            AND os.site_id = h.site_id
+                                      )
+                                      AND EXISTS (
+                                          SELECT 1 FROM operation_targets ot
+                                          WHERE ot.community_id = h.community_id
+                                            AND ot.operation_id = h.operation_id
+                                            AND ot.area_id_snapshot = $6
+                                            AND ot.excluded_at IS NULL
+                                      )
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM operation_targets ot2
+                                          WHERE ot2.community_id = h.community_id
+                                            AND ot2.operation_id = h.operation_id
+                                            AND ot2.area_id_snapshot <> $6
+                                            AND ot2.excluded_at IS NULL
+                                      )
+                                  )
+                              )
+                          )
+                          OR (
+                              h.site_id IS NULL
+                              AND h.operation_id IS NOT NULL
+                              AND EXISTS (
+                                  SELECT 1 FROM operation_targets ot
+                                  WHERE ot.community_id = h.community_id
+                                    AND ot.operation_id = h.operation_id
+                                    AND ot.area_id_snapshot = $6
+                                    AND ot.excluded_at IS NULL
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM operation_targets ot2
+                                  WHERE ot2.community_id = h.community_id
+                                    AND ot2.operation_id = h.operation_id
+                                    AND ot2.area_id_snapshot <> $6
+                                    AND ot2.excluded_at IS NULL
+                              )
+                          )
+                      )
+                      AND EXISTS (
+                          SELECT 1 FROM memberships m
+                          WHERE m.community_id = h.community_id
+                            AND m.account_id IN (h.outgoing_actor_id, h.incoming_actor_id)
+                            AND m.area_id = $6
+                            AND m.active = TRUE
+                      )
+              )
+          )
+        ORDER BY h.created_at DESC, h.id DESC
+        LIMIT $7
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(selection.status)
+    .bind(selection.operation_id)
+    .bind(member.is_desa_coordinator())
+    .bind(member.account_id)
+    .bind(if member.is_rt_coordinator() { member.area_id } else { None })
+    .bind(selection.limit)
+    .bind(selection.id)
+    .bind(selection.mode)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows)
+}
+
 pub(super) async fn handover_sync_projection(
     db: &sqlx::PgPool,
     member: &ActiveMember,
     mode: &str,
     id: Uuid,
 ) -> Result<Option<Value>, AppError> {
+    if member.role == "resident" {
+        return Ok(None);
+    }
     let mut conn = db.acquire().await?;
-    let row = sqlx::query_as::<_, HandoverRow>(
-        r#"
-        SELECT h.*
-        FROM handovers h
-        LEFT JOIN operations o ON o.community_id = h.community_id AND o.id = h.operation_id
-        WHERE h.id = $1 AND h.community_id = $2
-          AND (h.operation_id IS NULL OR o.id IS NOT NULL)
-          AND COALESCE(o.mode, 'operational') = $3
-          AND (
-              $4 OR $5 IN (h.outgoing_actor_id, h.incoming_actor_id)
-              OR EXISTS (
-                  SELECT 1 FROM memberships m
-                  WHERE m.community_id = h.community_id AND m.active
-                    AND m.area_id = $6
-                    AND m.account_id IN (h.outgoing_actor_id, h.incoming_actor_id)
-              )
-          )
-        "#,
+    let rows = load_visible_handovers(
+        &mut conn,
+        member,
+        HandoverSelection {
+            status: None,
+            operation_id: None,
+            id: Some(id),
+            mode: Some(mode),
+            limit: 1,
+        },
     )
-    .bind(id)
-    .bind(member.community_id)
-    .bind(mode)
-    .bind(member.is_desa_coordinator())
-    .bind(member.account_id)
-    .bind(if member.is_rt_coordinator() {
-        member.area_id
-    } else {
-        None
-    })
-    .fetch_optional(&mut *conn)
     .await?;
-    match row {
+    match rows.into_iter().next() {
         Some(row) => Ok(Some(serde_json::json!(
-            row.visible_dto(&mut conn, member, mode).await?
+            row.row.visible_dto(&mut conn, member, &row.mode).await?
         ))),
         None => Ok(None),
     }
@@ -2294,230 +2404,19 @@ pub async fn list_handovers(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
-    let is_desa_coord = member.is_desa_coordinator();
-    let rt_area_id = if member.is_rt_coordinator() {
-        member.area_id
-    } else {
-        None
-    };
-
-    let rows = sqlx::query_as::<_, HandoverListRow>(
-        r#"
-        WITH candidate_handovers AS (
-            SELECT
-                h.id,
-                h.community_id,
-                h.operation_id,
-                h.site_id,
-                h.outgoing_actor_id,
-                h.incoming_actor_id,
-                h.pending_manifest,
-                h.unresolved_case_ids,
-                h.status,
-                h.created_at,
-                h.acknowledged_at,
-                COALESCE(o.mode, 'operational') AS h_mode,
-                (
-                    $4::BOOL
-                    OR (
-                        (h.operation_id IS NOT NULL OR h.site_id IS NOT NULL)
-                        AND NOT ($9::BOOL AND $6::UUID IS NULL)
-                        AND EXISTS (
-                            SELECT 1 FROM staff_grants g
-                            WHERE g.community_id = h.community_id
-                              AND g.membership_id = $8
-                              AND g.mode = COALESCE(o.mode, 'operational')
-                              AND g.revoked_at IS NULL
-                              AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
-                              AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
-                              AND (h.site_id IS NOT NULL OR g.capability = 'manage_operation')
-                              AND ($6::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $6)
-                              AND (g.operation_id IS NULL OR (h.operation_id IS NOT NULL AND g.operation_id = h.operation_id))
-                              AND (g.site_id IS NULL OR (h.site_id IS NOT NULL AND g.site_id = h.site_id))
-                              AND (
-                                  COALESCE(g.area_id, $6::UUID) IS NULL
-                                  OR (
-                                      h.site_id IS NOT NULL
-                                      AND (
-                                          EXISTS (
-                                              SELECT 1 FROM shelter_stays ss
-                                              JOIN operations ss_op
-                                                ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
-                                              JOIN operation_targets ot
-                                                ON ot.community_id = ss.community_id
-                                               AND ot.operation_id = ss.operation_id
-                                               AND ot.resident_id = ss.resident_id
-                                              WHERE ss.community_id = h.community_id
-                                                AND ss.site_id = h.site_id
-                                                AND ss_op.mode = COALESCE(o.mode, 'operational')
-                                                AND (h.operation_id IS NULL OR ss.operation_id = h.operation_id)
-                                                AND ot.area_id_snapshot = COALESCE(g.area_id, $6::UUID)
-                                                AND ot.excluded_at IS NULL
-                                          )
-                                          OR (
-                                              h.operation_id IS NOT NULL
-                                              AND EXISTS (
-                                                  SELECT 1 FROM operation_sites os
-                                                  WHERE os.community_id = h.community_id
-                                                    AND os.operation_id = h.operation_id
-                                                    AND os.site_id = h.site_id
-                                              )
-                                              AND EXISTS (
-                                                  SELECT 1 FROM operation_targets ot
-                                                  WHERE ot.community_id = h.community_id
-                                                    AND ot.operation_id = h.operation_id
-                                                    AND ot.area_id_snapshot = COALESCE(g.area_id, $6::UUID)
-                                                    AND ot.excluded_at IS NULL
-                                              )
-                                              AND NOT EXISTS (
-                                                  SELECT 1 FROM operation_targets ot2
-                                                  WHERE ot2.community_id = h.community_id
-                                                    AND ot2.operation_id = h.operation_id
-                                                    AND ot2.area_id_snapshot <> COALESCE(g.area_id, $6::UUID)
-                                                    AND ot2.excluded_at IS NULL
-                                              )
-                                          )
-                                      )
-                                  )
-                                  OR (
-                                      h.site_id IS NULL
-                                      AND h.operation_id IS NOT NULL
-                                      AND EXISTS (
-                                          SELECT 1 FROM operation_targets ot
-                                          WHERE ot.community_id = h.community_id
-                                            AND ot.operation_id = h.operation_id
-                                            AND ot.area_id_snapshot = COALESCE(g.area_id, $6::UUID)
-                                            AND ot.excluded_at IS NULL
-                                      )
-                                      AND NOT EXISTS (
-                                          SELECT 1 FROM operation_targets ot2
-                                          WHERE ot2.community_id = h.community_id
-                                            AND ot2.operation_id = h.operation_id
-                                            AND ot2.area_id_snapshot <> COALESCE(g.area_id, $6::UUID)
-                                            AND ot2.excluded_at IS NULL
-                                      )
-                                  )
-                              )
-                        )
-                    )
-                ) AS has_target_authority,
-                (
-                    $6::UUID IS NOT NULL
-                    AND (h.operation_id IS NOT NULL OR h.site_id IS NOT NULL)
-                    AND (
-                        (
-                            h.site_id IS NOT NULL
-                            AND (
-                                EXISTS (
-                                    SELECT 1 FROM shelter_stays ss
-                                    JOIN operations ss_op
-                                      ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
-                                    JOIN operation_targets ot
-                                      ON ot.community_id = ss.community_id
-                                     AND ot.operation_id = ss.operation_id
-                                     AND ot.resident_id = ss.resident_id
-                                    WHERE ss.community_id = h.community_id
-                                      AND ss.site_id = h.site_id
-                                      AND ss_op.mode = COALESCE(o.mode, 'operational')
-                                      AND (h.operation_id IS NULL OR ss.operation_id = h.operation_id)
-                                      AND ot.area_id_snapshot = $6
-                                      AND ot.excluded_at IS NULL
-                                )
-                                OR (
-                                    h.operation_id IS NOT NULL
-                                    AND EXISTS (
-                                        SELECT 1 FROM operation_sites os
-                                        WHERE os.community_id = h.community_id
-                                          AND os.operation_id = h.operation_id
-                                          AND os.site_id = h.site_id
-                                    )
-                                    AND EXISTS (
-                                        SELECT 1 FROM operation_targets ot
-                                        WHERE ot.community_id = h.community_id
-                                          AND ot.operation_id = h.operation_id
-                                          AND ot.area_id_snapshot = $6
-                                          AND ot.excluded_at IS NULL
-                                    )
-                                    AND NOT EXISTS (
-                                        SELECT 1 FROM operation_targets ot2
-                                        WHERE ot2.community_id = h.community_id
-                                          AND ot2.operation_id = h.operation_id
-                                          AND ot2.area_id_snapshot <> $6
-                                          AND ot2.excluded_at IS NULL
-                                    )
-                                )
-                            )
-                        )
-                        OR (
-                            h.site_id IS NULL
-                            AND h.operation_id IS NOT NULL
-                            AND EXISTS (
-                                SELECT 1 FROM operation_targets ot
-                                WHERE ot.community_id = h.community_id
-                                  AND ot.operation_id = h.operation_id
-                                  AND ot.area_id_snapshot = $6
-                                  AND ot.excluded_at IS NULL
-                            )
-                            AND NOT EXISTS (
-                                SELECT 1 FROM operation_targets ot2
-                                WHERE ot2.community_id = h.community_id
-                                  AND ot2.operation_id = h.operation_id
-                                  AND ot2.area_id_snapshot <> $6
-                                  AND ot2.excluded_at IS NULL
-                            )
-                        )
-                    )
-                    AND EXISTS (
-                        SELECT 1 FROM memberships m
-                        WHERE m.community_id = h.community_id
-                          AND m.account_id IN (h.outgoing_actor_id, h.incoming_actor_id)
-                          AND m.area_id = $6
-                          AND m.active = TRUE
-                    )
-                ) AS in_rt_oversight
-            FROM handovers h
-            LEFT JOIN operations o
-              ON o.community_id = h.community_id AND o.id = h.operation_id
-            WHERE h.community_id = $1
-              AND ($2::text IS NULL OR h.status = $2)
-              AND ($3::uuid IS NULL OR h.operation_id = $3)
-        )
-        SELECT
-            id,
-            community_id,
-            operation_id,
-            site_id,
-            outgoing_actor_id,
-            incoming_actor_id,
-            pending_manifest,
-            unresolved_case_ids,
-            status,
-            created_at,
-            acknowledged_at,
-            h_mode AS mode
-        FROM candidate_handovers
-        WHERE $4::BOOL
-           OR outgoing_actor_id = $5
-           OR (incoming_actor_id = $5 AND has_target_authority)
-           OR in_rt_oversight
-        ORDER BY created_at DESC
-        LIMIT $7
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(status.as_deref())
-    .bind(query.operation_id)
-    .bind(is_desa_coord)
-    .bind(member.account_id)
-    .bind(rt_area_id)
-    .bind(limit)
-    .bind(member.membership_id)
-    .bind(member.is_rt_coordinator())
-    .fetch_all(&state.db)
-    .await?;
-
     let mut conn = state.db.acquire().await?;
+    let rows = load_visible_handovers(
+        &mut conn,
+        &member,
+        HandoverSelection {
+            status: status.as_deref(),
+            operation_id: query.operation_id,
+            id: None,
+            mode: None,
+            limit,
+        },
+    )
+    .await?;
     let mut dtos = Vec::with_capacity(rows.len());
     for entry in rows {
         dtos.push(

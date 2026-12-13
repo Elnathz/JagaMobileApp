@@ -3563,6 +3563,7 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         ("vol_ho_site_a", "volunteer", None),
         ("vol_ho_rec_assignee", "volunteer", Some(rt03_id)),
         ("rt_ho_review", "coordinator", Some(rt01_id)),
+        ("vol_ho_cross_site", "volunteer", Some(rt01_id)),
     ] {
         let acc = Uuid::new_v4();
         let mem = Uuid::new_v4();
@@ -3628,6 +3629,7 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         "vol_ho_site_a",
         "vol_ho_rec_assignee",
         "rt_ho_review",
+        "vol_ho_cross_site",
     ]
     .iter()
     .enumerate()
@@ -3715,6 +3717,131 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         StatusCode::FORBIDDEN,
         "task-only volunteer must not send operation-wide handover: {ho_task_send}"
     );
+
+    // An RT01 participant's membership does not make an RT03 site part of RT01 oversight.
+    let cross_site_grant = Uuid::new_v4();
+    let (cross_site_account, cross_site_member) = actors["vol_ho_cross_site"];
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)")
+        .bind(cross_site_grant).bind(fix.community_id).bind(cross_site_member)
+        .bind(fix.site_b).bind(fix.op_id).bind(fix.coord.account_id)
+        .execute(&temp.pool).await.unwrap();
+
+    let mut ids = Vec::new();
+    for (site_id, recipient) in [
+        (fix.site_a, actors["vol_ho_rt01_area"].0),
+        (fix.site_b, cross_site_account),
+    ] {
+        let (status, body) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/handovers",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "operation_id": fix.op_id, "site_id": site_id, "incoming_actor_id": recipient,
+                "pending_manifest": [{"kind": "site", "id": site_id}]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(body["data"]["id"].clone());
+    }
+    for path in [
+        "/api/v1/handovers",
+        "/api/v1/sync/pull?mode=operational&limit=100",
+    ] {
+        let (status, body) = send_req(
+            &app,
+            Method::GET,
+            path,
+            Some(&devs["rt_ho_review"].access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (rows, id_field) = if path.contains("/sync/") {
+            (body["data"]["items"].as_array().unwrap(), "entity_id")
+        } else {
+            (body["data"].as_array().unwrap(), "id")
+        };
+        assert!(
+            rows.iter().any(|row| row[id_field] == ids[0]),
+            "missing in-scope handover on {path}"
+        );
+        assert!(
+            rows.iter().all(|row| row[id_field] != ids[1]),
+            "out-of-scope handover on {path}"
+        );
+    }
+
+    // A matching site grant must not widen the volunteer's task access.
+    let cross_area_task = Uuid::new_v4();
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'EVAC_SUPPORT', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
+        .bind(cross_area_task).bind(fix.community_id).bind(res_rt03).bind(fix.op_id)
+        .bind(cross_site_member).bind(fix.coord.account_id).execute(&temp.pool).await.unwrap();
+    let (status, tasks) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/tasks?mode=operational",
+        Some(&devs["vol_ho_cross_site"].access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tasks}");
+    assert!(tasks["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|task| task["id"] != json!(cross_area_task)));
+    let (status, body) = send_req(
+        &app, Method::POST, "/api/v1/handovers", Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id, "site_id": fix.site_b, "incoming_actor_id": cross_site_account,
+            "pending_manifest": [{"kind": "task", "id": cross_area_task}]
+        })),
+    ).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "task area scope must match the task API: {body}"
+    );
+
+    sqlx::query("UPDATE staff_grants SET revoked_at = NOW() WHERE id = $1")
+        .bind(cross_site_grant)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for path in [
+        "/api/v1/handovers",
+        "/api/v1/sync/pull?mode=operational&limit=100",
+    ] {
+        let (status, body) = send_req(
+            &app,
+            Method::GET,
+            path,
+            Some(&devs["vol_ho_cross_site"].access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let dto = if path.contains("/sync/") {
+            &body["data"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["entity_id"] == ids[1])
+                .expect("recipient history")["entity"]
+        } else {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == ids[1])
+                .expect("recipient history")
+        };
+        assert_eq!(dto["site_id"], json!(fix.site_b));
+        assert_eq!(dto["pending_manifest"], json!([]));
+        assert_eq!(dto["unresolved_case_ids"], json!([]));
+    }
 
     // Test 7: Desa sender cannot pass RT03 recovery_case (or RT03 manifest item) to Site A recipient
     let rec_rt03_id = Uuid::new_v4();
@@ -4086,7 +4213,7 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let vol_site_a_after = login_and_provision(&app, "vol_ho_site_a", pw, 235).await;
+    let vol_site_a_after = login_and_provision(&app, "vol_ho_site_a", pw, 236).await;
     let (st, list_after_revoke) = send_req(
         &app,
         Method::GET,
@@ -4097,9 +4224,16 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
     .await;
     assert_eq!(st, StatusCode::OK);
     let ho_items = list_after_revoke["data"].as_array().unwrap();
-    assert_eq!(ho_items.len(), 1);
-    assert_eq!(ho_items[0]["pending_manifest"], json!([]));
-    assert_eq!(ho_items[0]["unresolved_case_ids"], json!([]));
+    assert_eq!(
+        ho_items.len(),
+        2,
+        "both directions remain visible as history"
+    );
+    for id in [handover, &ho_valid["data"]["id"]] {
+        let history = ho_items.iter().find(|row| row["id"] == *id).unwrap();
+        assert_eq!(history["pending_manifest"], json!([]));
+        assert_eq!(history["unresolved_case_ids"], json!([]));
+    }
 
     // Test 8: Assigned volunteer (no grant!) receives `recovery_case` via incremental `/api/v1/sync/pull`
     let (st, assignee_boot) = send_req(

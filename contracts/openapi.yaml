@@ -993,7 +993,10 @@ paths:
   /api/v1/handovers:
     get:
       summary: List shift/device handovers visible to the caller
-      description: Manifest details require current access to their resources within the handover scope.
+      description: >-
+        Participants can view handover history. RT oversight requires a participating
+        member and an operation or site in the caller's area. Manifest details require
+        current access to their resources within the handover scope.
       parameters:
         - name: status
           in: query
