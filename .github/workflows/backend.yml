@@ -106,7 +106,7 @@ jobs:
       - name: Secret pattern scan
         working-directory: .
         run: |
-          if git grep -n -E "(MAGMA_SECRET_KEY=|LEASE_SIGNING_KEY_HEX=|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)" -- ':!.env.example' ':!infra/.env.prod.example' ':!docs/**' ':!services/backend/tests/**' ':!services/backend/.env.example'; then
+          if git grep -n -E "(MAGMA_SECRET_KEY=|LEASE_SIGNING_KEY_HEX=|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)" -- ':!.env.example' ':!infra/.env.prod.example' ':!docs/**' ':!services/backend/tests/**' ':!services/backend/.env.example' ':!.github/workflows/backend.yml'; then
             echo "ERROR: potential secret literal detected" >&2
             exit 1
           fi
