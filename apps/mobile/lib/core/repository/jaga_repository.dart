@@ -36,8 +36,10 @@ abstract interface class JagaRepository {
   // --- Scoped Community & Evacuation Projections ---
   Stream<CycleView?> watchActiveCycle();
   Stream<OperationView?> watchActiveOperation();
+  Stream<List<AreaView>> watchAreas();
   Stream<List<HouseholdView>> watchHouseholds();
   Stream<List<ResidentView>> watchResidents();
+  Stream<List<ManagedAccountView>> watchManagedAccounts();
   Stream<List<TaskView>> watchTasks(TaskFilter filter);
   Stream<List<HelpRequestView>> watchHelpRequests();
   Stream<DashboardView> watchDashboard();
@@ -72,6 +74,7 @@ abstract interface class JagaRepository {
   );
 
   // --- Online-Only Admin Mutations ---
+  bool get supportsRosterAccountAdmin;
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command);
 
   // --- Signed Single-Event QR Relay (JAGA2) ---

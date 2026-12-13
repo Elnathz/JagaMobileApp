@@ -7,6 +7,7 @@ import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
+import 'roster_accounts_screen.dart';
 
 class KoordinatorShell extends StatefulWidget {
   const KoordinatorShell({super.key, required this.controller});
@@ -926,6 +927,23 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
           Text(
             'Antrean prioritas pendampingan operasional, bukan triase medis. Status Belum dinilai tidak pernah dianggap rutin.',
             style: tt.bodyMedium,
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('open-roster-accounts-button'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => CoordinatorRosterAndAccountsScreen(
+                    controller: controller,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.manage_accounts_outlined, size: 18),
+              label: const Text('Kelola Roster & Akun'),
+            ),
           ),
           if (unassessedCount > 0) ...[
             const SizedBox(height: 10),

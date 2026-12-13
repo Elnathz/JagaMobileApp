@@ -326,6 +326,9 @@ class HttpJagaRepository implements JagaRepository {
   ) async => AppError<EventLocalReceipt>(_unavailable('Jurnal kontingensi'));
 
   @override
+  bool get supportsRosterAccountAdmin => false;
+
+  @override
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) async =>
       AppError<AdminResult>(_unavailable('Perubahan admin'));
 
@@ -351,12 +354,19 @@ class HttpJagaRepository implements JagaRepository {
       Stream<OperationView?>.value(null);
 
   @override
+  Stream<List<AreaView>> watchAreas() => Stream<List<AreaView>>.value(const []);
+
+  @override
   Stream<List<HouseholdView>> watchHouseholds() =>
       Stream<List<HouseholdView>>.value(const <HouseholdView>[]);
 
   @override
   Stream<List<ResidentView>> watchResidents() =>
       Stream<List<ResidentView>>.value(const <ResidentView>[]);
+
+  @override
+  Stream<List<ManagedAccountView>> watchManagedAccounts() =>
+      Stream<List<ManagedAccountView>>.value(const <ManagedAccountView>[]);
 
   @override
   Stream<List<TaskView>> watchTasks(TaskFilter filter) =>
