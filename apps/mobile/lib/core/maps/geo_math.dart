@@ -13,6 +13,22 @@ bool isValidLongitude(double value) =>
 bool isValidWgs84({required double latitude, required double longitude}) =>
     isValidLatitude(latitude) && isValidLongitude(longitude);
 
+/// Validates optional WGS84 coordinates while preserving list-only records.
+/// Missing coordinates are valid only when they are not marked verified; a
+/// partial pair or any supplied out-of-range coordinate is always invalid.
+bool isValidOptionalWgs84({
+  required bool coordsVerified,
+  required double? latitude,
+  required double? longitude,
+}) {
+  final hasLatitude = latitude != null;
+  final hasLongitude = longitude != null;
+  if (coordsVerified && (!hasLatitude || !hasLongitude)) return false;
+  if (hasLatitude != hasLongitude) return false;
+  if (!hasLatitude) return true;
+  return isValidWgs84(latitude: latitude, longitude: longitude!);
+}
+
 /// Straight-line great-circle distance in meters.
 ///
 /// This is geographic distance only. It is never a safety radius, a travel

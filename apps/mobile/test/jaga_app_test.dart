@@ -59,7 +59,7 @@ class _StubPositionSource implements PositionSource {
     latitude: -7.58,
     longitude: 110.44,
     accuracyMeters: 25,
-    capturedAtUtc: DateTime.utc(2026, 12, 11, 1, 0),
+    capturedAtUtc: DateTime.now().toUtc(),
   );
 }
 
