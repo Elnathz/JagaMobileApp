@@ -12709,6 +12709,1428 @@ class InboxItemsCompanion extends UpdateCompanion<InboxItem> {
   }
 }
 
+class $PublicRoadGraphsTable extends PublicRoadGraphs
+    with TableInfo<$PublicRoadGraphsTable, PublicRoadGraph> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PublicRoadGraphsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _communityIdMeta = const VerificationMeta(
+    'communityId',
+  );
+  @override
+  late final GeneratedColumn<String> communityId = GeneratedColumn<String>(
+    'community_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _dataModeMeta = const VerificationMeta(
+    'dataMode',
+  );
+  @override
+  late final GeneratedColumn<String> dataMode = GeneratedColumn<String>(
+    'data_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _graphVersionMeta = const VerificationMeta(
+    'graphVersion',
+  );
+  @override
+  late final GeneratedColumn<int> graphVersion = GeneratedColumn<int>(
+    'graph_version',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _routingRevisionMeta = const VerificationMeta(
+    'routingRevision',
+  );
+  @override
+  late final GeneratedColumn<int> routingRevision = GeneratedColumn<int>(
+    'routing_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sourceLabelMeta = const VerificationMeta(
+    'sourceLabel',
+  );
+  @override
+  late final GeneratedColumn<String> sourceLabel = GeneratedColumn<String>(
+    'source_label',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _asOfUtcMeta = const VerificationMeta(
+    'asOfUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> asOfUtc = GeneratedColumn<DateTime>(
+    'as_of_utc',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _payloadJsonMeta = const VerificationMeta(
+    'payloadJson',
+  );
+  @override
+  late final GeneratedColumn<String> payloadJson = GeneratedColumn<String>(
+    'payload_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _cachedAtUtcMeta = const VerificationMeta(
+    'cachedAtUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> cachedAtUtc = GeneratedColumn<DateTime>(
+    'cached_at_utc',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    communityId,
+    mode,
+    dataMode,
+    graphVersion,
+    routingRevision,
+    sourceLabel,
+    asOfUtc,
+    payloadJson,
+    cachedAtUtc,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'public_road_graphs';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PublicRoadGraph> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('community_id')) {
+      context.handle(
+        _communityIdMeta,
+        communityId.isAcceptableOrUnknown(
+          data['community_id']!,
+          _communityIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
+    }
+    if (data.containsKey('data_mode')) {
+      context.handle(
+        _dataModeMeta,
+        dataMode.isAcceptableOrUnknown(data['data_mode']!, _dataModeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_dataModeMeta);
+    }
+    if (data.containsKey('graph_version')) {
+      context.handle(
+        _graphVersionMeta,
+        graphVersion.isAcceptableOrUnknown(
+          data['graph_version']!,
+          _graphVersionMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_graphVersionMeta);
+    }
+    if (data.containsKey('routing_revision')) {
+      context.handle(
+        _routingRevisionMeta,
+        routingRevision.isAcceptableOrUnknown(
+          data['routing_revision']!,
+          _routingRevisionMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_routingRevisionMeta);
+    }
+    if (data.containsKey('source_label')) {
+      context.handle(
+        _sourceLabelMeta,
+        sourceLabel.isAcceptableOrUnknown(
+          data['source_label']!,
+          _sourceLabelMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_sourceLabelMeta);
+    }
+    if (data.containsKey('as_of_utc')) {
+      context.handle(
+        _asOfUtcMeta,
+        asOfUtc.isAcceptableOrUnknown(data['as_of_utc']!, _asOfUtcMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_asOfUtcMeta);
+    }
+    if (data.containsKey('payload_json')) {
+      context.handle(
+        _payloadJsonMeta,
+        payloadJson.isAcceptableOrUnknown(
+          data['payload_json']!,
+          _payloadJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_payloadJsonMeta);
+    }
+    if (data.containsKey('cached_at_utc')) {
+      context.handle(
+        _cachedAtUtcMeta,
+        cachedAtUtc.isAcceptableOrUnknown(
+          data['cached_at_utc']!,
+          _cachedAtUtcMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_cachedAtUtcMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {mode, dataMode};
+  @override
+  PublicRoadGraph map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PublicRoadGraph(
+      communityId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
+      )!,
+      dataMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}data_mode'],
+      )!,
+      graphVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}graph_version'],
+      )!,
+      routingRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}routing_revision'],
+      )!,
+      sourceLabel: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source_label'],
+      )!,
+      asOfUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}as_of_utc'],
+      )!,
+      payloadJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payload_json'],
+      )!,
+      cachedAtUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}cached_at_utc'],
+      )!,
+    );
+  }
+
+  @override
+  $PublicRoadGraphsTable createAlias(String alias) {
+    return $PublicRoadGraphsTable(attachedDatabase, alias);
+  }
+}
+
+class PublicRoadGraph extends DataClass implements Insertable<PublicRoadGraph> {
+  final String communityId;
+  final String mode;
+  final String dataMode;
+  final int graphVersion;
+  final int routingRevision;
+  final String sourceLabel;
+  final DateTime asOfUtc;
+  final String payloadJson;
+  final DateTime cachedAtUtc;
+  const PublicRoadGraph({
+    required this.communityId,
+    required this.mode,
+    required this.dataMode,
+    required this.graphVersion,
+    required this.routingRevision,
+    required this.sourceLabel,
+    required this.asOfUtc,
+    required this.payloadJson,
+    required this.cachedAtUtc,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
+    map['data_mode'] = Variable<String>(dataMode);
+    map['graph_version'] = Variable<int>(graphVersion);
+    map['routing_revision'] = Variable<int>(routingRevision);
+    map['source_label'] = Variable<String>(sourceLabel);
+    map['as_of_utc'] = Variable<DateTime>(asOfUtc);
+    map['payload_json'] = Variable<String>(payloadJson);
+    map['cached_at_utc'] = Variable<DateTime>(cachedAtUtc);
+    return map;
+  }
+
+  PublicRoadGraphsCompanion toCompanion(bool nullToAbsent) {
+    return PublicRoadGraphsCompanion(
+      communityId: Value(communityId),
+      mode: Value(mode),
+      dataMode: Value(dataMode),
+      graphVersion: Value(graphVersion),
+      routingRevision: Value(routingRevision),
+      sourceLabel: Value(sourceLabel),
+      asOfUtc: Value(asOfUtc),
+      payloadJson: Value(payloadJson),
+      cachedAtUtc: Value(cachedAtUtc),
+    );
+  }
+
+  factory PublicRoadGraph.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PublicRoadGraph(
+      communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
+      dataMode: serializer.fromJson<String>(json['dataMode']),
+      graphVersion: serializer.fromJson<int>(json['graphVersion']),
+      routingRevision: serializer.fromJson<int>(json['routingRevision']),
+      sourceLabel: serializer.fromJson<String>(json['sourceLabel']),
+      asOfUtc: serializer.fromJson<DateTime>(json['asOfUtc']),
+      payloadJson: serializer.fromJson<String>(json['payloadJson']),
+      cachedAtUtc: serializer.fromJson<DateTime>(json['cachedAtUtc']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
+      'dataMode': serializer.toJson<String>(dataMode),
+      'graphVersion': serializer.toJson<int>(graphVersion),
+      'routingRevision': serializer.toJson<int>(routingRevision),
+      'sourceLabel': serializer.toJson<String>(sourceLabel),
+      'asOfUtc': serializer.toJson<DateTime>(asOfUtc),
+      'payloadJson': serializer.toJson<String>(payloadJson),
+      'cachedAtUtc': serializer.toJson<DateTime>(cachedAtUtc),
+    };
+  }
+
+  PublicRoadGraph copyWith({
+    String? communityId,
+    String? mode,
+    String? dataMode,
+    int? graphVersion,
+    int? routingRevision,
+    String? sourceLabel,
+    DateTime? asOfUtc,
+    String? payloadJson,
+    DateTime? cachedAtUtc,
+  }) => PublicRoadGraph(
+    communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
+    dataMode: dataMode ?? this.dataMode,
+    graphVersion: graphVersion ?? this.graphVersion,
+    routingRevision: routingRevision ?? this.routingRevision,
+    sourceLabel: sourceLabel ?? this.sourceLabel,
+    asOfUtc: asOfUtc ?? this.asOfUtc,
+    payloadJson: payloadJson ?? this.payloadJson,
+    cachedAtUtc: cachedAtUtc ?? this.cachedAtUtc,
+  );
+  PublicRoadGraph copyWithCompanion(PublicRoadGraphsCompanion data) {
+    return PublicRoadGraph(
+      communityId: data.communityId.present
+          ? data.communityId.value
+          : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
+      dataMode: data.dataMode.present ? data.dataMode.value : this.dataMode,
+      graphVersion: data.graphVersion.present
+          ? data.graphVersion.value
+          : this.graphVersion,
+      routingRevision: data.routingRevision.present
+          ? data.routingRevision.value
+          : this.routingRevision,
+      sourceLabel: data.sourceLabel.present
+          ? data.sourceLabel.value
+          : this.sourceLabel,
+      asOfUtc: data.asOfUtc.present ? data.asOfUtc.value : this.asOfUtc,
+      payloadJson: data.payloadJson.present
+          ? data.payloadJson.value
+          : this.payloadJson,
+      cachedAtUtc: data.cachedAtUtc.present
+          ? data.cachedAtUtc.value
+          : this.cachedAtUtc,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PublicRoadGraph(')
+          ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
+          ..write('dataMode: $dataMode, ')
+          ..write('graphVersion: $graphVersion, ')
+          ..write('routingRevision: $routingRevision, ')
+          ..write('sourceLabel: $sourceLabel, ')
+          ..write('asOfUtc: $asOfUtc, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('cachedAtUtc: $cachedAtUtc')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    communityId,
+    mode,
+    dataMode,
+    graphVersion,
+    routingRevision,
+    sourceLabel,
+    asOfUtc,
+    payloadJson,
+    cachedAtUtc,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PublicRoadGraph &&
+          other.communityId == this.communityId &&
+          other.mode == this.mode &&
+          other.dataMode == this.dataMode &&
+          other.graphVersion == this.graphVersion &&
+          other.routingRevision == this.routingRevision &&
+          other.sourceLabel == this.sourceLabel &&
+          other.asOfUtc == this.asOfUtc &&
+          other.payloadJson == this.payloadJson &&
+          other.cachedAtUtc == this.cachedAtUtc);
+}
+
+class PublicRoadGraphsCompanion extends UpdateCompanion<PublicRoadGraph> {
+  final Value<String> communityId;
+  final Value<String> mode;
+  final Value<String> dataMode;
+  final Value<int> graphVersion;
+  final Value<int> routingRevision;
+  final Value<String> sourceLabel;
+  final Value<DateTime> asOfUtc;
+  final Value<String> payloadJson;
+  final Value<DateTime> cachedAtUtc;
+  final Value<int> rowid;
+  const PublicRoadGraphsCompanion({
+    this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
+    this.dataMode = const Value.absent(),
+    this.graphVersion = const Value.absent(),
+    this.routingRevision = const Value.absent(),
+    this.sourceLabel = const Value.absent(),
+    this.asOfUtc = const Value.absent(),
+    this.payloadJson = const Value.absent(),
+    this.cachedAtUtc = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PublicRoadGraphsCompanion.insert({
+    required String communityId,
+    required String mode,
+    required String dataMode,
+    required int graphVersion,
+    required int routingRevision,
+    required String sourceLabel,
+    required DateTime asOfUtc,
+    required String payloadJson,
+    required DateTime cachedAtUtc,
+    this.rowid = const Value.absent(),
+  }) : communityId = Value(communityId),
+       mode = Value(mode),
+       dataMode = Value(dataMode),
+       graphVersion = Value(graphVersion),
+       routingRevision = Value(routingRevision),
+       sourceLabel = Value(sourceLabel),
+       asOfUtc = Value(asOfUtc),
+       payloadJson = Value(payloadJson),
+       cachedAtUtc = Value(cachedAtUtc);
+  static Insertable<PublicRoadGraph> custom({
+    Expression<String>? communityId,
+    Expression<String>? mode,
+    Expression<String>? dataMode,
+    Expression<int>? graphVersion,
+    Expression<int>? routingRevision,
+    Expression<String>? sourceLabel,
+    Expression<DateTime>? asOfUtc,
+    Expression<String>? payloadJson,
+    Expression<DateTime>? cachedAtUtc,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
+      if (dataMode != null) 'data_mode': dataMode,
+      if (graphVersion != null) 'graph_version': graphVersion,
+      if (routingRevision != null) 'routing_revision': routingRevision,
+      if (sourceLabel != null) 'source_label': sourceLabel,
+      if (asOfUtc != null) 'as_of_utc': asOfUtc,
+      if (payloadJson != null) 'payload_json': payloadJson,
+      if (cachedAtUtc != null) 'cached_at_utc': cachedAtUtc,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PublicRoadGraphsCompanion copyWith({
+    Value<String>? communityId,
+    Value<String>? mode,
+    Value<String>? dataMode,
+    Value<int>? graphVersion,
+    Value<int>? routingRevision,
+    Value<String>? sourceLabel,
+    Value<DateTime>? asOfUtc,
+    Value<String>? payloadJson,
+    Value<DateTime>? cachedAtUtc,
+    Value<int>? rowid,
+  }) {
+    return PublicRoadGraphsCompanion(
+      communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
+      dataMode: dataMode ?? this.dataMode,
+      graphVersion: graphVersion ?? this.graphVersion,
+      routingRevision: routingRevision ?? this.routingRevision,
+      sourceLabel: sourceLabel ?? this.sourceLabel,
+      asOfUtc: asOfUtc ?? this.asOfUtc,
+      payloadJson: payloadJson ?? this.payloadJson,
+      cachedAtUtc: cachedAtUtc ?? this.cachedAtUtc,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (communityId.present) {
+      map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
+    }
+    if (dataMode.present) {
+      map['data_mode'] = Variable<String>(dataMode.value);
+    }
+    if (graphVersion.present) {
+      map['graph_version'] = Variable<int>(graphVersion.value);
+    }
+    if (routingRevision.present) {
+      map['routing_revision'] = Variable<int>(routingRevision.value);
+    }
+    if (sourceLabel.present) {
+      map['source_label'] = Variable<String>(sourceLabel.value);
+    }
+    if (asOfUtc.present) {
+      map['as_of_utc'] = Variable<DateTime>(asOfUtc.value);
+    }
+    if (payloadJson.present) {
+      map['payload_json'] = Variable<String>(payloadJson.value);
+    }
+    if (cachedAtUtc.present) {
+      map['cached_at_utc'] = Variable<DateTime>(cachedAtUtc.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PublicRoadGraphsCompanion(')
+          ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
+          ..write('dataMode: $dataMode, ')
+          ..write('graphVersion: $graphVersion, ')
+          ..write('routingRevision: $routingRevision, ')
+          ..write('sourceLabel: $sourceLabel, ')
+          ..write('asOfUtc: $asOfUtc, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('cachedAtUtc: $cachedAtUtc, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $RoadReportDraftsTable extends RoadReportDrafts
+    with TableInfo<$RoadReportDraftsTable, RoadReportDraft> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $RoadReportDraftsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _draftIdMeta = const VerificationMeta(
+    'draftId',
+  );
+  @override
+  late final GeneratedColumn<String> draftId = GeneratedColumn<String>(
+    'draft_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _accountIdMeta = const VerificationMeta(
+    'accountId',
+  );
+  @override
+  late final GeneratedColumn<String> accountId = GeneratedColumn<String>(
+    'account_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _communityIdMeta = const VerificationMeta(
+    'communityId',
+  );
+  @override
+  late final GeneratedColumn<String> communityId = GeneratedColumn<String>(
+    'community_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _dataModeMeta = const VerificationMeta(
+    'dataMode',
+  );
+  @override
+  late final GeneratedColumn<String> dataMode = GeneratedColumn<String>(
+    'data_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _segmentIdMeta = const VerificationMeta(
+    'segmentId',
+  );
+  @override
+  late final GeneratedColumn<String> segmentId = GeneratedColumn<String>(
+    'segment_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _segmentLabelMeta = const VerificationMeta(
+    'segmentLabel',
+  );
+  @override
+  late final GeneratedColumn<String> segmentLabel = GeneratedColumn<String>(
+    'segment_label',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _categoryMeta = const VerificationMeta(
+    'category',
+  );
+  @override
+  late final GeneratedColumn<String> category = GeneratedColumn<String>(
+    'category',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _directionMeta = const VerificationMeta(
+    'direction',
+  );
+  @override
+  late final GeneratedColumn<String> direction = GeneratedColumn<String>(
+    'direction',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _profileMeta = const VerificationMeta(
+    'profile',
+  );
+  @override
+  late final GeneratedColumn<String> profile = GeneratedColumn<String>(
+    'profile',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _noteMeta = const VerificationMeta('note');
+  @override
+  late final GeneratedColumn<String> note = GeneratedColumn<String>(
+    'note',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _observedAtUtcMeta = const VerificationMeta(
+    'observedAtUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> observedAtUtc =
+      GeneratedColumn<DateTime>(
+        'observed_at_utc',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _createdAtUtcMeta = const VerificationMeta(
+    'createdAtUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> createdAtUtc = GeneratedColumn<DateTime>(
+    'created_at_utc',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lastErrorCodeMeta = const VerificationMeta(
+    'lastErrorCode',
+  );
+  @override
+  late final GeneratedColumn<String> lastErrorCode = GeneratedColumn<String>(
+    'last_error_code',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    draftId,
+    accountId,
+    communityId,
+    mode,
+    dataMode,
+    segmentId,
+    segmentLabel,
+    category,
+    direction,
+    profile,
+    note,
+    observedAtUtc,
+    createdAtUtc,
+    lastErrorCode,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'road_report_drafts';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<RoadReportDraft> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('draft_id')) {
+      context.handle(
+        _draftIdMeta,
+        draftId.isAcceptableOrUnknown(data['draft_id']!, _draftIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_draftIdMeta);
+    }
+    if (data.containsKey('account_id')) {
+      context.handle(
+        _accountIdMeta,
+        accountId.isAcceptableOrUnknown(data['account_id']!, _accountIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_accountIdMeta);
+    }
+    if (data.containsKey('community_id')) {
+      context.handle(
+        _communityIdMeta,
+        communityId.isAcceptableOrUnknown(
+          data['community_id']!,
+          _communityIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
+    }
+    if (data.containsKey('data_mode')) {
+      context.handle(
+        _dataModeMeta,
+        dataMode.isAcceptableOrUnknown(data['data_mode']!, _dataModeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_dataModeMeta);
+    }
+    if (data.containsKey('segment_id')) {
+      context.handle(
+        _segmentIdMeta,
+        segmentId.isAcceptableOrUnknown(data['segment_id']!, _segmentIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_segmentIdMeta);
+    }
+    if (data.containsKey('segment_label')) {
+      context.handle(
+        _segmentLabelMeta,
+        segmentLabel.isAcceptableOrUnknown(
+          data['segment_label']!,
+          _segmentLabelMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_segmentLabelMeta);
+    }
+    if (data.containsKey('category')) {
+      context.handle(
+        _categoryMeta,
+        category.isAcceptableOrUnknown(data['category']!, _categoryMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_categoryMeta);
+    }
+    if (data.containsKey('direction')) {
+      context.handle(
+        _directionMeta,
+        direction.isAcceptableOrUnknown(data['direction']!, _directionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_directionMeta);
+    }
+    if (data.containsKey('profile')) {
+      context.handle(
+        _profileMeta,
+        profile.isAcceptableOrUnknown(data['profile']!, _profileMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_profileMeta);
+    }
+    if (data.containsKey('note')) {
+      context.handle(
+        _noteMeta,
+        note.isAcceptableOrUnknown(data['note']!, _noteMeta),
+      );
+    }
+    if (data.containsKey('observed_at_utc')) {
+      context.handle(
+        _observedAtUtcMeta,
+        observedAtUtc.isAcceptableOrUnknown(
+          data['observed_at_utc']!,
+          _observedAtUtcMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_observedAtUtcMeta);
+    }
+    if (data.containsKey('created_at_utc')) {
+      context.handle(
+        _createdAtUtcMeta,
+        createdAtUtc.isAcceptableOrUnknown(
+          data['created_at_utc']!,
+          _createdAtUtcMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtUtcMeta);
+    }
+    if (data.containsKey('last_error_code')) {
+      context.handle(
+        _lastErrorCodeMeta,
+        lastErrorCode.isAcceptableOrUnknown(
+          data['last_error_code']!,
+          _lastErrorCodeMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {draftId};
+  @override
+  RoadReportDraft map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return RoadReportDraft(
+      draftId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}draft_id'],
+      )!,
+      accountId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}account_id'],
+      )!,
+      communityId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
+      )!,
+      dataMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}data_mode'],
+      )!,
+      segmentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}segment_id'],
+      )!,
+      segmentLabel: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}segment_label'],
+      )!,
+      category: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}category'],
+      )!,
+      direction: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}direction'],
+      )!,
+      profile: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}profile'],
+      )!,
+      note: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}note'],
+      ),
+      observedAtUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}observed_at_utc'],
+      )!,
+      createdAtUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at_utc'],
+      )!,
+      lastErrorCode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_error_code'],
+      ),
+    );
+  }
+
+  @override
+  $RoadReportDraftsTable createAlias(String alias) {
+    return $RoadReportDraftsTable(attachedDatabase, alias);
+  }
+}
+
+class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
+  final String draftId;
+  final String accountId;
+  final String communityId;
+  final String mode;
+  final String dataMode;
+  final String segmentId;
+  final String segmentLabel;
+  final String category;
+  final String direction;
+  final String profile;
+  final String? note;
+  final DateTime observedAtUtc;
+  final DateTime createdAtUtc;
+  final String? lastErrorCode;
+  const RoadReportDraft({
+    required this.draftId,
+    required this.accountId,
+    required this.communityId,
+    required this.mode,
+    required this.dataMode,
+    required this.segmentId,
+    required this.segmentLabel,
+    required this.category,
+    required this.direction,
+    required this.profile,
+    this.note,
+    required this.observedAtUtc,
+    required this.createdAtUtc,
+    this.lastErrorCode,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['draft_id'] = Variable<String>(draftId);
+    map['account_id'] = Variable<String>(accountId);
+    map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
+    map['data_mode'] = Variable<String>(dataMode);
+    map['segment_id'] = Variable<String>(segmentId);
+    map['segment_label'] = Variable<String>(segmentLabel);
+    map['category'] = Variable<String>(category);
+    map['direction'] = Variable<String>(direction);
+    map['profile'] = Variable<String>(profile);
+    if (!nullToAbsent || note != null) {
+      map['note'] = Variable<String>(note);
+    }
+    map['observed_at_utc'] = Variable<DateTime>(observedAtUtc);
+    map['created_at_utc'] = Variable<DateTime>(createdAtUtc);
+    if (!nullToAbsent || lastErrorCode != null) {
+      map['last_error_code'] = Variable<String>(lastErrorCode);
+    }
+    return map;
+  }
+
+  RoadReportDraftsCompanion toCompanion(bool nullToAbsent) {
+    return RoadReportDraftsCompanion(
+      draftId: Value(draftId),
+      accountId: Value(accountId),
+      communityId: Value(communityId),
+      mode: Value(mode),
+      dataMode: Value(dataMode),
+      segmentId: Value(segmentId),
+      segmentLabel: Value(segmentLabel),
+      category: Value(category),
+      direction: Value(direction),
+      profile: Value(profile),
+      note: note == null && nullToAbsent ? const Value.absent() : Value(note),
+      observedAtUtc: Value(observedAtUtc),
+      createdAtUtc: Value(createdAtUtc),
+      lastErrorCode: lastErrorCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastErrorCode),
+    );
+  }
+
+  factory RoadReportDraft.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return RoadReportDraft(
+      draftId: serializer.fromJson<String>(json['draftId']),
+      accountId: serializer.fromJson<String>(json['accountId']),
+      communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
+      dataMode: serializer.fromJson<String>(json['dataMode']),
+      segmentId: serializer.fromJson<String>(json['segmentId']),
+      segmentLabel: serializer.fromJson<String>(json['segmentLabel']),
+      category: serializer.fromJson<String>(json['category']),
+      direction: serializer.fromJson<String>(json['direction']),
+      profile: serializer.fromJson<String>(json['profile']),
+      note: serializer.fromJson<String?>(json['note']),
+      observedAtUtc: serializer.fromJson<DateTime>(json['observedAtUtc']),
+      createdAtUtc: serializer.fromJson<DateTime>(json['createdAtUtc']),
+      lastErrorCode: serializer.fromJson<String?>(json['lastErrorCode']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'draftId': serializer.toJson<String>(draftId),
+      'accountId': serializer.toJson<String>(accountId),
+      'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
+      'dataMode': serializer.toJson<String>(dataMode),
+      'segmentId': serializer.toJson<String>(segmentId),
+      'segmentLabel': serializer.toJson<String>(segmentLabel),
+      'category': serializer.toJson<String>(category),
+      'direction': serializer.toJson<String>(direction),
+      'profile': serializer.toJson<String>(profile),
+      'note': serializer.toJson<String?>(note),
+      'observedAtUtc': serializer.toJson<DateTime>(observedAtUtc),
+      'createdAtUtc': serializer.toJson<DateTime>(createdAtUtc),
+      'lastErrorCode': serializer.toJson<String?>(lastErrorCode),
+    };
+  }
+
+  RoadReportDraft copyWith({
+    String? draftId,
+    String? accountId,
+    String? communityId,
+    String? mode,
+    String? dataMode,
+    String? segmentId,
+    String? segmentLabel,
+    String? category,
+    String? direction,
+    String? profile,
+    Value<String?> note = const Value.absent(),
+    DateTime? observedAtUtc,
+    DateTime? createdAtUtc,
+    Value<String?> lastErrorCode = const Value.absent(),
+  }) => RoadReportDraft(
+    draftId: draftId ?? this.draftId,
+    accountId: accountId ?? this.accountId,
+    communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
+    dataMode: dataMode ?? this.dataMode,
+    segmentId: segmentId ?? this.segmentId,
+    segmentLabel: segmentLabel ?? this.segmentLabel,
+    category: category ?? this.category,
+    direction: direction ?? this.direction,
+    profile: profile ?? this.profile,
+    note: note.present ? note.value : this.note,
+    observedAtUtc: observedAtUtc ?? this.observedAtUtc,
+    createdAtUtc: createdAtUtc ?? this.createdAtUtc,
+    lastErrorCode: lastErrorCode.present
+        ? lastErrorCode.value
+        : this.lastErrorCode,
+  );
+  RoadReportDraft copyWithCompanion(RoadReportDraftsCompanion data) {
+    return RoadReportDraft(
+      draftId: data.draftId.present ? data.draftId.value : this.draftId,
+      accountId: data.accountId.present ? data.accountId.value : this.accountId,
+      communityId: data.communityId.present
+          ? data.communityId.value
+          : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
+      dataMode: data.dataMode.present ? data.dataMode.value : this.dataMode,
+      segmentId: data.segmentId.present ? data.segmentId.value : this.segmentId,
+      segmentLabel: data.segmentLabel.present
+          ? data.segmentLabel.value
+          : this.segmentLabel,
+      category: data.category.present ? data.category.value : this.category,
+      direction: data.direction.present ? data.direction.value : this.direction,
+      profile: data.profile.present ? data.profile.value : this.profile,
+      note: data.note.present ? data.note.value : this.note,
+      observedAtUtc: data.observedAtUtc.present
+          ? data.observedAtUtc.value
+          : this.observedAtUtc,
+      createdAtUtc: data.createdAtUtc.present
+          ? data.createdAtUtc.value
+          : this.createdAtUtc,
+      lastErrorCode: data.lastErrorCode.present
+          ? data.lastErrorCode.value
+          : this.lastErrorCode,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RoadReportDraft(')
+          ..write('draftId: $draftId, ')
+          ..write('accountId: $accountId, ')
+          ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
+          ..write('dataMode: $dataMode, ')
+          ..write('segmentId: $segmentId, ')
+          ..write('segmentLabel: $segmentLabel, ')
+          ..write('category: $category, ')
+          ..write('direction: $direction, ')
+          ..write('profile: $profile, ')
+          ..write('note: $note, ')
+          ..write('observedAtUtc: $observedAtUtc, ')
+          ..write('createdAtUtc: $createdAtUtc, ')
+          ..write('lastErrorCode: $lastErrorCode')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    draftId,
+    accountId,
+    communityId,
+    mode,
+    dataMode,
+    segmentId,
+    segmentLabel,
+    category,
+    direction,
+    profile,
+    note,
+    observedAtUtc,
+    createdAtUtc,
+    lastErrorCode,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is RoadReportDraft &&
+          other.draftId == this.draftId &&
+          other.accountId == this.accountId &&
+          other.communityId == this.communityId &&
+          other.mode == this.mode &&
+          other.dataMode == this.dataMode &&
+          other.segmentId == this.segmentId &&
+          other.segmentLabel == this.segmentLabel &&
+          other.category == this.category &&
+          other.direction == this.direction &&
+          other.profile == this.profile &&
+          other.note == this.note &&
+          other.observedAtUtc == this.observedAtUtc &&
+          other.createdAtUtc == this.createdAtUtc &&
+          other.lastErrorCode == this.lastErrorCode);
+}
+
+class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
+  final Value<String> draftId;
+  final Value<String> accountId;
+  final Value<String> communityId;
+  final Value<String> mode;
+  final Value<String> dataMode;
+  final Value<String> segmentId;
+  final Value<String> segmentLabel;
+  final Value<String> category;
+  final Value<String> direction;
+  final Value<String> profile;
+  final Value<String?> note;
+  final Value<DateTime> observedAtUtc;
+  final Value<DateTime> createdAtUtc;
+  final Value<String?> lastErrorCode;
+  final Value<int> rowid;
+  const RoadReportDraftsCompanion({
+    this.draftId = const Value.absent(),
+    this.accountId = const Value.absent(),
+    this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
+    this.dataMode = const Value.absent(),
+    this.segmentId = const Value.absent(),
+    this.segmentLabel = const Value.absent(),
+    this.category = const Value.absent(),
+    this.direction = const Value.absent(),
+    this.profile = const Value.absent(),
+    this.note = const Value.absent(),
+    this.observedAtUtc = const Value.absent(),
+    this.createdAtUtc = const Value.absent(),
+    this.lastErrorCode = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  RoadReportDraftsCompanion.insert({
+    required String draftId,
+    required String accountId,
+    required String communityId,
+    required String mode,
+    required String dataMode,
+    required String segmentId,
+    required String segmentLabel,
+    required String category,
+    required String direction,
+    required String profile,
+    this.note = const Value.absent(),
+    required DateTime observedAtUtc,
+    required DateTime createdAtUtc,
+    this.lastErrorCode = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : draftId = Value(draftId),
+       accountId = Value(accountId),
+       communityId = Value(communityId),
+       mode = Value(mode),
+       dataMode = Value(dataMode),
+       segmentId = Value(segmentId),
+       segmentLabel = Value(segmentLabel),
+       category = Value(category),
+       direction = Value(direction),
+       profile = Value(profile),
+       observedAtUtc = Value(observedAtUtc),
+       createdAtUtc = Value(createdAtUtc);
+  static Insertable<RoadReportDraft> custom({
+    Expression<String>? draftId,
+    Expression<String>? accountId,
+    Expression<String>? communityId,
+    Expression<String>? mode,
+    Expression<String>? dataMode,
+    Expression<String>? segmentId,
+    Expression<String>? segmentLabel,
+    Expression<String>? category,
+    Expression<String>? direction,
+    Expression<String>? profile,
+    Expression<String>? note,
+    Expression<DateTime>? observedAtUtc,
+    Expression<DateTime>? createdAtUtc,
+    Expression<String>? lastErrorCode,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (draftId != null) 'draft_id': draftId,
+      if (accountId != null) 'account_id': accountId,
+      if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
+      if (dataMode != null) 'data_mode': dataMode,
+      if (segmentId != null) 'segment_id': segmentId,
+      if (segmentLabel != null) 'segment_label': segmentLabel,
+      if (category != null) 'category': category,
+      if (direction != null) 'direction': direction,
+      if (profile != null) 'profile': profile,
+      if (note != null) 'note': note,
+      if (observedAtUtc != null) 'observed_at_utc': observedAtUtc,
+      if (createdAtUtc != null) 'created_at_utc': createdAtUtc,
+      if (lastErrorCode != null) 'last_error_code': lastErrorCode,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  RoadReportDraftsCompanion copyWith({
+    Value<String>? draftId,
+    Value<String>? accountId,
+    Value<String>? communityId,
+    Value<String>? mode,
+    Value<String>? dataMode,
+    Value<String>? segmentId,
+    Value<String>? segmentLabel,
+    Value<String>? category,
+    Value<String>? direction,
+    Value<String>? profile,
+    Value<String?>? note,
+    Value<DateTime>? observedAtUtc,
+    Value<DateTime>? createdAtUtc,
+    Value<String?>? lastErrorCode,
+    Value<int>? rowid,
+  }) {
+    return RoadReportDraftsCompanion(
+      draftId: draftId ?? this.draftId,
+      accountId: accountId ?? this.accountId,
+      communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
+      dataMode: dataMode ?? this.dataMode,
+      segmentId: segmentId ?? this.segmentId,
+      segmentLabel: segmentLabel ?? this.segmentLabel,
+      category: category ?? this.category,
+      direction: direction ?? this.direction,
+      profile: profile ?? this.profile,
+      note: note ?? this.note,
+      observedAtUtc: observedAtUtc ?? this.observedAtUtc,
+      createdAtUtc: createdAtUtc ?? this.createdAtUtc,
+      lastErrorCode: lastErrorCode ?? this.lastErrorCode,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (draftId.present) {
+      map['draft_id'] = Variable<String>(draftId.value);
+    }
+    if (accountId.present) {
+      map['account_id'] = Variable<String>(accountId.value);
+    }
+    if (communityId.present) {
+      map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
+    }
+    if (dataMode.present) {
+      map['data_mode'] = Variable<String>(dataMode.value);
+    }
+    if (segmentId.present) {
+      map['segment_id'] = Variable<String>(segmentId.value);
+    }
+    if (segmentLabel.present) {
+      map['segment_label'] = Variable<String>(segmentLabel.value);
+    }
+    if (category.present) {
+      map['category'] = Variable<String>(category.value);
+    }
+    if (direction.present) {
+      map['direction'] = Variable<String>(direction.value);
+    }
+    if (profile.present) {
+      map['profile'] = Variable<String>(profile.value);
+    }
+    if (note.present) {
+      map['note'] = Variable<String>(note.value);
+    }
+    if (observedAtUtc.present) {
+      map['observed_at_utc'] = Variable<DateTime>(observedAtUtc.value);
+    }
+    if (createdAtUtc.present) {
+      map['created_at_utc'] = Variable<DateTime>(createdAtUtc.value);
+    }
+    if (lastErrorCode.present) {
+      map['last_error_code'] = Variable<String>(lastErrorCode.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RoadReportDraftsCompanion(')
+          ..write('draftId: $draftId, ')
+          ..write('accountId: $accountId, ')
+          ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
+          ..write('dataMode: $dataMode, ')
+          ..write('segmentId: $segmentId, ')
+          ..write('segmentLabel: $segmentLabel, ')
+          ..write('category: $category, ')
+          ..write('direction: $direction, ')
+          ..write('profile: $profile, ')
+          ..write('note: $note, ')
+          ..write('observedAtUtc: $observedAtUtc, ')
+          ..write('createdAtUtc: $createdAtUtc, ')
+          ..write('lastErrorCode: $lastErrorCode, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$JagaDatabase extends GeneratedDatabase {
   _$JagaDatabase(QueryExecutor e) : super(e);
   $JagaDatabaseManager get managers => $JagaDatabaseManager(this);
@@ -12740,6 +14162,12 @@ abstract class _$JagaDatabase extends GeneratedDatabase {
   late final $ScopedSyncSnapshotsTable scopedSyncSnapshots =
       $ScopedSyncSnapshotsTable(this);
   late final $InboxItemsTable inboxItems = $InboxItemsTable(this);
+  late final $PublicRoadGraphsTable publicRoadGraphs = $PublicRoadGraphsTable(
+    this,
+  );
+  late final $RoadReportDraftsTable roadReportDrafts = $RoadReportDraftsTable(
+    this,
+  );
   late final OutboxDao outboxDao = OutboxDao(this as JagaDatabase);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
@@ -12764,6 +14192,8 @@ abstract class _$JagaDatabase extends GeneratedDatabase {
     syncMetas,
     scopedSyncSnapshots,
     inboxItems,
+    publicRoadGraphs,
+    roadReportDrafts,
   ];
 }
 
@@ -18942,6 +20372,705 @@ typedef $$InboxItemsTableProcessedTableManager =
       InboxItem,
       PrefetchHooks Function()
     >;
+typedef $$PublicRoadGraphsTableCreateCompanionBuilder =
+    PublicRoadGraphsCompanion Function({
+      required String communityId,
+      required String mode,
+      required String dataMode,
+      required int graphVersion,
+      required int routingRevision,
+      required String sourceLabel,
+      required DateTime asOfUtc,
+      required String payloadJson,
+      required DateTime cachedAtUtc,
+      Value<int> rowid,
+    });
+typedef $$PublicRoadGraphsTableUpdateCompanionBuilder =
+    PublicRoadGraphsCompanion Function({
+      Value<String> communityId,
+      Value<String> mode,
+      Value<String> dataMode,
+      Value<int> graphVersion,
+      Value<int> routingRevision,
+      Value<String> sourceLabel,
+      Value<DateTime> asOfUtc,
+      Value<String> payloadJson,
+      Value<DateTime> cachedAtUtc,
+      Value<int> rowid,
+    });
+
+class $$PublicRoadGraphsTableFilterComposer
+    extends Composer<_$JagaDatabase, $PublicRoadGraphsTable> {
+  $$PublicRoadGraphsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get dataMode => $composableBuilder(
+    column: $table.dataMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get graphVersion => $composableBuilder(
+    column: $table.graphVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get routingRevision => $composableBuilder(
+    column: $table.routingRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get sourceLabel => $composableBuilder(
+    column: $table.sourceLabel,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get asOfUtc => $composableBuilder(
+    column: $table.asOfUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get cachedAtUtc => $composableBuilder(
+    column: $table.cachedAtUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PublicRoadGraphsTableOrderingComposer
+    extends Composer<_$JagaDatabase, $PublicRoadGraphsTable> {
+  $$PublicRoadGraphsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get dataMode => $composableBuilder(
+    column: $table.dataMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get graphVersion => $composableBuilder(
+    column: $table.graphVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get routingRevision => $composableBuilder(
+    column: $table.routingRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get sourceLabel => $composableBuilder(
+    column: $table.sourceLabel,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get asOfUtc => $composableBuilder(
+    column: $table.asOfUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get cachedAtUtc => $composableBuilder(
+    column: $table.cachedAtUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PublicRoadGraphsTableAnnotationComposer
+    extends Composer<_$JagaDatabase, $PublicRoadGraphsTable> {
+  $$PublicRoadGraphsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
+
+  GeneratedColumn<String> get dataMode =>
+      $composableBuilder(column: $table.dataMode, builder: (column) => column);
+
+  GeneratedColumn<int> get graphVersion => $composableBuilder(
+    column: $table.graphVersion,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get routingRevision => $composableBuilder(
+    column: $table.routingRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get sourceLabel => $composableBuilder(
+    column: $table.sourceLabel,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get asOfUtc =>
+      $composableBuilder(column: $table.asOfUtc, builder: (column) => column);
+
+  GeneratedColumn<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get cachedAtUtc => $composableBuilder(
+    column: $table.cachedAtUtc,
+    builder: (column) => column,
+  );
+}
+
+class $$PublicRoadGraphsTableTableManager
+    extends
+        RootTableManager<
+          _$JagaDatabase,
+          $PublicRoadGraphsTable,
+          PublicRoadGraph,
+          $$PublicRoadGraphsTableFilterComposer,
+          $$PublicRoadGraphsTableOrderingComposer,
+          $$PublicRoadGraphsTableAnnotationComposer,
+          $$PublicRoadGraphsTableCreateCompanionBuilder,
+          $$PublicRoadGraphsTableUpdateCompanionBuilder,
+          (
+            PublicRoadGraph,
+            BaseReferences<
+              _$JagaDatabase,
+              $PublicRoadGraphsTable,
+              PublicRoadGraph
+            >,
+          ),
+          PublicRoadGraph,
+          PrefetchHooks Function()
+        > {
+  $$PublicRoadGraphsTableTableManager(
+    _$JagaDatabase db,
+    $PublicRoadGraphsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PublicRoadGraphsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PublicRoadGraphsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PublicRoadGraphsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
+                Value<String> dataMode = const Value.absent(),
+                Value<int> graphVersion = const Value.absent(),
+                Value<int> routingRevision = const Value.absent(),
+                Value<String> sourceLabel = const Value.absent(),
+                Value<DateTime> asOfUtc = const Value.absent(),
+                Value<String> payloadJson = const Value.absent(),
+                Value<DateTime> cachedAtUtc = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PublicRoadGraphsCompanion(
+                communityId: communityId,
+                mode: mode,
+                dataMode: dataMode,
+                graphVersion: graphVersion,
+                routingRevision: routingRevision,
+                sourceLabel: sourceLabel,
+                asOfUtc: asOfUtc,
+                payloadJson: payloadJson,
+                cachedAtUtc: cachedAtUtc,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String communityId,
+                required String mode,
+                required String dataMode,
+                required int graphVersion,
+                required int routingRevision,
+                required String sourceLabel,
+                required DateTime asOfUtc,
+                required String payloadJson,
+                required DateTime cachedAtUtc,
+                Value<int> rowid = const Value.absent(),
+              }) => PublicRoadGraphsCompanion.insert(
+                communityId: communityId,
+                mode: mode,
+                dataMode: dataMode,
+                graphVersion: graphVersion,
+                routingRevision: routingRevision,
+                sourceLabel: sourceLabel,
+                asOfUtc: asOfUtc,
+                payloadJson: payloadJson,
+                cachedAtUtc: cachedAtUtc,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$PublicRoadGraphsTable, PublicRoadGraph>(table),
+                  BaseReferences<
+                    _$JagaDatabase,
+                    $PublicRoadGraphsTable,
+                    PublicRoadGraph
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PublicRoadGraphsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$JagaDatabase,
+      $PublicRoadGraphsTable,
+      PublicRoadGraph,
+      $$PublicRoadGraphsTableFilterComposer,
+      $$PublicRoadGraphsTableOrderingComposer,
+      $$PublicRoadGraphsTableAnnotationComposer,
+      $$PublicRoadGraphsTableCreateCompanionBuilder,
+      $$PublicRoadGraphsTableUpdateCompanionBuilder,
+      (
+        PublicRoadGraph,
+        BaseReferences<_$JagaDatabase, $PublicRoadGraphsTable, PublicRoadGraph>,
+      ),
+      PublicRoadGraph,
+      PrefetchHooks Function()
+    >;
+typedef $$RoadReportDraftsTableCreateCompanionBuilder =
+    RoadReportDraftsCompanion Function({
+      required String draftId,
+      required String accountId,
+      required String communityId,
+      required String mode,
+      required String dataMode,
+      required String segmentId,
+      required String segmentLabel,
+      required String category,
+      required String direction,
+      required String profile,
+      Value<String?> note,
+      required DateTime observedAtUtc,
+      required DateTime createdAtUtc,
+      Value<String?> lastErrorCode,
+      Value<int> rowid,
+    });
+typedef $$RoadReportDraftsTableUpdateCompanionBuilder =
+    RoadReportDraftsCompanion Function({
+      Value<String> draftId,
+      Value<String> accountId,
+      Value<String> communityId,
+      Value<String> mode,
+      Value<String> dataMode,
+      Value<String> segmentId,
+      Value<String> segmentLabel,
+      Value<String> category,
+      Value<String> direction,
+      Value<String> profile,
+      Value<String?> note,
+      Value<DateTime> observedAtUtc,
+      Value<DateTime> createdAtUtc,
+      Value<String?> lastErrorCode,
+      Value<int> rowid,
+    });
+
+class $$RoadReportDraftsTableFilterComposer
+    extends Composer<_$JagaDatabase, $RoadReportDraftsTable> {
+  $$RoadReportDraftsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get draftId => $composableBuilder(
+    column: $table.draftId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get dataMode => $composableBuilder(
+    column: $table.dataMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get segmentId => $composableBuilder(
+    column: $table.segmentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get segmentLabel => $composableBuilder(
+    column: $table.segmentLabel,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get direction => $composableBuilder(
+    column: $table.direction,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get profile => $composableBuilder(
+    column: $table.profile,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get note => $composableBuilder(
+    column: $table.note,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get observedAtUtc => $composableBuilder(
+    column: $table.observedAtUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get createdAtUtc => $composableBuilder(
+    column: $table.createdAtUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastErrorCode => $composableBuilder(
+    column: $table.lastErrorCode,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$RoadReportDraftsTableOrderingComposer
+    extends Composer<_$JagaDatabase, $RoadReportDraftsTable> {
+  $$RoadReportDraftsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get draftId => $composableBuilder(
+    column: $table.draftId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get dataMode => $composableBuilder(
+    column: $table.dataMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get segmentId => $composableBuilder(
+    column: $table.segmentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get segmentLabel => $composableBuilder(
+    column: $table.segmentLabel,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get direction => $composableBuilder(
+    column: $table.direction,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get profile => $composableBuilder(
+    column: $table.profile,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get note => $composableBuilder(
+    column: $table.note,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get observedAtUtc => $composableBuilder(
+    column: $table.observedAtUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get createdAtUtc => $composableBuilder(
+    column: $table.createdAtUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastErrorCode => $composableBuilder(
+    column: $table.lastErrorCode,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$RoadReportDraftsTableAnnotationComposer
+    extends Composer<_$JagaDatabase, $RoadReportDraftsTable> {
+  $$RoadReportDraftsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get draftId =>
+      $composableBuilder(column: $table.draftId, builder: (column) => column);
+
+  GeneratedColumn<String> get accountId =>
+      $composableBuilder(column: $table.accountId, builder: (column) => column);
+
+  GeneratedColumn<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
+
+  GeneratedColumn<String> get dataMode =>
+      $composableBuilder(column: $table.dataMode, builder: (column) => column);
+
+  GeneratedColumn<String> get segmentId =>
+      $composableBuilder(column: $table.segmentId, builder: (column) => column);
+
+  GeneratedColumn<String> get segmentLabel => $composableBuilder(
+    column: $table.segmentLabel,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get category =>
+      $composableBuilder(column: $table.category, builder: (column) => column);
+
+  GeneratedColumn<String> get direction =>
+      $composableBuilder(column: $table.direction, builder: (column) => column);
+
+  GeneratedColumn<String> get profile =>
+      $composableBuilder(column: $table.profile, builder: (column) => column);
+
+  GeneratedColumn<String> get note =>
+      $composableBuilder(column: $table.note, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get observedAtUtc => $composableBuilder(
+    column: $table.observedAtUtc,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get createdAtUtc => $composableBuilder(
+    column: $table.createdAtUtc,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastErrorCode => $composableBuilder(
+    column: $table.lastErrorCode,
+    builder: (column) => column,
+  );
+}
+
+class $$RoadReportDraftsTableTableManager
+    extends
+        RootTableManager<
+          _$JagaDatabase,
+          $RoadReportDraftsTable,
+          RoadReportDraft,
+          $$RoadReportDraftsTableFilterComposer,
+          $$RoadReportDraftsTableOrderingComposer,
+          $$RoadReportDraftsTableAnnotationComposer,
+          $$RoadReportDraftsTableCreateCompanionBuilder,
+          $$RoadReportDraftsTableUpdateCompanionBuilder,
+          (
+            RoadReportDraft,
+            BaseReferences<
+              _$JagaDatabase,
+              $RoadReportDraftsTable,
+              RoadReportDraft
+            >,
+          ),
+          RoadReportDraft,
+          PrefetchHooks Function()
+        > {
+  $$RoadReportDraftsTableTableManager(
+    _$JagaDatabase db,
+    $RoadReportDraftsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$RoadReportDraftsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$RoadReportDraftsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$RoadReportDraftsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> draftId = const Value.absent(),
+                Value<String> accountId = const Value.absent(),
+                Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
+                Value<String> dataMode = const Value.absent(),
+                Value<String> segmentId = const Value.absent(),
+                Value<String> segmentLabel = const Value.absent(),
+                Value<String> category = const Value.absent(),
+                Value<String> direction = const Value.absent(),
+                Value<String> profile = const Value.absent(),
+                Value<String?> note = const Value.absent(),
+                Value<DateTime> observedAtUtc = const Value.absent(),
+                Value<DateTime> createdAtUtc = const Value.absent(),
+                Value<String?> lastErrorCode = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => RoadReportDraftsCompanion(
+                draftId: draftId,
+                accountId: accountId,
+                communityId: communityId,
+                mode: mode,
+                dataMode: dataMode,
+                segmentId: segmentId,
+                segmentLabel: segmentLabel,
+                category: category,
+                direction: direction,
+                profile: profile,
+                note: note,
+                observedAtUtc: observedAtUtc,
+                createdAtUtc: createdAtUtc,
+                lastErrorCode: lastErrorCode,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String draftId,
+                required String accountId,
+                required String communityId,
+                required String mode,
+                required String dataMode,
+                required String segmentId,
+                required String segmentLabel,
+                required String category,
+                required String direction,
+                required String profile,
+                Value<String?> note = const Value.absent(),
+                required DateTime observedAtUtc,
+                required DateTime createdAtUtc,
+                Value<String?> lastErrorCode = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => RoadReportDraftsCompanion.insert(
+                draftId: draftId,
+                accountId: accountId,
+                communityId: communityId,
+                mode: mode,
+                dataMode: dataMode,
+                segmentId: segmentId,
+                segmentLabel: segmentLabel,
+                category: category,
+                direction: direction,
+                profile: profile,
+                note: note,
+                observedAtUtc: observedAtUtc,
+                createdAtUtc: createdAtUtc,
+                lastErrorCode: lastErrorCode,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$RoadReportDraftsTable, RoadReportDraft>(table),
+                  BaseReferences<
+                    _$JagaDatabase,
+                    $RoadReportDraftsTable,
+                    RoadReportDraft
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$RoadReportDraftsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$JagaDatabase,
+      $RoadReportDraftsTable,
+      RoadReportDraft,
+      $$RoadReportDraftsTableFilterComposer,
+      $$RoadReportDraftsTableOrderingComposer,
+      $$RoadReportDraftsTableAnnotationComposer,
+      $$RoadReportDraftsTableCreateCompanionBuilder,
+      $$RoadReportDraftsTableUpdateCompanionBuilder,
+      (
+        RoadReportDraft,
+        BaseReferences<_$JagaDatabase, $RoadReportDraftsTable, RoadReportDraft>,
+      ),
+      RoadReportDraft,
+      PrefetchHooks Function()
+    >;
 
 class $JagaDatabaseManager {
   final _$JagaDatabase _db;
@@ -18982,4 +21111,8 @@ class $JagaDatabaseManager {
       $$ScopedSyncSnapshotsTableTableManager(_db, _db.scopedSyncSnapshots);
   $$InboxItemsTableTableManager get inboxItems =>
       $$InboxItemsTableTableManager(_db, _db.inboxItems);
+  $$PublicRoadGraphsTableTableManager get publicRoadGraphs =>
+      $$PublicRoadGraphsTableTableManager(_db, _db.publicRoadGraphs);
+  $$RoadReportDraftsTableTableManager get roadReportDrafts =>
+      $$RoadReportDraftsTableTableManager(_db, _db.roadReportDrafts);
 }
