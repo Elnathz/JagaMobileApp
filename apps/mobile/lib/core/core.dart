@@ -17,6 +17,7 @@ export 'network/api_client.dart';
 export 'network/auth_api.dart';
 export 'network/auth_session_client.dart';
 export 'network/public_api.dart';
+export 'network/sync_api.dart';
 export 'providers/core_providers.dart';
 export 'repository/fake_jaga_repository.dart';
 export 'repository/http_jaga_repository.dart';

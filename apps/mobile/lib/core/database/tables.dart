@@ -219,6 +219,8 @@ class OutboxEvents extends Table {
   TextColumn get keyId => text()();
   TextColumn get leaseId => text()();
   TextColumn get origin => text()(); // 'direct' or 'relay'
+  TextColumn get originDataMode => text().nullable()();
+  IntColumn get originScopeEpoch => integer().nullable()();
   BlobColumn get canonicalBodyBytes => blob()();
   BlobColumn get signatureBytes => blob()();
   TextColumn get bodySha256Hex => text()();
@@ -292,6 +294,22 @@ class SyncMetas extends Table {
   DateTimeColumn get lastPullSuccessUtc => dateTime().nullable()();
   DateTimeColumn get serverTimeAnchorUtc => dateTime().nullable()();
   IntColumn get monotonicAnchorMs => integer().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {accountId, mode};
+}
+
+/// Scoped projections encrypted with a key kept in OS secure storage.
+class ScopedSyncSnapshots extends Table {
+  TextColumn get accountId => text()();
+  TextColumn get communityId => text()();
+  TextColumn get mode => text()();
+  TextColumn get dataMode => text()();
+  IntColumn get scopeEpoch => integer()();
+  IntColumn get epoch => integer()();
+  IntColumn get lastSequence => integer()();
+  TextColumn get cursor => text()();
+  BlobColumn get encryptedProjections => blob()();
 
   @override
   Set<Column<Object>> get primaryKey => {accountId, mode};

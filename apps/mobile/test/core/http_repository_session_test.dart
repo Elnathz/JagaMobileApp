@@ -127,9 +127,12 @@ void main() {
       addTearDown(sub.cancel);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      final result = await h.repo.syncNow();
-
-      expect(result.isSuccess, isTrue);
+      final refresh = h.repo.watchSync().firstWhere(
+        (view) => view.lastServerContactUtc != null,
+      );
+      final volcanoes = h.repo.watchPublicVolcanoes();
+      await refresh;
+      expect(await volcanoes.first, isNotEmpty);
       final last = sessions.last;
       expect(
         last.isAuthenticated,
@@ -155,10 +158,11 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         final before = sessions.last;
 
-        final result = await h.repo.syncNow();
-
-        expect(result.isFailure, isTrue);
-        expect(result.failureOrNull!.code, 'DATA_MODE_MISMATCH');
+        final refresh = h.repo.watchSync().firstWhere(
+          (view) => view.lastErrorMessage != null,
+        );
+        h.repo.watchPublicVolcanoes();
+        expect((await refresh).lastErrorMessage, contains('Mode data server'));
         expect(sessions.last.accountId, before.accountId);
         expect(
           await PublicCache(h.db).watchVolcanoes().first,
