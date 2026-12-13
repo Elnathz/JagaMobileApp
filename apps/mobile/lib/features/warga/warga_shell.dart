@@ -6,8 +6,10 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
+import '../inbox/inbox_screen.dart';
 import '../maps/volcano_map_screen.dart';
 import '../reports/report_detail_screen.dart';
+import '../roads/road_report_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 class WargaShell extends StatefulWidget {
@@ -35,7 +37,7 @@ class _WargaShellState extends State<WargaShell> {
     ];
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
       body: JagaAnimatedSwitcher(
         durationMs: 170,
         child: KeyedSubtree(
@@ -114,6 +116,7 @@ class _WargaHomeTab extends StatelessWidget {
 
     showModalBottomSheet<void>(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
       backgroundColor: c.card,
       shape: const RoundedRectangleBorder(
@@ -161,7 +164,9 @@ class _WargaHomeTab extends StatelessWidget {
                         if (ownHousehold != null)
                           ChoiceChip(
                             label: Text(
-                              displayHouseholdCode(ownHousehold.localCode),
+                              'Seluruh ${displayHouseholdCode(ownHousehold.localCode)}',
+                              softWrap: true,
+                              maxLines: 4,
                             ),
                             selected:
                                 selectedSubjectKind == SubjectKind.household &&
@@ -182,7 +187,7 @@ class _WargaHomeTab extends StatelessWidget {
                       children: [
                         for (final entry in categories)
                           ChoiceChip(
-                            label: Text(entry.$2),
+                            label: Text(entry.$2, softWrap: true, maxLines: 4),
                             selected: selectedCategory == entry.$1,
                             onSelected: (_) => setModalState(
                               () => selectedCategory = entry.$1,
@@ -246,10 +251,14 @@ class _WargaHomeTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
             const SizedBox(height: 12),
           ],
           if (controller.isPrivateScopeLocked) ...[
@@ -276,6 +285,18 @@ class _WargaHomeTab extends StatelessWidget {
                   ],
                 ),
               ),
+              JagaInboxHeaderButton(
+                unreadCount: controller.unreadInboxCount,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      InboxScreen(controller: controller),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
               IconButton.outlined(
                 key: const ValueKey('open-sync-center-button'),
                 tooltip: 'Pusat Sinkronisasi',
@@ -391,6 +412,25 @@ class _WargaHomeTab extends StatelessWidget {
                     );
                   },
                 ),
+                Divider(color: c.borderHairline, height: 1),
+                ListTile(
+                  key: const ValueKey('warga-open-road-reports'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.add_road_outlined, color: c.primary),
+                  title: const Text('Kondisi & Laporan Jalan'),
+                  subtitle: const Text(
+                    'Pantau akses koridor dan laporkan hambatan jalur',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      jagaPageRoute<void>(
+                        context,
+                        RoadConditionsScreen(controller: controller),
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -480,10 +520,14 @@ class _FamilyTab extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
             const SizedBox(height: 12),
           ],
           if (controller.isPrivateScopeLocked) ...[

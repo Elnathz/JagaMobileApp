@@ -12,6 +12,8 @@ import 'package:jaga_mobile/core/maps/location_service.dart';
 import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:jaga_mobile/core/security/device_key_store.dart';
+import 'package:jaga_mobile/core/security/road_report_draft_store.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:jaga_mobile/features/reports/report_detail_screen.dart';
 import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
@@ -30,6 +32,7 @@ Widget _wrapApp(
       locationService: locationService,
       passwordChangeHandler: passwordChangeHandler,
       shareTextHandler: shareTextHandler,
+      roadDraftStore: RoadReportDraftStore(InMemorySecretStore()),
       skipSplash: true,
       enableOnlineMapTiles: onlineTiles,
     ),
@@ -56,7 +59,7 @@ class _StubPositionSource implements PositionSource {
     latitude: -7.58,
     longitude: 110.44,
     accuracyMeters: 25,
-    capturedAtUtc: DateTime.utc(2026, 12, 11, 1, 0),
+    capturedAtUtc: DateTime.now().toUtc(),
   );
 }
 
@@ -2077,6 +2080,9 @@ void main() {
         await tester.tap(find.text('Akses Publik'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        await tester.dragFrom(const Offset(100, 120), const Offset(0, -300));
         await tester.pumpAndSettle();
 
         expect(

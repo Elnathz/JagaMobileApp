@@ -60,7 +60,27 @@ void main() {
         message,
         keyPair: reloaded.keyPair,
       );
-      expect(await algorithm.verify(message, signature: signature), isTrue);
+      final expectedPublicKey = SimplePublicKey(
+        first.publicKeyBytes,
+        type: KeyPairType.ed25519,
+      );
+      expect(
+        await algorithm.verify(
+          message,
+          signature: Signature(signature.bytes, publicKey: expectedPublicKey),
+        ),
+        isTrue,
+      );
+
+      // Corrupt/invalid secure storage records must fail closed, never fall back.
+      await namespacedStore.write(
+        'jaga.device.ed25519.record.v1',
+        '{"key_id":"k","seed_b64":""}',
+      );
+      await expectLater(
+        DeviceKeyManager(namespacedStore).loadOrCreate(),
+        throwsA(isA<AppFailure>()),
+      );
     } finally {
       await namespacedStore.clear();
     }

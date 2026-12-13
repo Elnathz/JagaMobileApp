@@ -19,7 +19,7 @@ abstract interface class JagaRepository {
     required String currentPassword,
     required String newPassword,
   });
-  Future<AppResult<BootstrapSnapshot>> bootstrap();
+  Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode});
 
   // --- Guest / Public Catalog (available without login) ---
   Stream<List<VolcanoView>> watchPublicVolcanoes();
@@ -36,16 +36,20 @@ abstract interface class JagaRepository {
   // --- Scoped Community & Evacuation Projections ---
   Stream<CycleView?> watchActiveCycle();
   Stream<OperationView?> watchActiveOperation();
+  Stream<List<AreaView>> watchAreas();
   Stream<List<HouseholdView>> watchHouseholds();
   Stream<List<ResidentView>> watchResidents();
+  Stream<List<ManagedAccountView>> watchManagedAccounts();
   Stream<List<TaskView>> watchTasks(TaskFilter filter);
   Stream<List<HelpRequestView>> watchHelpRequests();
   Stream<DashboardView> watchDashboard();
 
   // --- Sync, SSE & Durable Inbox ---
+  bool get supportsInbox;
+  bool get supportsRoadReports => true;
   Stream<SyncView> watchSync();
   Stream<List<InboxItemView>> watchInbox();
-  Future<AppResult<SyncRunResult>> syncNow();
+  Future<AppResult<SyncRunResult>> syncNow({AppMode? mode});
   Future<AppResult<void>> markInboxRead(String itemId);
 
   // --- Unified Offline/Online Field Actions (JAGA2 signed events) ---
@@ -72,12 +76,57 @@ abstract interface class JagaRepository {
   );
 
   // --- Online-Only Admin Mutations ---
+  bool get supportsOnlineAdmin;
+  bool get supportsTaskReassignment;
+  List<VolunteerCandidateView> volunteerCandidates();
+  bool get supportsRosterAccountAdmin;
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command);
 
+  // --- Corridor Road Reports & Verification (v0.6 / WBS 3.19) ---
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode);
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode);
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  );
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  );
+  Future<AppResult<CorridorRouteView>> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+    AppMode? mode,
+  });
+
   // --- Signed Single-Event QR Relay (JAGA2) ---
+  Stream<List<EventLocalReceipt>> watchOutboxReceipts(AppMode mode);
   Future<AppResult<String>> exportQr(String eventId);
   Future<AppResult<QrPreview>> inspectQr(String rawEnvelope);
   Future<AppResult<RelayReceipt>> importQr(QrPreview preview);
+
+  // --- Shift & Device Handover (WBS 3.15 / UI46 / FR29) ---
+  bool get supportsHandovers => false;
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode);
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  );
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  );
+
+  // --- Coordinator Governance, Visitors, Follow-ups & Contingency (WBS 3.13) ---
+  bool get supportsGovernance => false;
+  Stream<List<ReviewCaseView>> watchReviews(AppMode mode);
+  Future<AppResult<ReviewCaseView>> resolveReview(ResolveReviewCommand command);
+  Stream<List<VisitorView>> watchVisitors(AppMode mode);
+  Future<AppResult<VisitorMatchResult>> matchVisitor(
+    MatchVisitorCommand command,
+  );
+  Stream<List<FollowupCaseView>> watchFollowups(AppMode mode);
+  Stream<List<ContingencyJournalView>> watchContingencyJournals(AppMode mode);
+  Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
+    MapContingencyCommand command,
+  );
 
   void dispose();
 }

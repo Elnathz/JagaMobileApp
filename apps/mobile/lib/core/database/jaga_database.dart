@@ -26,6 +26,7 @@ part 'jaga_database.g.dart';
     LocalOverlays,
     TrustRosters,
     SyncMetas,
+    ScopedSyncSnapshots,
     InboxItems,
   ],
   daos: [OutboxDao],
@@ -35,7 +36,7 @@ class JagaDatabase extends _$JagaDatabase {
     : super(executor ?? _openDefaultConnection());
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -50,6 +51,13 @@ class JagaDatabase extends _$JagaDatabase {
         // trusted as a current head. Fail closed instead of inheriting the
         // column default of true; the outbox and receipts stay untouched.
         await customStatement('UPDATE public_reports SET is_current = 0');
+      }
+      if (from < 3) {
+        await m.createTable(scopedSyncSnapshots);
+      }
+      if (from < 4) {
+        await m.addColumn(outboxEvents, outboxEvents.originDataMode);
+        await m.addColumn(outboxEvents, outboxEvents.originScopeEpoch);
       }
     },
     beforeOpen: (details) async {

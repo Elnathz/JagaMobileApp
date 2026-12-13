@@ -12,8 +12,8 @@ use uuid::Uuid;
 use crate::{
     api::{
         cycles::{
-            append_community_change_tx, append_inbox_item_tx, format_utc, hex_encode,
-            parse_cycle_mode, ChangeLogEntry, InboxItemInput,
+            append_community_change_tx, append_inbox_item_tx, append_scoped_change_tx, format_utc,
+            hex_encode, parse_cycle_mode, ChangeLogEntry, InboxItemInput, ScopedChangeLogEntry,
         },
         envelope::{wrap_response, ApiEnvelope},
     },
@@ -97,6 +97,60 @@ struct EmptyPayload {}
 #[serde(deny_unknown_fields)]
 struct TaskOutcomePayload {
     outcome: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhereaboutsReportedPayload {
+    status: String,
+    site_id: Option<Uuid>,
+    report_method: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhereaboutsVerifiedPayload {
+    verified_kind: String,
+    site_id: Option<Uuid>,
+    method: String,
+    evidence_ref: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StayCheckedOutPayload {
+    site_id: Uuid,
+    evidence_ref: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VisitorObservedPayload {
+    site_id: Uuid,
+    observation_code: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeedObservedPayload {
+    need_code: String,
+    observed_state: String,
+    source_method: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContingencyObservedPayload {
+    authority_ref: String,
+    site_id: Option<Uuid>,
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandoverObservedPayload {
+    handover_id: Uuid,
+    ack_code: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -330,10 +384,17 @@ fn validate_event_input(
         ));
     }
 
-    if body.community_id != member.community_id || body.actor_id != member.account_id {
+    if body.community_id != member.community_id {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
-            "community_id atau actor_id event tidak cocok dengan sesi aktif.".to_string(),
+            "community_id event tidak cocok dengan sesi aktif.".to_string(),
+        ));
+    }
+    if body.actor_id != member.account_id && member.role != "coordinator" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Hanya koordinator yang diizinkan melakukan QR relay event milik anggota lain."
+                .to_string(),
         ));
     }
 
@@ -347,12 +408,73 @@ fn validate_event_input(
     })
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct MembershipActorRow {
+    id: Uuid,
+    role: String,
+    area_id: Option<Uuid>,
+    household_id: Option<Uuid>,
+    scope_epoch: i64,
+}
+
+impl MembershipActorRow {
+    fn into_active_member(self, template: &ActiveMember, account_id: Uuid) -> ActiveMember {
+        ActiveMember {
+            session_id: template.session_id,
+            family_id: template.family_id,
+            account_id,
+            device_id: None,
+            refresh_expires_at: template.refresh_expires_at,
+            membership_id: self.id,
+            community_id: template.community_id,
+            role: self.role,
+            area_id: self.area_id,
+            household_id: self.household_id,
+            scope_epoch: self.scope_epoch,
+        }
+    }
+}
+
+async fn resolve_event_actor_db(
+    state: &AppState,
+    member: &ActiveMember,
+    actor_id: Uuid,
+) -> Result<ActiveMember, AppError> {
+    if actor_id == member.account_id {
+        return Ok(member.clone());
+    }
+    let row = sqlx::query_as::<_, MembershipActorRow>(
+        r#"
+        SELECT id, role, area_id, household_id, scope_epoch
+        FROM memberships
+        WHERE community_id = $1 AND account_id = $2 AND active = TRUE
+        LIMIT 1
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(actor_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Aktor asal event relay tidak memiliki keanggotaan aktif pada komunitas ini."
+                .to_string(),
+        ));
+    };
+
+    Ok(row.into_active_member(member, actor_id))
+}
+
 async fn verify_batch_auth_precommit(
     state: &AppState,
     member: &ActiveMember,
     items: &[ValidatedEventInput],
 ) -> Result<(), AppError> {
     for item in items {
+        let actor = resolve_event_actor_db(state, member, item.body.actor_id).await?;
+
         let device_row = sqlx::query_as::<_, DeviceAuthRow>(
             r#"
             SELECT public_key, status, revoked_at
@@ -365,9 +487,9 @@ async fn verify_batch_auth_precommit(
             "#,
         )
         .bind(item.body.device_id)
-        .bind(member.community_id)
-        .bind(member.membership_id)
-        .bind(member.account_id)
+        .bind(actor.community_id)
+        .bind(actor.membership_id)
+        .bind(actor.account_id)
         .bind(item.body.key_id)
         .fetch_optional(&state.db)
         .await?;
@@ -403,7 +525,7 @@ async fn verify_batch_auth_precommit(
                 .await?;
 
         if let Some((ev_comm, ev_actor)) = existing_owner {
-            if ev_comm != member.community_id || ev_actor != member.account_id {
+            if ev_comm != actor.community_id || ev_actor != actor.account_id {
                 return Err(AppError::Forbidden(
                     "FORBIDDEN",
                     "event_id sudah digunakan oleh aktor atau komunitas lain.".to_string(),
@@ -425,9 +547,9 @@ async fn verify_batch_auth_precommit(
             "#,
         )
         .bind(item.body.lease_id)
-        .bind(member.community_id)
+        .bind(actor.community_id)
         .bind(item.body.device_id)
-        .bind(member.membership_id)
+        .bind(actor.membership_id)
         .fetch_optional(&state.db)
         .await?;
 
@@ -439,7 +561,7 @@ async fn verify_batch_auth_precommit(
         };
         if lease.revoked_at.is_some()
             || lease.expires_at <= OffsetDateTime::now_utc()
-            || lease.scope_epoch != member.scope_epoch
+            || lease.scope_epoch != actor.scope_epoch
         {
             return Err(AppError::Forbidden(
                 "LEASE_INVALID_OR_EXPIRED",
@@ -527,7 +649,7 @@ async fn resolve_existing_receipt_tx(
     prev: ExistingReceiptRow,
     prior_items_committed: bool,
 ) -> Result<EventReceiptDto, AppError> {
-    if prev.community_id != member.community_id || prev.actor_id != member.account_id {
+    if prev.community_id != member.community_id || prev.actor_id != input.body.actor_id {
         if !prior_items_committed {
             return Err(AppError::Forbidden(
                 "FORBIDDEN",
@@ -618,6 +740,39 @@ async fn process_single_event(
         ));
     }
 
+    let is_relay = body.actor_id != member.account_id;
+    let effective_actor: ActiveMember = if is_relay {
+        let orig_row = sqlx::query_as::<_, MembershipActorRow>(
+            r#"
+            SELECT id, role, area_id, household_id, scope_epoch
+            FROM memberships
+            WHERE community_id = $1 AND account_id = $2 AND active = TRUE
+            FOR SHARE
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(body.actor_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(orig) = orig_row else {
+            if !prior_items_committed {
+                return Err(AppError::Forbidden(
+                    "SCOPE_REVOKED",
+                    "Keanggotaan aktor asal event relay tidak aktif.".to_string(),
+                ));
+            }
+            return Ok(retryable_receipt(
+                body.event_id,
+                body_hash_hex,
+                "SCOPE_REVOKED",
+            ));
+        };
+        orig.into_active_member(member, body.actor_id)
+    } else {
+        member.clone()
+    };
+
     // Lock device FOR UPDATE from outset to avoid FOR SHARE -> UPDATE last_seen_at deadlock
     // under concurrent ingest or device revocation on the same device.
     let device_row = sqlx::query_as::<_, DeviceAuthRow>(
@@ -633,9 +788,9 @@ async fn process_single_event(
         "#,
     )
     .bind(body.device_id)
-    .bind(member.community_id)
-    .bind(member.membership_id)
-    .bind(member.account_id)
+    .bind(effective_actor.community_id)
+    .bind(effective_actor.membership_id)
+    .bind(effective_actor.account_id)
     .bind(body.key_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -705,9 +860,9 @@ async fn process_single_event(
         "#,
     )
     .bind(body.lease_id)
-    .bind(member.community_id)
+    .bind(effective_actor.community_id)
     .bind(body.device_id)
-    .bind(member.membership_id)
+    .bind(effective_actor.membership_id)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -728,7 +883,7 @@ async fn process_single_event(
     let now_utc = OffsetDateTime::now_utc();
     if lease.revoked_at.is_some()
         || lease.expires_at <= now_utc
-        || lease.scope_epoch != member.scope_epoch
+        || lease.scope_epoch != effective_actor.scope_epoch
     {
         if !prior_items_committed {
             return Err(AppError::Forbidden(
@@ -743,14 +898,15 @@ async fn process_single_event(
         ));
     }
 
+    let relay_actor_id = is_relay.then_some(member.account_id);
     let inserted = sqlx::query(
         r#"
         INSERT INTO events (
             event_id, community_id, mode, type, schema_version, actor_id,
-            device_id, key_id, lease_id, subject_kind, subject_id,
+            relay_actor_id, device_id, key_id, lease_id, subject_kind, subject_id,
             canonical_hash, signed_body, signature, occurred_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
         ON CONFLICT (event_id) DO NOTHING
         "#,
     )
@@ -760,6 +916,7 @@ async fn process_single_event(
     .bind(&body.event_type)
     .bind(body.schema_version)
     .bind(body.actor_id)
+    .bind(relay_actor_id)
     .bind(body.device_id)
     .bind(body.key_id)
     .bind(body.lease_id)
@@ -835,11 +992,39 @@ async fn process_single_event(
         EventOutcome::review_required(review_code)
     } else {
         match body.event_type.as_str() {
-            "ACK_RECEIVED" => handle_ack_received(&mut tx, member, body, input.occurred_at).await?,
-            "DISTRIBUTION_RECORDED" => handle_distribution_recorded(&mut tx, member, body).await?,
-            "HELP_REQUESTED" => handle_help_requested(&mut tx, member, body).await?,
-            "TASK_STARTED" => handle_task_started(&mut tx, member, body).await?,
-            "TASK_OUTCOME" => handle_task_outcome(&mut tx, member, body).await?,
+            "ACK_RECEIVED" => {
+                handle_ack_received(&mut tx, &effective_actor, body, input.occurred_at).await?
+            }
+            "DISTRIBUTION_RECORDED" => {
+                handle_distribution_recorded(&mut tx, &effective_actor, body).await?
+            }
+            "HELP_REQUESTED" => handle_help_requested(&mut tx, &effective_actor, body).await?,
+            "TASK_STARTED" => handle_task_started(&mut tx, &effective_actor, body).await?,
+            "TASK_OUTCOME" => handle_task_outcome(&mut tx, &effective_actor, body).await?,
+            "WHEREABOUTS_REPORTED" => {
+                handle_whereabouts_reported(&mut tx, &effective_actor, body, input.occurred_at)
+                    .await?
+            }
+            "WHEREABOUTS_VERIFIED" => {
+                handle_whereabouts_verified(&mut tx, &effective_actor, body, input.occurred_at)
+                    .await?
+            }
+            "STAY_CHECKED_OUT" => {
+                handle_stay_checked_out(&mut tx, &effective_actor, body, input.occurred_at).await?
+            }
+            "VISITOR_OBSERVED" => {
+                handle_visitor_observed(&mut tx, &effective_actor, body, input.occurred_at).await?
+            }
+            "NEED_OBSERVED" => {
+                handle_need_observed(&mut tx, &effective_actor, body, input.occurred_at).await?
+            }
+            "CONTINGENCY_OBSERVED" => {
+                handle_contingency_observed(&mut tx, &effective_actor, body, input.occurred_at)
+                    .await?
+            }
+            "HANDOVER_OBSERVED" => {
+                handle_handover_observed(&mut tx, &effective_actor, body, input.occurred_at).await?
+            }
             _ => EventOutcome::rejected("UNSUPPORTED_EVENT_TYPE"),
         }
     };
@@ -864,6 +1049,10 @@ async fn process_single_event(
     .await?;
 
     tx.commit().await?;
+
+    if let Some(seq) = outcome.change_seq {
+        state.notify_invalidate(member.community_id, &body.mode, seq, &body.event_type, None);
+    }
 
     Ok(EventReceiptDto {
         event_id: body.event_id,
@@ -1764,6 +1953,1235 @@ async fn handle_task_outcome(
     ))
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct OpTargetStateRow {
+    household_id_snapshot: Uuid,
+    area_id_snapshot: Uuid,
+    excluded_at: Option<OffsetDateTime>,
+    status: String,
+    version: i64,
+    last_verified_observation_id: Option<Uuid>,
+    conflict: bool,
+}
+
+async fn load_open_op_target_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    community_id: Uuid,
+    mode: &str,
+    operation_id: Uuid,
+    resident_id: Uuid,
+) -> Result<Result<OpTargetStateRow, EventOutcome>, AppError> {
+    let op_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3 FOR SHARE",
+    )
+    .bind(operation_id)
+    .bind(community_id)
+    .bind(mode)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    match op_status.as_deref() {
+        None => return Ok(Err(EventOutcome::rejected("OPERATION_NOT_FOUND"))),
+        Some(st) if st != "OPEN" => return Ok(Err(EventOutcome::rejected("OPERATION_NOT_OPEN"))),
+        Some(_) => {}
+    }
+
+    let row = sqlx::query_as::<_, OpTargetStateRow>(
+        r#"
+        SELECT ot.household_id_snapshot, ot.area_id_snapshot, ot.excluded_at,
+               pos.status, pos.version, pos.last_verified_observation_id, pos.conflict
+        FROM operation_targets ot
+        JOIN person_operation_state pos
+          ON pos.operation_id = ot.operation_id AND pos.resident_id = ot.resident_id
+        WHERE ot.community_id = $1
+          AND ot.operation_id = $2
+          AND ot.resident_id = $3
+        FOR UPDATE OF pos
+        "#,
+    )
+    .bind(community_id)
+    .bind(operation_id)
+    .bind(resident_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some(target) = row else {
+        return Ok(Err(EventOutcome::rejected("TARGET_NOT_IN_OPERATION")));
+    };
+    if target.excluded_at.is_some() {
+        return Ok(Err(EventOutcome::rejected("TARGET_EXCLUDED")));
+    }
+
+    Ok(Ok(target))
+}
+
+async fn validate_optional_site_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    community_id: Uuid,
+    site_id: Option<Uuid>,
+) -> Result<bool, AppError> {
+    let Some(sid) = site_id else {
+        return Ok(true);
+    };
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sites WHERE community_id = $1 AND id = $2)",
+    )
+    .bind(community_id)
+    .bind(sid)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(exists)
+}
+
+async fn has_resident_subject_access_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    household_id: Uuid,
+    resident_id: Uuid,
+) -> Result<bool, AppError> {
+    if member.household_id == Some(household_id) {
+        return Ok(true);
+    }
+    let has_grant: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM account_subjects
+            WHERE community_id = $1
+              AND membership_id = $2
+              AND revoked_at IS NULL
+              AND (household_id = $3 OR resident_id = $4)
+        )
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(member.membership_id)
+    .bind(household_id)
+    .bind(resident_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(has_grant)
+}
+
+async fn handle_whereabouts_reported(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<WhereaboutsReportedPayload>(body.payload.clone())
+    else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "resident" {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    if !matches!(
+        payload.status.as_str(),
+        "REPORTED_HOME" | "REPORTED_ELSEWHERE" | "REPORTED_IN_TRANSIT"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_WHEREABOUTS_STATUS"));
+    }
+    if !matches!(
+        payload.report_method.as_str(),
+        "self_report" | "family_report"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_REPORT_METHOD"));
+    }
+    let Some(op_id) = body.operation_id else {
+        return Ok(EventOutcome::rejected("MISSING_OPERATION"));
+    };
+    if !validate_optional_site_tx(tx, member.community_id, payload.site_id).await? {
+        return Ok(EventOutcome::rejected("SITE_NOT_FOUND"));
+    }
+
+    let target =
+        match load_open_op_target_tx(tx, member.community_id, &body.mode, op_id, body.subject_id)
+            .await?
+        {
+            Ok(t) => t,
+            Err(rej) => return Ok(rej),
+        };
+
+    let authorized = if member.role == "resident" {
+        has_resident_subject_access_tx(tx, member, target.household_id_snapshot, body.subject_id)
+            .await?
+    } else {
+        has_staff_outreach_grant_tx(
+            tx,
+            member,
+            &body.mode,
+            Some(target.area_id_snapshot),
+            Some(op_id),
+            &[
+                "verify_whereabouts",
+                "transcribe_paper",
+                "contingency_record",
+            ],
+        )
+        .await?
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+
+    let obs_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO whereabouts_observations (
+            id, community_id, operation_id, resident_id, kind, site_id, area_id,
+            method, observer_id, event_id, observed_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        ON CONFLICT (event_id) DO NOTHING
+        "#,
+    )
+    .bind(obs_id)
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(&payload.status)
+    .bind(payload.site_id)
+    .bind(target.area_id_snapshot)
+    .bind(&payload.report_method)
+    .bind(body.actor_id)
+    .bind(body.event_id)
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    // Unverified self/family report NEVER overwrites a VERIFIED_* projection status.
+    let next_status = if target.last_verified_observation_id.is_some() {
+        target.status.clone()
+    } else {
+        payload.status.clone()
+    };
+    let new_ver = target.version + 1;
+    sqlx::query(
+        r#"
+        UPDATE person_operation_state
+        SET status = $3,
+            latest_report_observation_id = $4,
+            version = $5,
+            as_of = GREATEST(as_of, $6)
+        WHERE operation_id = $1 AND resident_id = $2
+        "#,
+    )
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(&next_status)
+    .bind(obs_id)
+    .bind(new_ver)
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "person_operation_state",
+            entity_id: body.subject_id,
+            op: "upsert",
+            entity_version: Some(new_ver),
+            scope_area_id: Some(target.area_id_snapshot),
+            scope_operation_id: Some(op_id),
+            scope_site_id: payload.site_id,
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted(
+        "WHEREABOUTS_REPORTED",
+        Some(seq),
+        Some(new_ver),
+    ))
+}
+
+/// Validates that `evidence_ref` is strictly a canonical lowercase RFC-4122 UUID v4
+/// (system/app-generated opaque identifier carrying zero free-text or PII).
+pub fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
+    if raw.len() != 36
+        || !raw
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+    {
+        return false;
+    }
+    match Uuid::parse_str(raw) {
+        Ok(u) => {
+            u.get_version_num() == 4
+                && u.get_variant() == uuid::Variant::RFC4122
+                && u.hyphenated().to_string() == raw
+        }
+        Err(_) => false,
+    }
+}
+
+async fn handle_whereabouts_verified(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<WhereaboutsVerifiedPayload>(body.payload.clone())
+    else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "resident" {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    if !matches!(
+        payload.verified_kind.as_str(),
+        "VERIFIED_DEPARTED"
+            | "VERIFIED_ASSEMBLY"
+            | "VERIFIED_SHELTER"
+            | "VERIFIED_ELSEWHERE"
+            | "VERIFIED_RETURNED"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_VERIFIED_KIND"));
+    }
+    if !matches!(
+        payload.method.as_str(),
+        "officer_physical" | "trusted_counterpart"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_VERIFICATION_METHOD"));
+    }
+    if payload
+        .evidence_ref
+        .as_deref()
+        .is_some_and(|r| !is_valid_opaque_evidence_ref(r))
+    {
+        return Ok(EventOutcome::rejected("INVALID_EVIDENCE_REF"));
+    }
+    if matches!(
+        payload.verified_kind.as_str(),
+        "VERIFIED_SHELTER" | "VERIFIED_ASSEMBLY"
+    ) && payload.site_id.is_none()
+    {
+        return Ok(EventOutcome::rejected("SITE_REQUIRED"));
+    }
+    let Some(op_id) = body.operation_id else {
+        return Ok(EventOutcome::rejected("MISSING_OPERATION"));
+    };
+    if !validate_optional_site_tx(tx, member.community_id, payload.site_id).await? {
+        return Ok(EventOutcome::rejected("SITE_NOT_FOUND"));
+    }
+
+    let target =
+        match load_open_op_target_tx(tx, member.community_id, &body.mode, op_id, body.subject_id)
+            .await?
+        {
+            Ok(t) => t,
+            Err(rej) => return Ok(rej),
+        };
+
+    // Residents can NEVER verify arrivals or departures; require desa coordinator or verify_whereabouts grant.
+    let authorized = if member.role == "resident" {
+        false
+    } else if member.is_desa_coordinator() {
+        true
+    } else {
+        member
+            .has_scoped_capability_exec(
+                &mut **tx,
+                "verify_whereabouts",
+                Some(&body.mode),
+                Some(target.area_id_snapshot),
+                payload.site_id,
+                Some(op_id),
+            )
+            .await?
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+
+    // Preserve immutable observation evidence even if a conflict is detected.
+    let obs_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO whereabouts_observations (
+            id, community_id, operation_id, resident_id, kind, site_id, area_id,
+            method, observer_id, event_id, evidence_ref, observed_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        ON CONFLICT (event_id) DO NOTHING
+        "#,
+    )
+    .bind(obs_id)
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(&payload.verified_kind)
+    .bind(payload.site_id)
+    .bind(target.area_id_snapshot)
+    .bind(&payload.method)
+    .bind(body.actor_id)
+    .bind(body.event_id)
+    .bind(payload.evidence_ref.as_deref())
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    // Check active stay for VERIFIED_SHELTER one_active_stay invariant
+    let active_stay: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, site_id FROM shelter_stays WHERE operation_id = $1 AND resident_id = $2 AND checked_out_at IS NULL FOR UPDATE",
+    )
+    .bind(op_id)
+    .bind(body.subject_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    // Version conflict or incompatible concurrent arrival -> stage review_case without LWW overwrite!
+    let version_stale = body.expected_version.is_some_and(|ev| ev != target.version);
+    let incompatible_shelter = payload.verified_kind == "VERIFIED_SHELTER"
+        && active_stay.is_some_and(|(_, existing_site)| Some(existing_site) != payload.site_id);
+
+    if version_stale || incompatible_shelter {
+        sqlx::query(
+            "UPDATE person_operation_state SET conflict = TRUE WHERE operation_id = $1 AND resident_id = $2",
+        )
+        .bind(op_id)
+        .bind(body.subject_id)
+        .execute(&mut **tx)
+        .await?;
+
+        let review_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, expected_version, status)
+            VALUES ($1, $2, $3, 'whereabouts_conflict', 'resident', $4, $5, 'OPEN')
+            "#,
+        )
+        .bind(review_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(body.subject_id)
+        .bind(body.expected_version)
+        .execute(&mut **tx)
+        .await?;
+
+        if let Some(prev_obs) = target.last_verified_observation_id {
+            sqlx::query(
+                "INSERT INTO review_evidence (review_id, evidence_kind, evidence_id) VALUES ($1, 'observation', $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(review_id)
+            .bind(prev_obs)
+            .execute(&mut **tx)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO review_evidence (review_id, evidence_kind, evidence_id) VALUES ($1, 'observation', $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(review_id)
+        .bind(obs_id)
+        .execute(&mut **tx)
+        .await?;
+
+        let seq = append_scoped_change_tx(
+            tx,
+            ScopedChangeLogEntry {
+                community_id: member.community_id,
+                mode: &body.mode,
+                entity_kind: "person_operation_state",
+                entity_id: body.subject_id,
+                op: "upsert",
+                entity_version: Some(target.version),
+                scope_area_id: Some(target.area_id_snapshot),
+                scope_operation_id: Some(op_id),
+                scope_site_id: payload.site_id,
+            },
+        )
+        .await?;
+
+        append_inbox_item_tx(
+            tx,
+            InboxItemInput {
+                community_id: member.community_id,
+                mode: &body.mode,
+                kind: "review",
+                audience_role: Some("coordinator"),
+                audience_membership_id: None,
+                audience_area_id: Some(target.area_id_snapshot),
+                ref_entity_kind: "review_case",
+                ref_entity_id: review_id,
+                change_seq: Some(seq),
+            },
+        )
+        .await?;
+
+        return Ok(EventOutcome::review_required("WHEREABOUTS_CONFLICT"));
+    }
+
+    // Same-site repeated shelter verification when no intervening changes -> idempotent no-op
+    if !target.conflict
+        && target.status == payload.verified_kind
+        && payload.verified_kind == "VERIFIED_SHELTER"
+        && active_stay.is_some_and(|(_, existing_site)| Some(existing_site) == payload.site_id)
+    {
+        return Ok(EventOutcome::accepted_noop(
+            "WHEREABOUTS_ALREADY_AT_SITE",
+            Some(target.version),
+        ));
+    }
+
+    if payload.verified_kind == "VERIFIED_SHELTER" {
+        if let Some(site_id) = payload.site_id {
+            if active_stay.is_none() {
+                sqlx::query(
+                    r#"
+                    INSERT INTO shelter_stays (
+                        id, community_id, operation_id, resident_id, site_id,
+                        arrival_observation_id, opened_at
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    ON CONFLICT DO NOTHING
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(member.community_id)
+                .bind(op_id)
+                .bind(body.subject_id)
+                .bind(site_id)
+                .bind(obs_id)
+                .bind(occurred_at)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+    }
+
+    let new_ver = target.version + 1;
+    sqlx::query(
+        r#"
+        UPDATE person_operation_state
+        SET status = $3,
+            last_verified_observation_id = $4,
+            version = $5,
+            as_of = GREATEST(as_of, $6)
+        WHERE operation_id = $1 AND resident_id = $2
+        "#,
+    )
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(&payload.verified_kind)
+    .bind(obs_id)
+    .bind(new_ver)
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "person_operation_state",
+            entity_id: body.subject_id,
+            op: "upsert",
+            entity_version: Some(new_ver),
+            scope_area_id: Some(target.area_id_snapshot),
+            scope_operation_id: Some(op_id),
+            scope_site_id: payload.site_id,
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted(
+        "WHEREABOUTS_VERIFIED",
+        Some(seq),
+        Some(new_ver),
+    ))
+}
+
+async fn handle_stay_checked_out(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<StayCheckedOutPayload>(body.payload.clone()) else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "resident" {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    if payload
+        .evidence_ref
+        .as_deref()
+        .is_some_and(|r| !is_valid_opaque_evidence_ref(r))
+    {
+        return Ok(EventOutcome::rejected("INVALID_EVIDENCE_REF"));
+    }
+    let Some(op_id) = body.operation_id else {
+        return Ok(EventOutcome::rejected("MISSING_OPERATION"));
+    };
+
+    let target =
+        match load_open_op_target_tx(tx, member.community_id, &body.mode, op_id, body.subject_id)
+            .await?
+        {
+            Ok(t) => t,
+            Err(rej) => return Ok(rej),
+        };
+
+    let authorized = if member.role == "resident" {
+        false
+    } else if member.is_desa_coordinator() {
+        true
+    } else {
+        member
+            .has_scoped_capability_exec(
+                &mut **tx,
+                "verify_whereabouts",
+                Some(&body.mode),
+                Some(target.area_id_snapshot),
+                Some(payload.site_id),
+                Some(op_id),
+            )
+            .await?
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+
+    if body.expected_version.is_some_and(|ev| ev != target.version) {
+        return Ok(EventOutcome::review_required("VERSION_CONFLICT"));
+    }
+
+    let stay_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id FROM shelter_stays
+        WHERE community_id = $1
+          AND operation_id = $2
+          AND resident_id = $3
+          AND site_id = $4
+          AND checked_out_at IS NULL
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(payload.site_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some(stay_id) = stay_id else {
+        return Ok(EventOutcome::rejected("ACTIVE_STAY_NOT_FOUND"));
+    };
+
+    let obs_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO whereabouts_observations (
+            id, community_id, operation_id, resident_id, kind, site_id, area_id,
+            method, observer_id, event_id, evidence_ref, observed_at
+        )
+        VALUES ($1, $2, $3, $4, 'VERIFIED_CHECKED_OUT', $5, $6, 'officer_physical', $7, $8, $9, $10)
+        ON CONFLICT (event_id) DO NOTHING
+        "#,
+    )
+    .bind(obs_id)
+    .bind(member.community_id)
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(payload.site_id)
+    .bind(target.area_id_snapshot)
+    .bind(body.actor_id)
+    .bind(body.event_id)
+    .bind(payload.evidence_ref.as_deref())
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE shelter_stays SET checked_out_at = $2, checkout_observation_id = $3 WHERE id = $1",
+    )
+    .bind(stay_id)
+    .bind(occurred_at)
+    .bind(obs_id)
+    .execute(&mut **tx)
+    .await?;
+
+    // Check-out updates projection to VERIFIED_CHECKED_OUT ONLY (never VERIFIED_RETURNED).
+    let new_ver = target.version + 1;
+    sqlx::query(
+        r#"
+        UPDATE person_operation_state
+        SET status = 'VERIFIED_CHECKED_OUT',
+            last_verified_observation_id = $3,
+            version = $4,
+            as_of = GREATEST(as_of, $5)
+        WHERE operation_id = $1 AND resident_id = $2
+        "#,
+    )
+    .bind(op_id)
+    .bind(body.subject_id)
+    .bind(obs_id)
+    .bind(new_ver)
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "person_operation_state",
+            entity_id: body.subject_id,
+            op: "upsert",
+            entity_version: Some(new_ver),
+            scope_area_id: Some(target.area_id_snapshot),
+            scope_operation_id: Some(op_id),
+            scope_site_id: Some(payload.site_id),
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted(
+        "STAY_CHECKED_OUT",
+        Some(seq),
+        Some(new_ver),
+    ))
+}
+
+async fn handle_visitor_observed(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<VisitorObservedPayload>(body.payload.clone()) else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "visitor" {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    let obs_code = payload.observation_code.trim();
+    if obs_code.is_empty() || obs_code.chars().count() > 32 {
+        return Ok(EventOutcome::rejected("INVALID_OBSERVATION_CODE"));
+    }
+    if body.operation_id.is_none() && body.journal_id.is_none() {
+        return Ok(EventOutcome::rejected("MISSING_CONTEXT"));
+    }
+    if !validate_optional_site_tx(tx, member.community_id, Some(payload.site_id)).await? {
+        return Ok(EventOutcome::rejected("SITE_NOT_FOUND"));
+    }
+    if let Some(op_id) = body.operation_id {
+        let op_ok: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3 FOR SHARE",
+        )
+        .bind(op_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match op_ok.as_deref() {
+            None => return Ok(EventOutcome::rejected("OPERATION_NOT_FOUND")),
+            Some(st) if st != "OPEN" => return Ok(EventOutcome::rejected("OPERATION_NOT_OPEN")),
+            Some(_) => {}
+        }
+    }
+
+    let authorized = if member.role == "resident" {
+        false
+    } else if member.is_desa_coordinator() {
+        true
+    } else {
+        member
+            .has_scoped_capability_exec(
+                &mut **tx,
+                "verify_whereabouts",
+                Some(&body.mode),
+                member.area_id,
+                Some(payload.site_id),
+                body.operation_id,
+            )
+            .await?
+            || member
+                .has_scoped_capability_exec(
+                    &mut **tx,
+                    "contingency_record",
+                    Some(&body.mode),
+                    member.area_id,
+                    Some(payload.site_id),
+                    body.operation_id,
+                )
+                .await?
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+
+    let minimal_label = format!("Tamu Posko ({obs_code})");
+    sqlx::query(
+        r#"
+        INSERT INTO visitors (
+            id, community_id, operation_id, journal_id, site_id, minimal_label,
+            observation_code, observer_id, event_id, observed_at, status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'UNMATCHED')
+        ON CONFLICT (id) DO NOTHING
+        "#,
+    )
+    .bind(body.subject_id)
+    .bind(member.community_id)
+    .bind(body.operation_id)
+    .bind(body.journal_id)
+    .bind(payload.site_id)
+    .bind(&minimal_label)
+    .bind(obs_code)
+    .bind(body.actor_id)
+    .bind(body.event_id)
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "visitor",
+            entity_id: body.subject_id,
+            op: "upsert",
+            entity_version: Some(1),
+            scope_area_id: None,
+            scope_operation_id: body.operation_id,
+            scope_site_id: Some(payload.site_id),
+        },
+    )
+    .await?;
+
+    append_inbox_item_tx(
+        tx,
+        InboxItemInput {
+            community_id: member.community_id,
+            mode: &body.mode,
+            kind: "review",
+            audience_role: Some("coordinator"),
+            audience_membership_id: None,
+            audience_area_id: None,
+            ref_entity_kind: "visitor",
+            ref_entity_id: body.subject_id,
+            change_seq: Some(seq),
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted(
+        "VISITOR_OBSERVED",
+        Some(seq),
+        Some(1),
+    ))
+}
+
+async fn handle_need_observed(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<NeedObservedPayload>(body.payload.clone()) else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "resident" {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    if !matches!(
+        payload.need_code.as_str(),
+        "mobility_support"
+            | "assistive_device"
+            | "escort"
+            | "transport"
+            | "medication_continuity"
+            | "health_worker_support"
+            | "communication_access"
+            | "unaccompanied_child"
+            | "pregnancy_support"
+            | "other_functional"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_NEED_CODE"));
+    }
+    if !matches!(
+        payload.observed_state.as_str(),
+        "reported" | "verified" | "resolved" | "unknown"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_OBSERVED_STATE"));
+    }
+    if !matches!(
+        payload.source_method.as_str(),
+        "self_report" | "family_report" | "staff_observed" | "staff_verified" | "paper_transcribed"
+    ) {
+        return Ok(EventOutcome::rejected("INVALID_SOURCE_METHOD"));
+    }
+
+    let res_row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT r.household_id, h.area_id
+        FROM residents r
+        JOIN households h ON h.id = r.household_id
+        WHERE r.community_id = $1 AND r.id = $2
+        FOR SHARE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(body.subject_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some((household_id, area_id)) = res_row else {
+        return Ok(EventOutcome::rejected("SUBJECT_NOT_FOUND"));
+    };
+
+    // Role & scope enforcement aligned with online roster policy; unverified observations never
+    // silently promote official verification or auto-escalate priority bands.
+    match member.role.as_str() {
+        "resident" => {
+            if !has_household_subject_access(tx, member, household_id).await? {
+                return Ok(EventOutcome::rejected("FORBIDDEN"));
+            }
+            if !matches!(
+                payload.source_method.as_str(),
+                "self_report" | "family_report"
+            ) || payload.observed_state != "reported"
+            {
+                return Ok(EventOutcome::rejected("FORBIDDEN"));
+            }
+        }
+        "coordinator" => {
+            if !member.can_manage_area(Some(area_id)) {
+                return Ok(EventOutcome::rejected("FORBIDDEN"));
+            }
+        }
+        _ => {
+            let can_observe = has_staff_outreach_grant_tx(
+                tx,
+                member,
+                &body.mode,
+                Some(area_id),
+                body.operation_id,
+                &["verify_whereabouts", "assess_needs"],
+            )
+            .await?;
+            if !can_observe {
+                return Ok(EventOutcome::rejected("FORBIDDEN"));
+            }
+            if matches!(payload.observed_state.as_str(), "verified" | "resolved")
+                || payload.source_method == "staff_verified"
+            {
+                return Ok(EventOutcome::rejected("FORBIDDEN"));
+            }
+        }
+    }
+
+    let reviewed_by = if member.role == "coordinator"
+        && matches!(payload.observed_state.as_str(), "verified" | "resolved")
+    {
+        Some(member.account_id)
+    } else {
+        None
+    };
+    let reviewed_at = reviewed_by.map(|_| occurred_at);
+
+    let existing: Option<(Uuid, i64)> = sqlx::query_as(
+        r#"
+        SELECT id, version
+        FROM resident_needs
+        WHERE community_id = $1
+          AND resident_id = $2
+          AND need_code = $3
+          AND state IN ('reported', 'verified', 'unknown')
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(body.subject_id)
+    .bind(&payload.need_code)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let new_ver = if let Some((need_id, cur_ver)) = existing {
+        let next_ver = cur_ver + 1;
+        sqlx::query(
+            r#"
+            UPDATE resident_needs
+            SET source_method = $2,
+                state = $3,
+                observed_at = GREATEST(observed_at, $4),
+                reviewed_by = COALESCE($5, reviewed_by),
+                reviewed_at = COALESCE($6, reviewed_at),
+                version = $7,
+                updated_at = NOW()
+            WHERE id = $1
+            "#,
+        )
+        .bind(need_id)
+        .bind(&payload.source_method)
+        .bind(&payload.observed_state)
+        .bind(occurred_at)
+        .bind(reviewed_by)
+        .bind(reviewed_at)
+        .bind(next_ver)
+        .execute(&mut **tx)
+        .await?;
+        next_ver
+    } else {
+        sqlx::query(
+            r#"
+            INSERT INTO resident_needs (
+                id, community_id, resident_id, need_code, source_method, state,
+                observed_at, reviewed_by, reviewed_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(body.subject_id)
+        .bind(&payload.need_code)
+        .bind(&payload.source_method)
+        .bind(&payload.observed_state)
+        .bind(occurred_at)
+        .bind(reviewed_by)
+        .bind(reviewed_at)
+        .execute(&mut **tx)
+        .await?;
+        1
+    };
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "resident",
+            entity_id: body.subject_id,
+            op: "upsert",
+            entity_version: Some(new_ver),
+            scope_area_id: Some(area_id),
+            scope_operation_id: body.operation_id,
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted(
+        "NEED_OBSERVED",
+        Some(seq),
+        Some(new_ver),
+    ))
+}
+
+async fn handle_contingency_observed(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<ContingencyObservedPayload>(body.payload.clone())
+    else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "journal" {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    let authority_ref = payload.authority_ref.trim();
+    let kind = payload.kind.trim();
+    if authority_ref.is_empty()
+        || authority_ref.chars().count() > 64
+        || kind.is_empty()
+        || kind.chars().count() > 32
+    {
+        return Ok(EventOutcome::rejected("INVALID_CONTINGENCY_FIELDS"));
+    }
+    if !validate_optional_site_tx(tx, member.community_id, payload.site_id).await? {
+        return Ok(EventOutcome::rejected("SITE_NOT_FOUND"));
+    }
+
+    let authorized = if member.role == "resident" {
+        false
+    } else if member.is_desa_coordinator() {
+        true
+    } else {
+        member
+            .has_scoped_capability_exec(
+                &mut **tx,
+                "contingency_record",
+                Some(&body.mode),
+                member.area_id,
+                payload.site_id,
+                body.operation_id,
+            )
+            .await?
+            || member
+                .has_scoped_capability_exec(
+                    &mut **tx,
+                    "verify_whereabouts",
+                    Some(&body.mode),
+                    member.area_id,
+                    payload.site_id,
+                    body.operation_id,
+                )
+                .await?
+    };
+    if !authorized {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+
+    // Create provisional contingency journal only; official operations/targets stay untouched
+    // until coordinator maps it via POST /api/v1/contingency/{id}/map.
+    let res = sqlx::query(
+        r#"
+        INSERT INTO contingency_journals (
+            id, community_id, mode, authority_ref, authority_source,
+            authority_observed_at, actor_id, status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'PROVISIONAL')
+        ON CONFLICT (id) DO NOTHING
+        "#,
+    )
+    .bind(body.subject_id)
+    .bind(member.community_id)
+    .bind(&body.mode)
+    .bind(authority_ref)
+    .bind(kind)
+    .bind(occurred_at)
+    .bind(body.actor_id)
+    .execute(&mut **tx)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Ok(EventOutcome::accepted_noop(
+            "CONTINGENCY_ALREADY_RECORDED",
+            None,
+        ));
+    }
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "contingency_journal",
+            entity_id: body.subject_id,
+            op: "upsert",
+            entity_version: Some(1),
+            scope_area_id: member.area_id,
+            scope_operation_id: body.operation_id,
+            scope_site_id: payload.site_id,
+        },
+    )
+    .await?;
+
+    append_inbox_item_tx(
+        tx,
+        InboxItemInput {
+            community_id: member.community_id,
+            mode: &body.mode,
+            kind: "review",
+            audience_role: Some("coordinator"),
+            audience_membership_id: None,
+            audience_area_id: None,
+            ref_entity_kind: "contingency_journal",
+            ref_entity_id: body.subject_id,
+            change_seq: Some(seq),
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted(
+        "CONTINGENCY_OBSERVED",
+        Some(seq),
+        Some(1),
+    ))
+}
+
+async fn handle_handover_observed(
+    tx: &mut Transaction<'_, Postgres>,
+    member: &ActiveMember,
+    body: &JagaEventBody,
+    occurred_at: OffsetDateTime,
+) -> Result<EventOutcome, AppError> {
+    let Ok(payload) = serde_json::from_value::<HandoverObservedPayload>(body.payload.clone())
+    else {
+        return Ok(EventOutcome::rejected("INVALID_PAYLOAD"));
+    };
+    if body.subject_kind != "handover" || payload.handover_id != body.subject_id {
+        return Ok(EventOutcome::rejected("INVALID_SUBJECT_KIND"));
+    }
+    if !matches!(payload.ack_code.as_str(), "ACKNOWLEDGED" | "REVIEW") {
+        return Ok(EventOutcome::rejected("INVALID_ACK_CODE"));
+    }
+
+    let Some((row, mode)) =
+        super::governance::lock_handover(tx, member, payload.handover_id).await?
+    else {
+        return Ok(EventOutcome::rejected("HANDOVER_NOT_FOUND"));
+    };
+    if mode != body.mode || !row.can_ack(tx, member, &mode).await? {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+    let operation_id = row.operation_id;
+    let site_id = row.site_id;
+    if row.status == "ACKNOWLEDGED" {
+        return Ok(EventOutcome::accepted_noop(
+            "HANDOVER_ALREADY_ACKNOWLEDGED",
+            None,
+        ));
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE handovers
+        SET status = $2,
+            acknowledged_at = CASE WHEN $2 = 'ACKNOWLEDGED' THEN COALESCE(acknowledged_at, $3) ELSE acknowledged_at END
+        WHERE id = $1
+        "#,
+    )
+    .bind(payload.handover_id)
+    .bind(&payload.ack_code)
+    .bind(occurred_at)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'handover.observed', 'handover', $4, $5, 'applied')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(payload.handover_id)
+    .bind(&payload.ack_code)
+    .execute(&mut **tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &body.mode,
+            entity_kind: "handover",
+            entity_id: payload.handover_id,
+            op: "upsert",
+            entity_version: None,
+            scope_area_id: member.area_id,
+            scope_operation_id: operation_id,
+            scope_site_id: site_id,
+        },
+    )
+    .await?;
+
+    Ok(EventOutcome::accepted("HANDOVER_OBSERVED", Some(seq), None))
+}
+
 pub async fn pull_sync_changes(
     State(state): State<AppState>,
     member: ActiveMember,
@@ -1810,6 +3228,7 @@ pub async fn pull_sync_changes(
                    c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
             FROM changes c
             WHERE c.community_id = $1
+              AND c.entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND c.mode = $2
               AND c.seq > $3
               AND (
@@ -1876,6 +3295,7 @@ pub async fn pull_sync_changes(
                    scope_area_id, scope_operation_id, scope_site_id, created_at
             FROM changes
             WHERE community_id = $1
+              AND entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND mode = $2
               AND seq > $3
             ORDER BY seq ASC
@@ -1895,6 +3315,7 @@ pub async fn pull_sync_changes(
                    scope_area_id, scope_operation_id, scope_site_id, created_at
             FROM changes
             WHERE community_id = $1
+              AND entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND mode = $2
               AND seq > $3
               AND (
@@ -1919,6 +3340,7 @@ pub async fn pull_sync_changes(
                    c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
             FROM changes c
             WHERE c.community_id = $1
+              AND c.entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND c.mode = $2
               AND c.seq > $3
               AND (
@@ -1949,6 +3371,7 @@ pub async fn pull_sync_changes(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
@@ -1979,6 +3402,7 @@ pub async fn pull_sync_changes(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)

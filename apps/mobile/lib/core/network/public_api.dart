@@ -1,6 +1,8 @@
 import '../errors/app_failure.dart';
+import '../maps/geo_math.dart';
 import '../models/models.dart';
 import 'api_client.dart';
+import 'wire_json.dart';
 
 /// Typed reader for the public catalogue endpoints.
 ///
@@ -49,6 +51,48 @@ class PublicApi {
         .toList(growable: false);
   }
 
+  Future<List<GuideItemView>> fetchGuides({DataMode? expectedMode}) async {
+    final envelope = await _client.get('/api/v1/public/guides');
+    final targetMode = expectedMode ?? envelope.mode;
+    if (envelope.mode != targetMode) {
+      throw AppFailure.malformedPayload(requestId: envelope.requestId);
+    }
+    final rows = WireJson.asMapList(
+      envelope.data,
+      requestId: envelope.requestId,
+    );
+    return rows
+        .map(
+          (row) => _toGuide(
+            row,
+            expectedMode: targetMode,
+            requestId: envelope.requestId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<List<SiteView>> fetchSites({DataMode? expectedMode}) async {
+    final envelope = await _client.get('/api/v1/public/sites');
+    final targetMode = expectedMode ?? envelope.mode;
+    if (envelope.mode != targetMode) {
+      throw AppFailure.malformedPayload(requestId: envelope.requestId);
+    }
+    final rows = WireJson.asMapList(
+      envelope.data,
+      requestId: envelope.requestId,
+    );
+    return rows
+        .map(
+          (row) => _toSite(
+            row,
+            expectedMode: targetMode,
+            requestId: envelope.requestId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
   List<Map<String, dynamic>> _asList(Object? data) {
     if (data is! List) {
       throw AppFailure.malformedPayload();
@@ -67,14 +111,24 @@ class PublicApi {
   }) {
     final mode = _toDataMode(_requiredString(row, 'mode'));
     if (mode != expectedMode) throw AppFailure.malformedPayload();
+    final coordsVerified = _requiredBool(row, 'coords_verified');
+    final latitude = _optionalDouble(row, 'latitude');
+    final longitude = _optionalDouble(row, 'longitude');
+    if (!isValidOptionalWgs84(
+      coordsVerified: coordsVerified,
+      latitude: latitude,
+      longitude: longitude,
+    )) {
+      throw AppFailure.malformedPayload();
+    }
     return VolcanoView(
       id: _requiredString(row, 'id'),
       sourceKey: _requiredString(row, 'source_key'),
       name: _requiredString(row, 'name'),
       dataMode: mode,
-      coordsVerified: _requiredBool(row, 'coords_verified'),
-      latitude: _optionalDouble(row, 'latitude'),
-      longitude: _optionalDouble(row, 'longitude'),
+      coordsVerified: coordsVerified,
+      latitude: latitude,
+      longitude: longitude,
       // The volcano endpoint carries no activity level; it is never inferred here.
       latestLevelRaw: null,
     );
@@ -109,6 +163,117 @@ class PublicApi {
       updatedAtUtc: _optionalDate(row, 'updated_at'),
       fetchedAtUtc: _optionalDate(row, 'fetched_at'),
       officialUrl: _optionalString(row, 'source_url'),
+    );
+  }
+
+  GuideItemView _toGuide(
+    Map<String, dynamic> row, {
+    required DataMode expectedMode,
+    required String requestId,
+  }) {
+    final mode = WireJson.parseDataMode(
+      WireJson.requiredString(row, 'data_mode', requestId: requestId),
+      requestId: requestId,
+    );
+    if (mode != expectedMode) {
+      throw AppFailure.malformedPayload(requestId: requestId);
+    }
+    return GuideItemView(
+      id: WireJson.requiredString(row, 'id', requestId: requestId),
+      title: WireJson.requiredString(row, 'title', requestId: requestId),
+      summary: WireJson.requiredString(row, 'summary', requestId: requestId),
+      body: WireJson.requiredString(row, 'body', requestId: requestId),
+      sourceLabel: WireJson.requiredString(
+        row,
+        'source_label',
+        requestId: requestId,
+      ),
+      verifiedAtUtc: WireJson.requiredRfc3339(
+        row,
+        'verified_at',
+        requestId: requestId,
+      ),
+      dataMode: mode,
+      publicContactPhone: WireJson.optionalString(
+        row,
+        'public_contact_phone',
+        requestId: requestId,
+      ),
+    );
+  }
+
+  SiteView _toSite(
+    Map<String, dynamic> row, {
+    required DataMode expectedMode,
+    required String requestId,
+  }) {
+    final mode = WireJson.parseDataMode(
+      WireJson.requiredString(row, 'mode', requestId: requestId),
+      requestId: requestId,
+    );
+    if (mode != expectedMode) {
+      throw AppFailure.malformedPayload(requestId: requestId);
+    }
+    final coordsVerified = WireJson.requiredBool(
+      row,
+      'coords_verified',
+      requestId: requestId,
+    );
+    final latitude = WireJson.optionalDouble(
+      row,
+      'latitude',
+      requestId: requestId,
+    );
+    final longitude = WireJson.optionalDouble(
+      row,
+      'longitude',
+      requestId: requestId,
+    );
+    if (!isValidOptionalWgs84(
+      coordsVerified: coordsVerified,
+      latitude: latitude,
+      longitude: longitude,
+    )) {
+      throw AppFailure.malformedPayload(requestId: requestId);
+    }
+    final kind = switch (WireJson.requiredString(
+      row,
+      'kind',
+      requestId: requestId,
+    ).toUpperCase()) {
+      'SHELTER' => SiteKind.shelter,
+      'ASSEMBLY' => SiteKind.assembly,
+      'HEALTH' => SiteKind.health,
+      'COORDINATION' => SiteKind.coordination,
+      _ => throw AppFailure.malformedPayload(requestId: requestId),
+    };
+    final status = switch (WireJson.requiredString(
+      row,
+      'state',
+      requestId: requestId,
+    ).toLowerCase()) {
+      'open' => SiteStatus.open,
+      'limited' => SiteStatus.limited,
+      'closed' => SiteStatus.closed,
+      'unknown' => SiteStatus.unknown,
+      _ => throw AppFailure.malformedPayload(requestId: requestId),
+    };
+    return SiteView(
+      id: WireJson.requiredUuid(row, 'id', requestId: requestId),
+      name: WireJson.requiredString(row, 'label', requestId: requestId),
+      kind: kind,
+      status: status,
+      sourceLabel: WireJson.requiredString(row, 'source', requestId: requestId),
+      dataMode: mode,
+      latitude: latitude,
+      longitude: longitude,
+      coordsVerified: coordsVerified,
+      capacity: WireJson.optionalInt(row, 'capacity', requestId: requestId),
+      reviewedAtUtc: WireJson.optionalRfc3339(
+        row,
+        'reviewed_at',
+        requestId: requestId,
+      ),
     );
   }
 

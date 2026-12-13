@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/jaga_tokens.dart';
@@ -66,6 +64,51 @@ class JagaSimulationBanner extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// Permanent isolated drill banner across all authenticated surfaces when
+/// drill mode is active (`WBS 3.15 / UI47 / FR24`).
+class JagaDrillBanner extends StatelessWidget {
+  const JagaDrillBanner({super.key, this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    return Semantics(
+      liveRegion: true,
+      label:
+          'SIMULASI LATIHAN. Mode latihan terisolasi dari operasi nyata dan tidak mengirim peringatan darurat.',
+      child: Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: compact ? 8 : 10,
+        ),
+        decoration: BoxDecoration(
+          color: c.warningTint,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: c.warningText.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.science_outlined, size: 18, color: c.warningText),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'SIMULASI LATIHAN · Terpisah dari operasi nyata dan tanpa siaran darurat.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: c.warningText,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Cleans internal fixture/placeholder labels into honest plain Indonesian
@@ -660,7 +703,12 @@ class JagaVolcanoCard extends StatelessWidget {
                     child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text('Lihat detail laporan'),
+                        Flexible(
+                          child: Text(
+                            'Lihat detail laporan',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                         SizedBox(width: 8),
                         Icon(Icons.arrow_forward, size: 18),
                       ],
@@ -731,57 +779,62 @@ class JagaFloatingNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
-        child: RepaintBoundary(
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(30),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(
-                    0xFF0F172A,
-                  ).withValues(alpha: isDark ? 0.35 : 0.10),
-                  blurRadius: 28,
-                  offset: const Offset(0, 10),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(30),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.card.withValues(alpha: isDark ? 0.88 : 0.82),
-                    borderRadius: BorderRadius.circular(30),
-                    border: Border.all(
-                      color: c.borderHairline.withValues(alpha: 0.75),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < items.length; i++)
-                        Expanded(
-                          child: _NavButton(
-                            item: items[i],
-                            selected: i == currentIndex,
-                            onTap: () => onTap(i),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(11.5) / 11.5;
+    final isNarrow = width < 360;
+    final useTwoRows = items.length > 2 && width < 400 && textScale >= 1.5;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.card,
+        border: Border(top: BorderSide(color: c.borderHairline)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 6 : 12,
+            vertical: useTwoRows ? 4 : 6,
           ),
+          child: useTwoRows
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = (items.length / 2).ceil();
+                    const spacing = 4.0;
+                    final tileWidth =
+                        (constraints.maxWidth - (spacing * (cols - 1))) / cols;
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: 4,
+                      children: [
+                        for (var i = 0; i < items.length; i++)
+                          SizedBox(
+                            width: tileWidth,
+                            child: _NavButton(
+                              item: items[i],
+                              selected: i == currentIndex,
+                              isNarrow: isNarrow,
+                              compact: true,
+                              onTap: () => onTap(i),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                )
+              : Row(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(
+                        child: _NavButton(
+                          item: items[i],
+                          selected: i == currentIndex,
+                          isNarrow: isNarrow,
+                          compact: false,
+                          onTap: () => onTap(i),
+                        ),
+                      ),
+                  ],
+                ),
         ),
       ),
     );
@@ -792,11 +845,15 @@ class _NavButton extends StatelessWidget {
   const _NavButton({
     required this.item,
     required this.selected,
+    required this.isNarrow,
+    required this.compact,
     required this.onTap,
   });
 
   final JagaNavItem item;
   final bool selected;
+  final bool isNarrow;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -814,25 +871,30 @@ class _NavButton extends StatelessWidget {
           child: AnimatedContainer(
             duration: JagaMotionScope.duration(context, 160),
             curve: Curves.easeOutCubic,
-            constraints: const BoxConstraints(minHeight: 48, minWidth: 68),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 4 : 8,
+              vertical: compact ? 4 : 6,
+            ),
             decoration: BoxDecoration(
               color: selected ? c.brandTint : Colors.transparent,
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(compact ? 14 : 18),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   selected ? item.activeIcon : item.icon,
-                  size: 21,
+                  size: compact ? 19 : 21,
                   color: selected ? c.primary : c.textMuted,
                 ),
                 const SizedBox(height: 2),
                 Text(
                   item.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  softWrap: true,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
@@ -935,4 +997,40 @@ String formatUtcTimestamp(DateTime utc) {
   final hour = local.hour.toString().padLeft(2, '0');
   final minute = local.minute.toString().padLeft(2, '0');
   return '$day/$month $hour:$minute WIB';
+}
+
+/// Global header action button for the durable Inbox (WBS 3.08 / UI31).
+class JagaInboxHeaderButton extends StatelessWidget {
+  const JagaInboxHeaderButton({
+    super.key,
+    required this.unreadCount,
+    required this.onPressed,
+  });
+
+  final int unreadCount;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final semanticLabel = unreadCount > 0
+        ? 'Kotak masuk, $unreadCount belum dibaca'
+        : 'Kotak masuk';
+    return Tooltip(
+      message: 'Kotak masuk',
+      excludeFromSemantics: true,
+      child: IconButton.outlined(
+        key: const ValueKey('open-inbox-button'),
+        onPressed: onPressed,
+        icon: Semantics(
+          label: semanticLabel,
+          excludeSemantics: true,
+          child: Badge(
+            isLabelVisible: unreadCount > 0,
+            label: Text('$unreadCount'),
+            child: const Icon(Icons.notifications_outlined),
+          ),
+        ),
+      ),
+    );
+  }
 }
