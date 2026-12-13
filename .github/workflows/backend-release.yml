@@ -43,6 +43,11 @@ jobs:
             *) exit 1 ;;
           esac
 
+      - name: Report automatic fixture deployment status
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.JAGA_FIXTURE_AUTO_ENABLED != 'true'
+        run: |
+          printf '%s\n' 'Automatic fixture deploy is disabled. This run verifies and builds the image without publishing or deploying it.' >> "$GITHUB_STEP_SUMMARY"
+
   verify:
     needs: validate
     uses: ./.github/workflows/backend.yml
@@ -50,6 +55,7 @@ jobs:
       artifact: true
 
   publish:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.JAGA_FIXTURE_AUTO_ENABLED == 'true'
     needs: verify
     environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'jaga-fixture-auto' || 'jaga-release' }}
     runs-on: ubuntu-latest
@@ -73,7 +79,8 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          export DOCKER_CONFIG="$(mktemp -d)"
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           gunzip -c jaga-backend-image.tar.gz | docker load
           [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' jaga-backend:verified)" == "$GITHUB_SHA" ]]
@@ -84,10 +91,10 @@ jobs:
           docker push "$tag"
           digest=$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^$repository@sha256:[0-9a-f]{64}$")
           printf 'image=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          printf 'Release SHA: `%s`\n\nImmutable image: `%s`\n' "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release SHA: %s\n\nImmutable image: %s\n' "\`$GITHUB_SHA\`" "\`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-fixture:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.JAGA_FIXTURE_AUTO_ENABLED == 'true'
     needs: publish
     environment: jaga-fixture-auto
     runs-on: ubuntu-latest
