@@ -47,6 +47,7 @@ use crate::{
             get_lifecycle_phase, get_operation_evaluation, list_recovery_case_history,
             list_recovery_cases, transition_lifecycle_phase,
         },
+        reporting::{commit_csv_import, export_aggregate_report, preview_csv_import},
         road_reports::{create_road_report, list_road_reports, verify_road_report},
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
@@ -182,6 +183,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/handovers/{id}/ack", post(ack_handover))
         .route("/api/v1/followups", get(list_followup_cases))
+        .route("/api/v1/roster/import/preview", post(preview_csv_import))
+        .route("/api/v1/roster/import/commit", post(commit_csv_import))
+        .route(
+            "/api/v1/reports/aggregate/export",
+            get(export_aggregate_report),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()
