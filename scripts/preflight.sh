@@ -149,15 +149,23 @@ jaga_cpu_ticks() {
     awk '/^cpu / {printf "%.0f %.0f\n", $5 + $6, $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9}' /proc/stat
 }
 
+jaga_verify_db_settings() {
+    local db_id="$1" expected_image observed postgres_command
+    expected_image="$("${compose[@]}" config --images db)" ||
+        jaga_die "cannot read the pinned fixture database image"
+    observed="$(docker inspect --type container \
+        --format '{{.Config.Image}}|{{.HostConfig.Memory}}|{{.HostConfig.NanoCpus}}|{{join .Config.Cmd " "}}' "$db_id")" ||
+        jaga_die "cannot read the fixture database settings"
+    postgres_command='postgres -c shared_buffers=128MB -c work_mem=4MB -c max_connections=20 -c maintenance_work_mem=64MB'
+    [[ -n "$expected_image" && "$observed" == "$expected_image|671088640|500000000|$postgres_command" ]] ||
+        jaga_die "fixture DB image or settings changed; use the separate database upgrade procedure"
+}
+
 jaga_verify_resources() {
-    local db_id api_id listeners bindings name owner networks volumes resources resource expected_db actual_db
+    local db_id api_id listeners bindings name owner networks volumes resources resource
     db_id="$("${compose[@]}" ps -a -q db)" || jaga_die "cannot resolve fixture database"
     if [[ -n "$db_id" ]]; then
-        expected_db="$("${compose[@]}" config --hash db | awk '$1 == "db" {print $2}')"
-        actual_db="$(docker inspect --type container \
-            --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$db_id")"
-        [[ -n "$expected_db" && "$actual_db" == "$expected_db" ]] ||
-            jaga_die "fixture DB settings changed; use the separate database upgrade procedure"
+        jaga_verify_db_settings "$db_id"
         bindings="$(docker inspect --type container --format '{{len .HostConfig.PortBindings}}' "$db_id")"
         [[ "$bindings" == 0 ]] || jaga_die "existing fixture database publishes a host port"
         name="$(docker inspect --type container \

@@ -8,6 +8,7 @@ export JAGA_HOST_PORT=58141
 unset DATABASE_URL
 python=${JAGA_PYTHON:-python3}
 cd "$(dirname "$0")/.."
+source scripts/preflight.sh
 
 env_dir=infra/env
 mkdir -p "$env_dir"
@@ -55,8 +56,7 @@ assert [float(s[n]["cpus"]) for n in ("db", "api", "migrate")] == [0.5, 0.5, 0.2
 '
 "${compose[@]}" up -d --wait db
 db_id=$("${compose[@]}" ps -q db)
-db_hash=$("${compose[@]}" config --hash db | awk '$1 == "db" {print $2}')
-[[ -n "$db_hash" && "$db_hash" == "$(docker inspect "$db_id" --format '{{index .Config.Labels "com.docker.compose.config-hash"}}')" ]]
+jaga_verify_db_settings "$db_id"
 bash scripts/provision_db_roles.sh provision
 "${compose[@]}" up -d --wait api
 bash scripts/provision_db_roles.sh finalize
