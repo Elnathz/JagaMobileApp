@@ -23,28 +23,6 @@ String displaySubjectName(String subjectKind, String subjectLabel) {
   return subjectLabel.trim().isEmpty ? 'Warga terdaftar' : subjectLabel.trim();
 }
 
-typedef _VolunteerCandidate = ({String id, String label, String areaLabel});
-
-List<_VolunteerCandidate> _eligibleAssignees(AppController controller) {
-  final areaId = controller.session.areaId;
-  const rt1 = '10000000-0000-4000-8000-0000000000a1';
-  const rt2 = '10000000-0000-4000-8000-0000000000a2';
-  return <_VolunteerCandidate>[
-    if (areaId == null || areaId == rt1)
-      (
-        id: 'relawan-rt01',
-        label: 'Relawan Lapangan RT 01',
-        areaLabel: 'RT 01, Desa Tanjungreka',
-      ),
-    if (areaId == null || areaId == rt2)
-      (
-        id: 'relawan-rt02',
-        label: 'Relawan Lapangan RT 02',
-        areaLabel: 'RT 02, Desa Tanjungreka',
-      ),
-  ];
-}
-
 enum _HouseholdFilter { all, unconfirmed, pending, confirmed }
 
 /// WBS 3.02 / UI21 & UI22: Household roster view with independent cycle ack,
@@ -548,8 +526,8 @@ class _CoordinatorAssignSheetState extends State<_CoordinatorAssignSheet> {
   @override
   void initState() {
     super.initState();
-    final options = _eligibleAssignees(widget.controller);
-    _selectedAssigneeId = options.isNotEmpty ? options.first.id : '';
+    final options = widget.controller.volunteerCandidates;
+    _selectedAssigneeId = options.isNotEmpty ? options.first.membershipId : '';
     _reasonCtrl = TextEditingController(text: widget.defaultReason ?? '');
   }
 
@@ -563,8 +541,12 @@ class _CoordinatorAssignSheetState extends State<_CoordinatorAssignSheet> {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final assignees = _eligibleAssignees(widget.controller);
+    final assignees = widget.controller.volunteerCandidates;
     final isReassign = widget.existingTask != null;
+    final canSubmit =
+        assignees.isNotEmpty &&
+        widget.controller.supportsOnlineAdmin &&
+        (!isReassign || widget.controller.supportsTaskReassignment);
     final title = isReassign
         ? 'Ubah Petugas Tugas'
         : widget.kind == 'OUTREACH'
@@ -598,39 +580,58 @@ class _CoordinatorAssignSheetState extends State<_CoordinatorAssignSheet> {
                 ],
                 const SizedBox(height: 4),
                 Text(
-                  'Penugasan dilakukan online dan tidak mengirim relawan ke zona bahaya secara otomatis.',
+                  isReassign
+                      ? 'Pengalihan petugas hanya berjalan di simulasi lokal sampai endpoint reassignment tersedia di server.'
+                      : 'Penugasan dilakukan online dan tidak mengirim relawan ke zona bahaya secara otomatis.',
                   style: tt.bodySmall?.copyWith(color: c.textSecondary),
                 ),
                 const SizedBox(height: 14),
                 Text('Pilih petugas relawan', style: tt.labelLarge),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final vol in assignees)
-                      ChoiceChip(
-                        key: ValueKey('assign-vol-${vol.id}'),
-                        label: Text(
-                          '${vol.label}\n${vol.areaLabel}',
-                          softWrap: true,
-                          maxLines: 3,
+                if (assignees.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: c.warningTint,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      'Daftar kandidat relawan aktif belum tersedia dari server pada mode ini.',
+                      style: tt.bodySmall?.copyWith(color: c.warningText),
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final vol in assignees)
+                        ChoiceChip(
+                          key: ValueKey('assign-vol-${vol.membershipId}'),
+                          label: Text(
+                            '${vol.displayLabel}\n${vol.areaLabel}',
+                            softWrap: true,
+                            maxLines: 3,
+                          ),
+                          selected: _selectedAssigneeId == vol.membershipId,
+                          onSelected: (_) => setState(
+                            () => _selectedAssigneeId = vol.membershipId,
+                          ),
                         ),
-                        selected: _selectedAssigneeId == vol.id,
-                        onSelected: (_) =>
-                            setState(() => _selectedAssigneeId = vol.id),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  key: const ValueKey('assign-reason-field'),
-                  controller: _reasonCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Catatan atau alasan penugasan',
-                    hintText: 'Mis. belum terkonfirmasi pada siklus aktif',
+                    ],
                   ),
-                ),
+                if (isReassign) ...[
+                  const SizedBox(height: 14),
+                  TextField(
+                    key: const ValueKey('assign-reason-field'),
+                    controller: _reasonCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Catatan atau alasan pengalihan',
+                      hintText: 'Mis. penyesuaian pembagian wilayah relawan',
+                    ),
+                  ),
+                ],
                 if (_modalError != null) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -655,23 +656,25 @@ class _CoordinatorAssignSheetState extends State<_CoordinatorAssignSheet> {
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(48, 48),
                     ),
-                    onPressed: widget.controller.isBusy
+                    onPressed: widget.controller.isBusy || !canSubmit
                         ? null
                         : () async {
-                            final res = await widget.controller
-                                .assignCoordinatorTask(
-                                  kind: widget.kind,
-                                  subjectKind: widget.subjectKind,
-                                  subjectId: widget.subjectId,
-                                  subjectLabel: widget.subjectLabel,
-                                  assigneeMembershipId: _selectedAssigneeId,
-                                  requestId: widget.requestId,
-                                  existingTaskId: widget.existingTask?.id,
-                                  reason: _reasonCtrl.text,
-                                  expectedVersion:
-                                      widget.existingTask?.version ??
-                                      widget.expectedVersion,
-                                );
+                            final res = isReassign
+                                ? await widget.controller
+                                      .reassignCoordinatorTask(
+                                        task: widget.existingTask!,
+                                        assigneeMembershipId:
+                                            _selectedAssigneeId,
+                                        reason: _reasonCtrl.text,
+                                      )
+                                : await widget.controller.assignCoordinatorTask(
+                                    kind: widget.kind,
+                                    subjectKind: widget.subjectKind,
+                                    subjectId: widget.subjectId,
+                                    assigneeMembershipId: _selectedAssigneeId,
+                                    requestId: widget.requestId,
+                                    expectedVersion: widget.expectedVersion,
+                                  );
                             if (!context.mounted) return;
                             if (res != null) {
                               Navigator.of(context).pop(res);
@@ -762,6 +765,7 @@ class _CoordinatorHelpAndTasksScreenState
 
   Future<void> _openProactiveOutreachPicker() async {
     final controller = widget.controller;
+    final c = context.jaga;
     final unconfirmed = controller.households
         .where((h) => !h.acknowledgedCurrentCycle)
         .toList();
@@ -772,7 +776,17 @@ class _CoordinatorHelpAndTasksScreenState
       });
       return;
     }
-    final target = unconfirmed.first;
+    final target = await showModalBottomSheet<HouseholdView?>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: c.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (_) => _PickOutreachHouseholdSheet(households: unconfirmed),
+    );
+    if (!mounted || target == null) return;
     final res = await showCoordinatorAssignSheet(
       context,
       controller: controller,
@@ -1027,8 +1041,9 @@ class _CoordinatorHelpAndTasksScreenState
                                           : () => _openReviewSheet(task),
                                       child: const Text('Tinjau hasil'),
                                     ),
-                                  if (task.status == 'ASSIGNED' ||
-                                      task.status == 'IN_PROGRESS')
+                                  if (controller.supportsTaskReassignment &&
+                                      (task.status == 'ASSIGNED' ||
+                                          task.status == 'IN_PROGRESS'))
                                     OutlinedButton(
                                       key: ValueKey('task-reassign-${task.id}'),
                                       style: OutlinedButton.styleFrom(
@@ -1356,6 +1371,92 @@ class _CoordinatorNotice extends StatelessWidget {
         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
           color: color,
           fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _PickOutreachHouseholdSheet extends StatelessWidget {
+  const _PickOutreachHouseholdSheet({required this.households});
+
+  final List<HouseholdView> households;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return SafeArea(
+      child: SizedBox(
+        width: double.infinity,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.72,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Pilih Keluarga Tujuan Kunjungan', style: tt.titleLarge),
+                const SizedBox(height: 4),
+                Text(
+                  'Daftar hanya menampilkan keluarga pada cakupan Anda yang belum mengonfirmasi siklus aktif.',
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: households.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (sheetContext, index) {
+                      final hh = households[index];
+                      return InkWell(
+                        key: ValueKey('pick-outreach-hh-${hh.id}'),
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => Navigator.of(sheetContext).pop(hh),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: c.neutralTint,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: c.borderControl),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      displayHouseholdCode(hh.localCode),
+                                      style: tt.titleMedium,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${hh.areaLabel} · ${hh.memberCount} anggota · ${hh.hasPendingLocalAck ? 'Menunggu terkirim' : 'Belum konfirmasi'}',
+                                      style: tt.bodySmall?.copyWith(
+                                        color: c.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(Icons.chevron_right, color: c.textSecondary),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

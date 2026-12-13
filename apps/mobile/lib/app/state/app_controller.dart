@@ -192,6 +192,13 @@ class AppController extends ChangeNotifier {
   bool get canManageRoster =>
       !isPrivateScopeLocked && _session.capabilities.contains('manage_roster');
 
+  bool get supportsOnlineAdmin => repository.supportsOnlineAdmin;
+
+  bool get supportsTaskReassignment => repository.supportsTaskReassignment;
+
+  List<VolunteerCandidateView> get volunteerCandidates =>
+      repository.volunteerCandidates();
+
   String get roleDisplayName => switch (_session.role) {
     UserRole.guest => 'Akses Publik',
     UserRole.warga => 'Warga',
@@ -1045,21 +1052,24 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// WBS 3.02: Online coordinator task assignment / reassignment or proactive
-  /// outreach (FR08, FR14). Never requires a help request for outreach.
+  /// WBS 3.02: Online coordinator task creation aligned with backend
+  /// `CreateTaskRequest` (`household_id`/`resident_id` + UUID `assignee_membership_id`).
   Future<AdminResult?> assignCoordinatorTask({
     required String kind,
     required String subjectKind,
     required String subjectId,
-    required String subjectLabel,
     required String assigneeMembershipId,
     String? requestId,
-    String? existingTaskId,
-    String? reason,
     int? expectedVersion,
   }) async {
-    if (assigneeMembershipId.trim().isEmpty) {
+    final cleanAssignee = assigneeMembershipId.trim();
+    if (cleanAssignee.isEmpty) {
       _lastError = 'Pilih petugas relawan terlebih dahulu.';
+      notifyListeners();
+      return null;
+    }
+    if (!repository.supportsOnlineAdmin) {
+      _lastError = 'Penugasan online belum tersedia pada mode server saat ini.';
       notifyListeners();
       return null;
     }
@@ -1069,20 +1079,25 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return null;
     }
+    final normalizedSubjectKind = subjectKind.trim().toLowerCase();
+    final cleanSubjectId = subjectId.trim();
+    if (!const {'household', 'resident'}.contains(normalizedSubjectKind) ||
+        cleanSubjectId.isEmpty) {
+      _lastError = 'Target warga atau keluarga penugasan tidak valid.';
+      notifyListeners();
+      return null;
+    }
     final payload = <String, dynamic>{
-      'kind': kind,
-      'subject_kind': subjectKind,
-      'subject_id': subjectId,
-      'subject_label': subjectLabel,
-      'assignee_membership_id': assigneeMembershipId.trim(),
       'mode': activeAppMode.wireName,
-      if (_activeCycle != null) 'cycle_id': _activeCycle!.id,
-      if (_activeOperation != null) 'operation_id': _activeOperation!.id,
+      'kind': kind,
       if (requestId != null && requestId.trim().isNotEmpty)
         'request_id': requestId.trim(),
-      if (existingTaskId != null && existingTaskId.trim().isNotEmpty)
-        'task_id': existingTaskId.trim(),
-      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'subject_kind': normalizedSubjectKind,
+      if (normalizedSubjectKind == 'household') 'household_id': cleanSubjectId,
+      if (normalizedSubjectKind == 'resident') 'resident_id': cleanSubjectId,
+      if (_activeCycle != null) 'cycle_id': _activeCycle!.id,
+      if (_activeOperation != null) 'operation_id': _activeOperation!.id,
+      'assignee_membership_id': cleanAssignee,
     };
     return _runAdmin(
       action: 'ASSIGN_TASK',
@@ -1090,6 +1105,40 @@ class AppController extends ChangeNotifier {
       expectedVersion: expectedVersion,
       payload: payload,
       fallbackError: 'Gagal menyimpan penugasan relawan.',
+    );
+  }
+
+  /// Fixture-only reassignment while `/api/v1/tasks/{id}/reassign` is not yet
+  /// exposed on the HTTP backend contract.
+  Future<AdminResult?> reassignCoordinatorTask({
+    required TaskView task,
+    required String assigneeMembershipId,
+    String? reason,
+  }) async {
+    if (!repository.supportsOnlineAdmin ||
+        !repository.supportsTaskReassignment) {
+      _lastError =
+          'Pengalihan petugas tugas belum tersedia pada server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanAssignee = assigneeMembershipId.trim();
+    if (cleanAssignee.isEmpty) {
+      _lastError = 'Pilih petugas relawan terlebih dahulu.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'task_id': task.id,
+      'assignee_membership_id': cleanAssignee,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    };
+    return _runAdmin(
+      action: 'REASSIGN_TASK',
+      logicalKey: jsonEncode(['REASSIGN_TASK', task.version, payload]),
+      expectedVersion: task.version,
+      payload: payload,
+      fallbackError: 'Gagal mengalihkan petugas tugas.',
     );
   }
 

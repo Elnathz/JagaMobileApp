@@ -326,6 +326,16 @@ class HttpJagaRepository implements JagaRepository {
   ) async => AppError<EventLocalReceipt>(_unavailable('Jurnal kontingensi'));
 
   @override
+  bool get supportsOnlineAdmin => false;
+
+  @override
+  bool get supportsTaskReassignment => false;
+
+  @override
+  List<VolunteerCandidateView> volunteerCandidates() =>
+      const <VolunteerCandidateView>[];
+
+  @override
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) async =>
       AppError<AdminResult>(_unavailable('Perubahan admin'));
 

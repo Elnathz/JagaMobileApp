@@ -72,6 +72,9 @@ abstract interface class JagaRepository {
   );
 
   // --- Online-Only Admin Mutations ---
+  bool get supportsOnlineAdmin;
+  bool get supportsTaskReassignment;
+  List<VolunteerCandidateView> volunteerCandidates();
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command);
 
   // --- Signed Single-Event QR Relay (JAGA2) ---

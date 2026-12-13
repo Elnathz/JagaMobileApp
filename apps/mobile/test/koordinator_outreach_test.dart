@@ -1,11 +1,172 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
+import 'package:jaga_mobile/core/errors/app_result.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:jaga_mobile/core/repository/jaga_repository.dart';
 import 'package:jaga_mobile/features/koordinator/coordinator_outreach_widgets.dart';
 import 'package:jaga_mobile/features/koordinator/koordinator_shell.dart';
 import 'package:material_ui/material_ui.dart';
+
+class _RecordingRepo implements JagaRepository {
+  _RecordingRepo(this.inner);
+
+  final FakeJagaRepository inner;
+  final List<AdminCommand> recordedAdminCommands = <AdminCommand>[];
+
+  @override
+  bool get supportsOnlineAdmin => inner.supportsOnlineAdmin;
+
+  @override
+  bool get supportsTaskReassignment => inner.supportsTaskReassignment;
+
+  @override
+  List<VolunteerCandidateView> volunteerCandidates() =>
+      inner.volunteerCandidates();
+
+  @override
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) {
+    recordedAdminCommands.add(command);
+    return inner.executeAdmin(command);
+  }
+
+  @override
+  Future<AppResult<BootstrapSnapshot>> bootstrap() => inner.bootstrap();
+
+  @override
+  Future<AppResult<void>> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) => inner.changePassword(
+    currentPassword: currentPassword,
+    newPassword: newPassword,
+  );
+
+  @override
+  void dispose() => inner.dispose();
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
+    AckCommand command,
+  ) => inner.enqueueAcknowledgement(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueContingencyObservation(
+    ContingencyObservationCommand command,
+  ) => inner.enqueueContingencyObservation(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueHelpRequest(
+    HelpRequestCommand command,
+  ) => inner.enqueueHelpRequest(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueTaskOutcome(
+    TaskOutcomeCommand command,
+  ) => inner.enqueueTaskOutcome(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueTaskStart(
+    TaskStartCommand command,
+  ) => inner.enqueueTaskStart(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsReport(
+    WhereaboutsReportCommand command,
+  ) => inner.enqueueWhereaboutsReport(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsVerification(
+    WhereaboutsVerifyCommand command,
+  ) => inner.enqueueWhereaboutsVerification(command);
+
+  @override
+  Future<AppResult<String>> exportQr(String eventId) => inner.exportQr(eventId);
+
+  @override
+  Future<AppResult<RelayReceipt>> importQr(QrPreview preview) =>
+      inner.importQr(preview);
+
+  @override
+  Future<AppResult<QrPreview>> inspectQr(String rawEnvelope) =>
+      inner.inspectQr(rawEnvelope);
+
+  @override
+  Future<AppResult<SessionState>> login({
+    required String username,
+    required String password,
+    required String deviceLabel,
+  }) => inner.login(
+    username: username,
+    password: password,
+    deviceLabel: deviceLabel,
+  );
+
+  @override
+  Future<AppResult<void>> logout({bool discardPendingConfirmed = false}) =>
+      inner.logout(discardPendingConfirmed: discardPendingConfirmed);
+
+  @override
+  Future<AppResult<void>> markInboxRead(String itemId) =>
+      inner.markInboxRead(itemId);
+
+  @override
+  Future<AppResult<SyncRunResult>> syncNow() => inner.syncNow();
+
+  @override
+  Stream<CycleView?> watchActiveCycle() => inner.watchActiveCycle();
+
+  @override
+  Stream<OperationView?> watchActiveOperation() => inner.watchActiveOperation();
+
+  @override
+  Stream<ReportVersionView?> watchCurrentReportFor(String volcanoId) =>
+      inner.watchCurrentReportFor(volcanoId);
+
+  @override
+  Stream<List<ReportVersionView>> watchCurrentReports() =>
+      inner.watchCurrentReports();
+
+  @override
+  Stream<DashboardView> watchDashboard() => inner.watchDashboard();
+
+  @override
+  Stream<List<GuideItemView>> watchPublicGuides() => inner.watchPublicGuides();
+
+  @override
+  Stream<List<HelpRequestView>> watchHelpRequests() =>
+      inner.watchHelpRequests();
+
+  @override
+  Stream<List<HouseholdView>> watchHouseholds() => inner.watchHouseholds();
+
+  @override
+  Stream<List<InboxItemView>> watchInbox() => inner.watchInbox();
+
+  @override
+  Stream<ReportVersionView?> watchLatestReport() => inner.watchLatestReport();
+
+  @override
+  Stream<List<SiteView>> watchPublicSites() => inner.watchPublicSites();
+
+  @override
+  Stream<List<VolcanoView>> watchPublicVolcanoes() =>
+      inner.watchPublicVolcanoes();
+
+  @override
+  Stream<List<ResidentView>> watchResidents() => inner.watchResidents();
+
+  @override
+  Stream<SessionState> watchSession() => inner.watchSession();
+
+  @override
+  Stream<SyncView> watchSync() => inner.watchSync();
+
+  @override
+  Stream<List<TaskView>> watchTasks(TaskFilter filter) =>
+      inner.watchTasks(filter);
+}
 
 Widget _wrap({
   required AppController controller,
@@ -109,10 +270,11 @@ void main() {
       );
 
       testWidgets(
-        'UI23 & UI25: Help request assignment, reassignment, mandatory-reason resolve, and task review with opt-in resolve',
+        'UI23 & UI25: Help request assignment emits exact CreateTaskRequest UUID payload, proactive outreach lets coordinator pick household, reassignment uses REASSIGN_TASK, and reject/review checks hold',
         (tester) async {
-          final repo = FakeJagaRepository();
-          addTearDown(repo.dispose);
+          final fakeRepo = FakeJagaRepository();
+          final repo = _RecordingRepo(fakeRepo);
+          addTearDown(fakeRepo.dispose);
           final controller = AppController(repository: repo);
           addTearDown(controller.dispose);
           await controller.signIn(
@@ -132,12 +294,47 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('Permintaan bantuan'), findsOneWidget);
 
-          // Assign OPEN help request 701 (Sari) -> ASSIGNED
+          // Kunjungan baru opens explicit household picker (does NOT auto-pick first)
+          const hh9Id = '10000000-0000-4000-8000-000000000509';
+          await tester.tap(
+            find.byKey(const ValueKey('tasks-proactive-outreach-button')),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Pilih Keluarga Tujuan Kunjungan'), findsOneWidget);
+          final pickHh9 = find.byKey(const ValueKey('pick-outreach-hh-$hh9Id'));
+          await tester.ensureVisible(pickHh9);
+          await tester.tap(pickHh9);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('No. 09'), findsWidgets);
+          await tester.tap(find.byKey(const ValueKey('assign-submit-button')));
+          await tester.pumpAndSettle();
+          expect(controller.scopedTasks.first.subjectId, hh9Id);
+          final outreachCmd = repo.recordedAdminCommands.last;
+          expect(outreachCmd.action, 'ASSIGN_TASK');
+          expect(outreachCmd.payload['household_id'], hh9Id);
+          expect(outreachCmd.payload.containsKey('subject_id'), isFalse);
+          expect(outreachCmd.payload.containsKey('subject_label'), isFalse);
+          expect(outreachCmd.payload.containsKey('task_id'), isFalse);
+          expect(
+            RegExp(
+              r'^[0-9a-f-]{36}$',
+            ).hasMatch(outreachCmd.payload['assignee_membership_id'] as String),
+            isTrue,
+          );
+
+          // Assign OPEN help request 701 (Sari, resident subject) -> ASSIGNED
           const req701 = '10000000-0000-4000-8000-000000000701';
           await tester.tap(find.byKey(const ValueKey('help-assign-$req701')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('assign-submit-button')));
           await tester.pumpAndSettle();
+
+          final assistCmd = repo.recordedAdminCommands.last;
+          expect(assistCmd.action, 'ASSIGN_TASK');
+          expect(assistCmd.payload['subject_kind'], 'resident');
+          expect(assistCmd.payload['resident_id'], isNotEmpty);
+          expect(assistCmd.payload.containsKey('household_id'), isFalse);
+          expect(assistCmd.payload.containsKey('subject_id'), isFalse);
 
           final updatedReq = controller.scopedHelpRequests.firstWhere(
             (r) => r.id == req701,
@@ -147,7 +344,7 @@ void main() {
             (t) => t.requestId == req701,
           );
 
-          // Reassign the created task -> increments version
+          // Reassign the created task uses dedicated REASSIGN_TASK -> increments version
           final reassignBtn = find.byKey(
             ValueKey('task-reassign-${assignedTask.id}'),
           );
@@ -161,10 +358,26 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('assign-submit-button')));
           await tester.pumpAndSettle();
+          expect(repo.recordedAdminCommands.last.action, 'REASSIGN_TASK');
           final reassigned = controller.scopedTasks.firstWhere(
             (t) => t.id == assignedTask.id,
           );
           expect(reassigned.version, 2);
+
+          // Reject literal non-UUID assignee directly in FakeJagaRepository
+          final badAssignee = await fakeRepo.executeAdmin(
+            const AdminCommand(
+              action: 'ASSIGN_TASK',
+              idempotencyKey: 'bad-assignee-test',
+              payload: <String, dynamic>{
+                'kind': 'OUTREACH',
+                'subject_kind': 'household',
+                'household_id': hh9Id,
+                'assignee_membership_id': 'relawan-rt01',
+              },
+            ),
+          );
+          expect(badAssignee, isA<AppError<AdminResult>>());
 
           // Resolve request 701 explicitly: empty reason blocked, valid reason resolves
           final resolveBtn = find.byKey(const ValueKey('help-resolve-$req701'));
