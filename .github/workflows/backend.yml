@@ -79,6 +79,7 @@ jobs:
         run: |
           bash scripts/test_preflight.sh
           bash scripts/test_proxy_networks.sh
+          node scripts/test-download.cjs
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
