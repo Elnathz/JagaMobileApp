@@ -401,7 +401,10 @@ RT 01,KK-004,Warga Idempoten,ADULT
         .body(Body::from(json!({ "csv_content": idem_csv }).to_string()))
         .unwrap();
     let resp1 = app.clone().oneshot(req1).await.unwrap();
-    assert_eq!(resp1.status(), StatusCode::CREATED);
+    let st1 = resp1.status();
+    let body1 = String::from_utf8_lossy(&to_bytes(resp1.into_body(), usize::MAX).await.unwrap())
+        .into_owned();
+    assert_eq!(st1, StatusCode::CREATED, "idem first commit: {body1}");
 
     let req2 = Request::builder()
         .method("POST")
@@ -412,7 +415,31 @@ RT 01,KK-004,Warga Idempoten,ADULT
         .body(Body::from(json!({ "csv_content": idem_csv }).to_string()))
         .unwrap();
     let resp2 = app.clone().oneshot(req2).await.unwrap();
-    assert_eq!(resp2.status(), StatusCode::OK);
+    let st2 = resp2.status();
+    let body2 = String::from_utf8_lossy(&to_bytes(resp2.into_body(), usize::MAX).await.unwrap())
+        .into_owned();
+    assert_eq!(st2, StatusCode::OK, "idem replay: {body2}");
+
+    // Cross-RT actor cannot replay another actor's Idempotency-Key to get out-of-scope counts
+    let rt03_tok = seed_actor_and_login(
+        &app,
+        &temp.pool,
+        community_id,
+        "coord_rt03_410",
+        "coordinator",
+        Some(rt03_id),
+    )
+    .await;
+    let req_cross = Request::builder()
+        .method("POST")
+        .uri("/api/v1/roster/import/commit")
+        .header("authorization", format!("Bearer {rt03_tok}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", &idem_key)
+        .body(Body::from(json!({ "csv_content": idem_csv }).to_string()))
+        .unwrap();
+    let resp_cross = app.clone().oneshot(req_cross).await.unwrap();
+    assert_eq!(resp_cross.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let req_conflict = Request::builder()
         .method("POST")
@@ -427,6 +454,100 @@ RT 01,KK-004,Warga Idempoten,ADULT
         .unwrap();
     let resp_conflict = app.clone().oneshot(req_conflict).await.unwrap();
     assert_eq!(resp_conflict.status(), StatusCode::CONFLICT);
+
+    // 10. Inactive household must be rejected on preview & commit (422, zero mutations)
+    let hh_inactive = Uuid::new_v4();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'KK-INACTIVE', FALSE)")
+        .bind(hh_inactive)
+        .bind(community_id)
+        .bind(rt01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let inactive_csv =
+        "area_label,household_code,display_name,age_band\nRT 01,KK-INACTIVE,Warga Nonaktif,ADULT\n";
+    let (st_prev_inact, prev_inact_raw) = send_req(
+        &app,
+        "POST",
+        "/api/v1/roster/import/preview",
+        Some(&rt01_tok),
+        Some(json!({ "csv_content": inactive_csv })),
+    )
+    .await;
+    assert_eq!(
+        st_prev_inact,
+        StatusCode::OK,
+        "inactive preview: {prev_inact_raw}"
+    );
+    let prev_inact: Value = serde_json::from_str(&prev_inact_raw).unwrap();
+    assert_eq!(prev_inact["data"]["can_commit"], false);
+    assert_eq!(prev_inact["data"]["invalid_rows"], 1);
+
+    let (st_commit_inact, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/roster/import/commit",
+        Some(&rt01_tok),
+        Some(json!({ "csv_content": inactive_csv })),
+    )
+    .await;
+    assert_eq!(st_commit_inact, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 11. New household inserted by CSV commit appears in scoped_change_log BEFORE its resident
+    let change_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT entity_kind, seq FROM scoped_change_log WHERE community_id = $1 AND mode = 'operational' ORDER BY seq ASC",
+    )
+    .bind(community_id)
+    .fetch_all(&temp.pool)
+    .await
+    .unwrap();
+    let first_hh_seq = change_rows
+        .iter()
+        .find(|(k, _)| k == "household")
+        .map(|(_, s)| *s);
+    let first_res_seq = change_rows
+        .iter()
+        .find(|(k, _)| k == "resident")
+        .map(|(_, s)| *s);
+    assert!(
+        first_hh_seq.is_some()
+            && first_res_seq.is_some()
+            && first_hh_seq.unwrap() < first_res_seq.unwrap(),
+        "household upsert must appear in scoped_change_log before resident upsert: {change_rows:?}"
+    );
+
+    // 12. >16 KiB CSV body within 256 KiB limit is accepted, and >256 KiB returns 413
+    let mut big_csv = String::from("area_label,household_code,display_name,age_band\n");
+    for i in 0..450 {
+        big_csv.push_str(&format!(
+            "RT 01,KK-BIG-{i:03},Warga Besar Nomor {i:03},ADULT\n"
+        ));
+    }
+    assert!(big_csv.len() > 16 * 1024 && big_csv.len() < 256 * 1024);
+    let (st_big, big_raw) = send_req(
+        &app,
+        "POST",
+        "/api/v1/roster/import/preview",
+        Some(&rt01_tok),
+        Some(json!({ "csv_content": big_csv })),
+    )
+    .await;
+    assert_eq!(
+        st_big,
+        StatusCode::OK,
+        ">16 KiB preview must succeed: {big_raw}"
+    );
+
+    let huge_payload = json!({ "csv_content": "a".repeat(260 * 1024) }).to_string();
+    let req_413 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/roster/import/preview")
+        .header("authorization", format!("Bearer {rt01_tok}"))
+        .header("content-type", "application/json")
+        .body(Body::from(huge_payload))
+        .unwrap();
+    let resp_413 = app.clone().oneshot(req_413).await.unwrap();
+    assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
     temp.cleanup().await;
 }
@@ -563,6 +684,28 @@ async fn aggregate_export_enforces_scope_and_small_cell_suppression() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+
+    // Drill mode export must be rejected (422) until drill-scoped aggregate tables exist
+    let (st_drill_exp, _) = send_req(
+        &app,
+        "GET",
+        "/api/v1/reports/aggregate/export?mode=drill",
+        Some(&desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_drill_exp, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Trailing chars after closing quote in CSV must be rejected (422)
+    let (st_bad_quote, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/roster/import/preview",
+        Some(&rt01_tok),
+        Some(json!({ "csv_content": "area_label,household_code,display_name,age_band\n\"RT 01\"bad,KK-1,Budi,ADULT\n" })),
+    )
+    .await;
+    assert_eq!(st_bad_quote, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(csv_raw.contains("\"RT 03\",<5,6,<5,0,0,0,"));
     assert!(csv_raw.contains("pending verifikasi"));
 

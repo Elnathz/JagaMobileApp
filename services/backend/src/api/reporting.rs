@@ -22,8 +22,20 @@ use crate::{
 };
 
 const MAX_CSV_IMPORT_ROWS: usize = 500;
+const MAX_HOUSEHOLD_CODE_LEN: usize = 60;
 const DEFAULT_MIN_CELL_SIZE: i64 = 5;
 const AGGREGATE_COMPATIBILITY_NOTICE: &str = "Ringkasan agregat internal JAGA dengan suppression sel kecil; kompatibilitas format pelaporan resmi pemerintah masih pending verifikasi.";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CsvIdempotencyRecord {
+    endpoint: String,
+    membership_id: Uuid,
+    payload_sha256: String,
+    area_ids: Vec<Uuid>,
+    imported_households: usize,
+    imported_residents: usize,
+    skipped_duplicates: usize,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct CsvImportRequest {
@@ -124,6 +136,7 @@ fn parse_csv_records(input: &str) -> Result<Vec<Vec<String>>, AppError> {
     let mut current_row: Vec<String> = Vec::new();
     let mut current_field = String::new();
     let mut in_quotes = false;
+    let mut just_closed_quote = false;
     let mut chars = input.chars().peekable();
 
     while let Some(ch) = chars.next() {
@@ -134,14 +147,51 @@ fn parse_csv_records(input: &str) -> Result<Vec<Vec<String>>, AppError> {
                     chars.next();
                 } else {
                     in_quotes = false;
+                    just_closed_quote = true;
                 }
             } else {
                 current_field.push(ch);
             }
+        } else if just_closed_quote {
+            match ch {
+                ' ' | '\t' => {}
+                ',' => {
+                    current_row.push(current_field.trim().to_string());
+                    current_field.clear();
+                    just_closed_quote = false;
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    current_row.push(current_field.trim().to_string());
+                    current_field.clear();
+                    just_closed_quote = false;
+                    if !(current_row.len() == 1 && current_row[0].is_empty()) {
+                        records.push(current_row);
+                    }
+                    current_row = Vec::new();
+                }
+                '\n' => {
+                    current_row.push(current_field.trim().to_string());
+                    current_field.clear();
+                    just_closed_quote = false;
+                    if !(current_row.len() == 1 && current_row[0].is_empty()) {
+                        records.push(current_row);
+                    }
+                    current_row = Vec::new();
+                }
+                _ => {
+                    return Err(AppError::InvalidInput(
+                        "Karakter tidak valid setelah tanda kutip penutup CSV.".to_string(),
+                    ));
+                }
+            }
         } else {
             match ch {
                 '"' => {
-                    if current_field.is_empty() {
+                    if current_field.trim().is_empty() {
+                        current_field.clear();
                         in_quotes = true;
                     } else {
                         return Err(AppError::InvalidInput(
@@ -238,6 +288,18 @@ async fn evaluate_csv_import_tx(
         .map(|(id, label)| (label.trim().to_ascii_lowercase(), id))
         .collect();
 
+    let hh_status_rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT area_id, local_code, active FROM households WHERE community_id = $1",
+    )
+    .bind(member.community_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let inactive_households: HashSet<(Uuid, String)> = hh_status_rows
+        .into_iter()
+        .filter(|(_, _, active)| !*active)
+        .map(|(aid, code, _)| (aid, code.trim().to_ascii_lowercase()))
+        .collect();
+
     let existing_rows: Vec<(Uuid, String, String)> = sqlx::query_as(
         r#"
         SELECT h.area_id, h.local_code, r.display_name
@@ -300,9 +362,20 @@ async fn evaluate_csv_import_tx(
         }
 
         if invalid_reason.is_none()
-            && (household_code.is_empty() || household_code.chars().count() > 64)
+            && (household_code.is_empty()
+                || household_code.chars().count() > MAX_HOUSEHOLD_CODE_LEN)
         {
-            invalid_reason = Some("household_code wajib 1-64 karakter.".to_string());
+            invalid_reason = Some(format!(
+                "household_code wajib 1-{MAX_HOUSEHOLD_CODE_LEN} karakter."
+            ));
+        }
+        if invalid_reason.is_none() {
+            if let Some(aid) = area_id {
+                if inactive_households.contains(&(aid, household_code.to_ascii_lowercase())) {
+                    invalid_reason =
+                        Some("Rumah tangga tidak aktif dan tidak dapat diimpor.".to_string());
+                }
+            }
         }
         if invalid_reason.is_none()
             && (display_name.is_empty() || display_name.chars().count() > 120)
@@ -463,26 +536,6 @@ fn sha256_hex(input: &str) -> String {
     out
 }
 
-fn parse_csv_audit_replay(reason: &str) -> Option<(String, usize, usize, usize)> {
-    let mut payload_hash = None;
-    let mut hh = None;
-    let mut res = None;
-    let mut dup = None;
-    for part in reason.split(';') {
-        let trimmed = part.trim();
-        if let Some(v) = trimmed.strip_prefix("payload_sha256=") {
-            payload_hash = Some(v.to_string());
-        } else if let Some(v) = trimmed.strip_prefix("imported_households=") {
-            hh = v.parse::<usize>().ok();
-        } else if let Some(v) = trimmed.strip_prefix("imported_residents=") {
-            res = v.parse::<usize>().ok();
-        } else if let Some(v) = trimmed.strip_prefix("skipped_duplicates=") {
-            dup = v.parse::<usize>().ok();
-        }
-    }
-    Some((payload_hash?, hh?, res?, dup?))
-}
-
 pub async fn commit_csv_import(
     State(state): State<AppState>,
     member: ActiveMember,
@@ -510,40 +563,72 @@ pub async fn commit_csv_import(
             SELECT reason
             FROM audit_records
             WHERE community_id = $1
+              AND actor_id = $2
               AND action = 'roster.csv_import'
-              AND reason LIKE $2
-            ORDER BY server_at DESC
+              AND entity_kind = 'csv_import_idempotency'
+              AND entity_id = $3
+            ORDER BY server_at DESC, id DESC
             LIMIT 1
             "#,
         )
         .bind(member.community_id)
-        .bind(format!("idempotency_key={idem_key};%"))
+        .bind(member.account_id)
+        .bind(idem_key)
         .fetch_optional(&mut *tx)
         .await?;
 
         if let Some(reason) = existing_reason {
-            if let Some((prev_hash, hh, res, dup)) = parse_csv_audit_replay(&reason) {
-                if prev_hash != payload_hash {
-                    return Err(AppError::Conflict(
-                        "IDEMPOTENCY_CONFLICT",
-                        "Idempotency-Key sudah digunakan untuk payload CSV yang berbeda."
+            let record: CsvIdempotencyRecord = serde_json::from_str(&reason).map_err(|_| {
+                AppError::Conflict(
+                    "IDEMPOTENCY_CONFLICT",
+                    "Catatan idempotency impor CSV tidak valid.".to_string(),
+                )
+            })?;
+            if record.endpoint != "POST /api/v1/roster/import/commit"
+                || record.membership_id != member.membership_id
+                || record.payload_sha256 != payload_hash
+            {
+                return Err(AppError::Conflict(
+                    "IDEMPOTENCY_CONFLICT",
+                    "Idempotency-Key sudah digunakan untuk payload, endpoint, atau sesi berbeda."
+                        .to_string(),
+                ));
+            }
+            for aid in &record.area_ids {
+                if !member.can_manage_area(Some(*aid)) {
+                    return Err(AppError::Forbidden(
+                        "FORBIDDEN",
+                        "Cakupan area pada Idempotency-Key ini sudah di luar kewenangan Anda."
                             .to_string(),
                     ));
                 }
-                tx.rollback().await?;
-                return Ok((
-                    StatusCode::OK,
-                    Json(wrap_response(
-                        CsvImportCommitDto {
-                            imported_households: hh,
-                            imported_residents: res,
-                            skipped_duplicates: dup,
-                        },
-                        state.magma_mode,
-                        Some(member.scope_epoch),
-                    )),
-                ));
+                let area_active: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM areas WHERE community_id = $1 AND id = $2 AND active = TRUE)",
+                )
+                .bind(member.community_id)
+                .bind(*aid)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !area_active {
+                    return Err(AppError::Forbidden(
+                        "FORBIDDEN",
+                        "Area target impor sudah tidak aktif.".to_string(),
+                    ));
+                }
             }
+            tx.rollback().await?;
+            return Ok((
+                StatusCode::OK,
+                Json(wrap_response(
+                    CsvImportCommitDto {
+                        imported_households: record.imported_households,
+                        imported_residents: record.imported_residents,
+                        skipped_duplicates: record.skipped_duplicates,
+                    },
+                    state.magma_mode,
+                    Some(member.scope_epoch),
+                )),
+            ));
         }
     }
     let eval = evaluate_csv_import_tx(&mut tx, &member, &req.csv_content).await?;
@@ -552,6 +637,13 @@ pub async fn commit_csv_import(
             "Impor CSV ditolak secara atomik: ditemukan {} baris tidak valid.",
             eval.invalid_rows
         )));
+    }
+
+    let mut target_area_ids: HashSet<Uuid> = HashSet::new();
+    for row in &eval.rows {
+        if let Some(aid) = row.area_id {
+            target_area_ids.insert(aid);
+        }
     }
 
     let mut imported_households = 0usize;
@@ -568,9 +660,9 @@ pub async fn commit_csv_import(
         let hh_id = if let Some(cached) = hh_cache.get(&hh_key).copied() {
             cached
         } else {
-            let existing_hh: Option<Uuid> = sqlx::query_scalar(
+            let existing_hh: Option<(Uuid, bool)> = sqlx::query_as(
                 r#"
-                SELECT id FROM households
+                SELECT id, active FROM households
                 WHERE community_id = $1 AND area_id = $2 AND LOWER(local_code) = LOWER($3)
                 "#,
             )
@@ -580,7 +672,12 @@ pub async fn commit_csv_import(
             .fetch_optional(&mut *tx)
             .await?;
 
-            let resolved = if let Some(id) = existing_hh {
+            let resolved = if let Some((id, active)) = existing_hh {
+                if !active {
+                    return Err(AppError::InvalidInput(
+                        "Rumah tangga tidak aktif dan tidak dapat diimpor.".to_string(),
+                    ));
+                }
                 id
             } else {
                 let new_hh_id = Uuid::new_v4();
@@ -597,6 +694,22 @@ pub async fn commit_csv_import(
                 .execute(&mut *tx)
                 .await?;
                 imported_households += 1;
+
+                let _hh_seq = append_scoped_change_tx(
+                    &mut tx,
+                    ScopedChangeLogEntry {
+                        community_id: member.community_id,
+                        mode: "operational",
+                        entity_kind: "household",
+                        entity_id: new_hh_id,
+                        op: "upsert",
+                        entity_version: Some(1),
+                        scope_area_id: Some(area_id),
+                        scope_operation_id: None,
+                        scope_site_id: None,
+                    },
+                )
+                .await?;
                 new_hh_id
             };
             hh_cache.insert(hh_key, resolved);
@@ -639,30 +752,53 @@ pub async fn commit_csv_import(
         last_seq = Some(seq);
     }
 
-    let audit_reason = if let Some(idem_key) = idempotency_key {
-        format!(
-            "idempotency_key={idem_key}; payload_sha256={payload_hash}; imported_households={imported_households}; imported_residents={imported_residents}; skipped_duplicates={}",
-            eval.duplicate_rows
+    if let Some(idem_key) = idempotency_key {
+        let mut sorted_areas: Vec<Uuid> = target_area_ids.into_iter().collect();
+        sorted_areas.sort();
+        let idem_record = CsvIdempotencyRecord {
+            endpoint: "POST /api/v1/roster/import/commit".to_string(),
+            membership_id: member.membership_id,
+            payload_sha256: payload_hash,
+            area_ids: sorted_areas,
+            imported_households,
+            imported_residents,
+            skipped_duplicates: eval.duplicate_rows,
+        };
+        let reason_json = serde_json::to_string(&idem_record).map_err(|e| {
+            AppError::Internal(sqlx::Error::Protocol(format!(
+                "serialize csv idempotency: {e}"
+            )))
+        })?;
+        sqlx::query(
+            r#"
+            INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+            VALUES ($1, $2, $3, 'roster.csv_import', 'csv_import_idempotency', $4, $5, 'applied')
+            "#,
         )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(member.account_id)
+        .bind(idem_key)
+        .bind(reason_json)
+        .execute(&mut *tx)
+        .await?;
     } else {
-        format!(
+        sqlx::query(
+            r#"
+            INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+            VALUES ($1, $2, $3, 'roster.csv_import', 'community', $2, $4, 'applied')
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(member.account_id)
+        .bind(format!(
             "imported_households={imported_households}; imported_residents={imported_residents}; skipped_duplicates={}",
             eval.duplicate_rows
-        )
-    };
-
-    sqlx::query(
-        r#"
-        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
-        VALUES ($1, $2, $3, 'roster.csv_import', 'community', $2, $4, 'applied')
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(member.community_id)
-    .bind(member.account_id)
-    .bind(audit_reason)
-    .execute(&mut *tx)
-    .await?;
+        ))
+        .execute(&mut *tx)
+        .await?;
+    }
 
     tx.commit().await?;
     if let Some(seq) = last_seq {
@@ -705,7 +841,10 @@ fn format_csv_cell(val: Option<i64>, threshold: i64) -> String {
 }
 
 fn sanitize_csv_text(s: &str) -> String {
-    let safe = if s.starts_with(['=', '+', '-', '@']) {
+    let trimmed_start = s.trim_start();
+    let starts_formula =
+        trimmed_start.starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r', '\n']);
+    let safe = if starts_formula {
         format!("'{s}")
     } else {
         s.to_string()
@@ -734,9 +873,10 @@ pub async fn export_aggregate_report(
     member.require_coordinator()?;
 
     let mode = query.mode.as_deref().unwrap_or("operational");
-    if !matches!(mode, "operational" | "drill") {
+    if mode != "operational" {
         return Err(AppError::InvalidInput(
-            "mode harus 'operational' atau 'drill'.".to_string(),
+            "Ekspor agregat roster hanya didukung pada mode 'operational' (tabel roster tidak memisahkan mode drill)."
+                .to_string(),
         ));
     }
     let threshold = query

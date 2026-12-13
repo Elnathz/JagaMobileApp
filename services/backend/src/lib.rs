@@ -183,13 +183,16 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/handovers/{id}/ack", post(ack_handover))
         .route("/api/v1/followups", get(list_followup_cases))
-        .route("/api/v1/roster/import/preview", post(preview_csv_import))
-        .route("/api/v1/roster/import/commit", post(commit_csv_import))
         .route(
             "/api/v1/reports/aggregate/export",
             get(export_aggregate_report),
         )
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
+
+    let csv_import_routes = Router::new()
+        .route("/api/v1/roster/import/preview", post(preview_csv_import))
+        .route("/api/v1/roster/import/commit", post(commit_csv_import))
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES));
 
     let sync_event_routes = Router::new()
         .route("/api/v1/sync/events", post(submit_sync_events))
@@ -211,6 +214,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/public/sites", get(list_public_sites))
         .route("/api/v1/public/guides", get(list_public_guides))
         .merge(admin_auth_routes)
+        .merge(csv_import_routes)
         .merge(sync_event_routes)
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))

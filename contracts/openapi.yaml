@@ -1611,6 +1611,8 @@ paths:
           $ref: "#/components/responses/ErrorEnvelope"
         "403":
           $ref: "#/components/responses/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/roster/import/commit:
@@ -1648,18 +1650,26 @@ paths:
           $ref: "#/components/responses/ErrorEnvelope"
         "409":
           $ref: "#/components/responses/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/reports/aggregate/export:
     get:
-      summary: Export aggregate operational/drill report with small-cell suppression (coordinator only, JSON or CSV)
+      summary: Export aggregate operational roster report with small-cell suppression (coordinator only, JSON or CSV)
       parameters:
         - name: mode
           in: query
           schema:
             type: string
-            enum: [operational, drill]
+            enum: [operational]
             default: operational
+        - name: min_cell_size
+          in: query
+          schema:
+            type: integer
+            minimum: 5
+            default: 5
         - name: format
           in: query
           schema:
@@ -1668,7 +1678,14 @@ paths:
             default: json
       responses:
         "200":
-          $ref: "#/components/responses/SuccessEnvelope"
+          description: Aggregate export in JSON envelope or text/csv
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+            text/csv:
+              schema:
+                type: string
         "401":
           $ref: "#/components/responses/ErrorEnvelope"
         "403":
