@@ -34,6 +34,7 @@ class HttpOutbox {
     String? cycleId,
     String? reportVersionId,
     String? operationId,
+    String? journalId,
     int? expectedVersion,
   }) async {
     assertCurrent();
@@ -49,6 +50,7 @@ class HttpOutbox {
       ?cycleId,
       ?reportVersionId,
       ?operationId,
+      ?journalId,
       if (payload['task_id'] case final String taskId) taskId,
       if (payload['site_id'] case final String siteId) siteId,
     ];
@@ -69,6 +71,7 @@ class HttpOutbox {
         'cycle_id': ?cycleId,
         'report_version_id': ?reportVersionId,
         'operation_id': ?operationId,
+        'journal_id': ?journalId,
         'subject_kind': subjectKind.wireName,
         'subject_id': subjectId,
         'actor_id': session.accountId!,
