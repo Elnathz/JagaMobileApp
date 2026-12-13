@@ -10,6 +10,7 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../roads/road_report_screen.dart';
+import 'corridor_route_sheet.dart';
 import 'krb_overlay_ui.dart';
 
 /// Interactive map foundation (WBS 3.14 & WBS 3.18 foundation) using `flutter_map`.
@@ -165,6 +166,21 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
     _mapController.move(target, 11.8);
   }
 
+  void _openRoutePlanner(BuildContext context, {String? destinationSiteId}) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: 0.9,
+        child: CorridorRouteSheet(
+          controller: widget.controller,
+          initialDestinationSiteId: destinationSiteId,
+        ),
+      ),
+    );
+  }
+
   void _openLegend(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
@@ -308,6 +324,18 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    ElevatedButton.icon(
+                      key: const ValueKey('map-open-route-planner-button'),
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () => _openRoutePlanner(
+                        context,
+                        destinationSiteId: _selectedSiteId,
+                      ),
+                      icon: const Icon(Icons.alt_route, size: 18),
+                      label: const Text('Rute koridor ke posko'),
+                    ),
                     OutlinedButton(
                       key: const ValueKey('map-open-road-reports-button'),
                       style: OutlinedButton.styleFrom(
@@ -412,6 +440,31 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                     ? StrokePattern.dashed(segments: const <double>[8, 6])
                     : const StrokePattern.solid(),
               ),
+          if (widget.controller.hasDisplayableRoute)
+            Polyline(
+              points: [
+                for (final pt in widget.controller.activeRoute!.geometry)
+                  LatLng(pt.latitude, pt.longitude),
+              ],
+              strokeWidth: 6.5,
+              color: c.primary,
+              borderStrokeWidth: 2.0,
+              borderColor: c.card,
+            )
+          else if (widget.controller.routeInvalidated &&
+              widget.controller.activeRoute != null &&
+              widget.controller.activeRoute!.geometry.length >= 2)
+            Polyline(
+              points: [
+                for (final pt in widget.controller.activeRoute!.geometry)
+                  LatLng(pt.latitude, pt.longitude),
+              ],
+              strokeWidth: 4.5,
+              color: c.warningText,
+              borderStrokeWidth: 1.5,
+              borderColor: c.card,
+              pattern: StrokePattern.dashed(segments: const <double>[8, 6]),
+            ),
         ];
 
         final markers = <Marker>[
@@ -716,7 +769,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
               ...header,
               SizedBox(
                 key: const ValueKey('map-canvas-slot'),
-                height: 340,
+                height: 300,
                 child: Container(
                   key: const ValueKey('interactive-flutter-map-container'),
                   width: double.infinity,
@@ -836,7 +889,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                             useOnlineTiles
                                 ? '© OpenStreetMap contributors'
                                 : 'Tanpa peta dasar. Bukan untuk navigasi.',
-                            style: tt.bodySmall?.copyWith(fontSize: 11),
+                            style: tt.bodySmall?.copyWith(
+                              fontSize: 11,
+                              color: c.textPrimary,
+                            ),
                           ),
                         ),
                       ),
@@ -844,6 +900,23 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   ),
                 ),
               ),
+              if (widget.controller.routeInvalidated) ...[
+                const SizedBox(height: 12),
+                RouteInvalidationBanner(
+                  key: const ValueKey('route-invalidation-banner'),
+                  isBusy: widget.controller.isCalculatingRoute,
+                  onRecompute: () => widget.controller.recomputeActiveRoute(),
+                ),
+              ],
+              if (widget.controller.activeRoute != null) ...[
+                const SizedBox(height: 12),
+                RouteCard(
+                  key: const ValueKey('corridor-route-card'),
+                  route: widget.controller.activeRoute!,
+                  graph: roadGraph,
+                  invalidated: widget.controller.routeInvalidated,
+                ),
+              ],
               if (selectedVolcano != null) ...[
                 const SizedBox(height: 12),
                 JagaSectionCard(
@@ -885,6 +958,21 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                         displaySourceText(selectedSite.sourceLabel),
                         style: tt.bodySmall,
                       ),
+                      if (roadGraph != null) ...[
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          key: const ValueKey('map-site-route-button'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          onPressed: () => _openRoutePlanner(
+                            context,
+                            destinationSiteId: selectedSite.id,
+                          ),
+                          icon: const Icon(Icons.alt_route, size: 18),
+                          label: const Text('Hitung rute ke lokasi ini'),
+                        ),
+                      ],
                     ],
                   ),
                 ),
