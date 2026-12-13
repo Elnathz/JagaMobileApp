@@ -493,9 +493,9 @@ RT 01,KK-004,Warga Idempoten,ADULT
     .await;
     assert_eq!(st_commit_inact, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // 11. New household inserted by CSV commit appears in scoped_change_log BEFORE its resident
+    // 11. New household inserted by CSV commit appears in `changes` BEFORE its resident
     let change_rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT entity_kind, seq FROM scoped_change_log WHERE community_id = $1 AND mode = 'operational' ORDER BY seq ASC",
+        "SELECT entity_kind, seq FROM changes WHERE community_id = $1 AND mode = 'operational' ORDER BY seq ASC",
     )
     .bind(community_id)
     .fetch_all(&temp.pool)
@@ -513,7 +513,7 @@ RT 01,KK-004,Warga Idempoten,ADULT
         first_hh_seq.is_some()
             && first_res_seq.is_some()
             && first_hh_seq.unwrap() < first_res_seq.unwrap(),
-        "household upsert must appear in scoped_change_log before resident upsert: {change_rows:?}"
+        "household upsert must appear in changes before resident upsert: {change_rows:?}"
     );
 
     // 12. >16 KiB CSV body within 256 KiB limit is accepted, and >256 KiB returns 413
