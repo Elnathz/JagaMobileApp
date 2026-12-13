@@ -241,3 +241,80 @@ pub async fn list_volcano_reports(
         }),
     ))
 }
+
+#[derive(Debug, Serialize)]
+pub struct PublicGuideDto {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub body: &'static str,
+    pub source_label: &'static str,
+    pub verified_at: &'static str,
+    pub data_mode: &'static str,
+    pub public_contact_phone: Option<&'static str>,
+}
+
+pub async fn list_public_guides(
+    State(state): State<AppState>,
+) -> (StatusCode, Json<DataEnvelope<Vec<PublicGuideDto>>>) {
+    let data_mode = state.magma_mode.as_str();
+    let source_label = match state.magma_mode {
+        crate::config::MagmaMode::Fixture => {
+            "SIMULASI - Panduan Kesiapsiagaan Terkurasi (bukan rilis resmi PVMBG/BNPB)"
+        }
+        crate::config::MagmaMode::Live => {
+            "Panduan Kesiapsiagaan Terkurasi JAGA (perujuk utama: PVMBG/BNPB)"
+        }
+    };
+
+    let guides = vec![
+        PublicGuideDto {
+            id: "guide-tas-siaga-01",
+            title: "Menyiapkan Tas Siaga Bencana Keluarga",
+            summary: "Daftar perlengkapan darurat minimal untuk bertahan 72 jam saat evakuasi mendadak.",
+            body: "Siapkan air minum, makanan tahan lama, obat-obatan rutin keluarga, salinan dokumen penting dalam plastik kedap air, senter, baterai cadangan, masker debu, dan uang tunai secukupnya di lokasi yang mudah dijangkau dekat pintu keluar.",
+            source_label,
+            verified_at: "2026-12-01T00:00:00Z",
+            data_mode,
+            public_contact_phone: None,
+        },
+        PublicGuideDto {
+            id: "guide-abu-vulkanik-02",
+            title: "Perlindungan Diri Saat Hujan Abu Vulkanik",
+            summary: "Langkah melindungi pernapasan, mata, dan sumber air bersih saat terjadi hujan abu.",
+            body: "Tetap berada di dalam ruangan tertutup bila memungkinkan. Gunakan masker N95 atau masker medis berlapis serta kacamata pelindung bila terpaksa keluar rumah. Tutup bak penampungan air bersih dan bersihkan abu dari atap secara hati-hati setelah kondisi aman.",
+            source_label,
+            verified_at: "2026-12-01T00:00:00Z",
+            data_mode,
+            public_contact_phone: None,
+        },
+        PublicGuideDto {
+            id: "guide-evakuasi-rentan-03",
+            title: "Persiapan Evakuasi Kelompok Rentan",
+            summary: "Pendataan awal lansia, ibu hamil, balita, dan penyandang disabilitas sebelum bencana.",
+            body: "Pastikan kebutuhan mobilitas seperti kursi roda, tongkat bantu, susu balita, atau obat kronis tercatat pada profil keluarga bersama RT. Sepakati titik temu keluarga dan siapa pendamping utama jika evakuasi dilakukan lebih awal.",
+            source_label,
+            verified_at: "2026-12-01T00:00:00Z",
+            data_mode,
+            public_contact_phone: None,
+        },
+        PublicGuideDto {
+            id: "guide-titik-kumpul-04",
+            title: "Memastikan Jalur & Posko Rujukan Bersama",
+            summary: "Verifikasi rute menuju posko yang dikonfirmasi terbuka sebelum mengikuti arahan petugas.",
+            body: "Selalu periksa status penutupan jalan terbaru yang sudah diverifikasi petugas sebelum berangkat. Jangan melewati ruas jalan yang ditandai tertutup atau melampaui batas radius rekomendasi otoritas resmi.",
+            source_label,
+            verified_at: "2026-12-01T00:00:00Z",
+            data_mode,
+            public_contact_phone: None,
+        },
+    ];
+
+    (
+        StatusCode::OK,
+        Json(DataEnvelope {
+            data: guides,
+            meta: current_meta(state.magma_mode),
+        }),
+    )
+}

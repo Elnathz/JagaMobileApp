@@ -235,8 +235,8 @@ pub async fn list_help_requests(
                             AND g.mode = hr.mode
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
-                            AND ($5::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $5)
+                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
                             AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
                             AND g.site_id IS NULL
                             AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
