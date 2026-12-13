@@ -31,6 +31,7 @@ SH
 cat > /opt/jaga/scripts/deploy.sh <<'SH'
 #!/usr/bin/env bash
 test "${JAGA_LOCK_INHERITED:-}" = 1
+test "${JAGA_HTTPS_EXPOSURE:-0}" = "${EXPECT_HTTPS:-0}" || { echo 'ERROR: wrong HTTPS exposure mode' >&2; exit 1; }
 touch /tmp/jaga-deploy-called
 SH
 cat > /usr/local/bin/git <<'SH'
@@ -72,4 +73,11 @@ SSH_ORIGINAL_COMMAND="deploy-fixture $EXPECTED_SHA sha256:$digest" bash /opt/jag
 [[ -e /tmp/jaga-deploy-called ]]
 grep -Fxq "JAGA_RELEASE_SHA=$EXPECTED_SHA" /opt/jaga/infra/env/release.env
 grep -Fxq "JAGA_IMAGE_REF=ghcr.io/elnathz/jagamobileapp-backend@sha256:$digest" /opt/jaga/infra/env/release.env
+printf '1\n' > /opt/jaga/infra/env/automation-https-exposure
+rm -f /tmp/pulih-count
+EXPECT_HTTPS=1 SSH_ORIGINAL_COMMAND="deploy-fixture $EXPECTED_SHA sha256:$digest" bash /opt/jaga/scripts/ssh_release.sh
+printf 'unexpected\n' > /opt/jaga/infra/env/automation-https-exposure
+if SSH_ORIGINAL_COMMAND="deploy-fixture $EXPECTED_SHA sha256:$digest" bash /opt/jaga/scripts/ssh_release.sh >/dev/null 2>&1; then
+    echo 'ERROR: invalid HTTPS exposure setting accepted' >&2; exit 1
+fi
 echo 'PASS: restricted SSH dispatch rejects invalid and stale releases and deploys matching fixture'

@@ -13,6 +13,13 @@ IFS= read -r expected_host < infra/env/automation-host
 IFS= read -r PULIH_CONTAINERS < infra/env/automation-pulih
 export PULIH_CONTAINERS
 [[ "$expected_host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || jaga_die "invalid automation host"
+unset JAGA_HTTPS_EXPOSURE JAGA_TRUSTED_PROXY_IP
+if [[ -e infra/env/automation-https-exposure ]]; then
+    jaga_private_file infra/env/automation-https-exposure
+    [[ "$(cat infra/env/automation-https-exposure)" == 1 ]] ||
+        jaga_die "invalid automation HTTPS exposure setting"
+    export JAGA_HTTPS_EXPOSURE=1
+fi
 jaga_setup "$expected_host"
 jaga_lock
 jaga_load_release infra/env/release.env
