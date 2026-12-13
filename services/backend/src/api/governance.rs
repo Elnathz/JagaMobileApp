@@ -2123,7 +2123,7 @@ pub async fn list_handovers(
                                           WHERE ot2.community_id = h.community_id
                                             AND ot2.operation_id = h.operation_id
                                             AND ot2.area_id_snapshot <> COALESCE(g.area_id, $6::UUID)
-                                            AND ot.excluded_at IS NULL
+                                            AND ot2.excluded_at IS NULL
                                       )
                                   )
                               )

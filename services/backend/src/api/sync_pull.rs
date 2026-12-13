@@ -852,7 +852,7 @@ pub async fn pull_sync_projections(
                           SELECT 1 FROM tasks t
                           WHERE t.community_id = c.community_id
                             AND t.id = c.entity_id
-                            AND t.assignee_membership_id = $5
+                            AND t.assignee_membership_id = $4
                       )
                   )
                   OR (

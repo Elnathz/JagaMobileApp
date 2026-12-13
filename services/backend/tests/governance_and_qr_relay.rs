@@ -3596,7 +3596,7 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         .unwrap();
 
     // Task-only volunteer assigned to res_rt01 (stay at site_a) on fix.op_id
-    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'ASSISTANCE', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
         .bind(Uuid::new_v4())
         .bind(fix.community_id)
         .bind(fix.res_rt01)
