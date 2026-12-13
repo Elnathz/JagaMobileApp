@@ -681,6 +681,19 @@ pub async fn issue_grant(
             "staff_grants tidak dapat diberikan ke membership warga.".to_string(),
         ));
     }
+    // Fail-closed: a volunteer grant without any scope dimension used to behave as a
+    // community-wide wildcard in every read predicate. TDD §3 allows volunteers only task
+    // scope or an explicit site/operation/area grant, so refuse to issue an unscoped one.
+    if role == "volunteer"
+        && req.area_id.is_none()
+        && req.site_id.is_none()
+        && req.operation_id.is_none()
+    {
+        return Err(AppError::InvalidInput(
+            "Grant relawan wajib memiliki minimal satu scope: area_id, site_id, atau operation_id."
+                .to_string(),
+        ));
+    }
     if !member.is_desa_coordinator()
         && (role == "coordinator" || (member.area_id.is_some() && target_area_id != member.area_id))
     {

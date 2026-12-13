@@ -9,7 +9,7 @@ pub mod middleware;
 pub mod sync;
 
 use axum::{
-    routing::{get, post},
+    routing::{get, patch, post},
     Router,
 };
 use tower_http::{
@@ -30,9 +30,23 @@ use crate::{
         cycles::{close_cycle, get_report_detail, list_reports, open_cycle, supersede_cycle},
         dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
+        governance::{
+            ack_handover, create_handover, list_contingency_journals, list_followup_cases,
+            list_handovers, list_review_cases, map_contingency_journal, resolve_review_case,
+        },
         health::{health, ready},
-        public::{list_public_volcanoes, list_volcano_reports},
+        operations::{
+            amend_operation_targets, close_operation, create_operation, get_operational_map,
+            list_operation_stays, list_operation_targets, list_operation_whereabouts,
+            list_operations, list_visitors, match_visitor, open_operation,
+        },
+        public::{list_public_guides, list_public_volcanoes, list_volcano_reports},
         realtime::{list_inbox, mark_inbox_read, stream_events},
+        recovery::{
+            act_on_recovery_case, create_operation_evaluation, create_recovery_case,
+            get_lifecycle_phase, get_operation_evaluation, list_recovery_case_history,
+            list_recovery_cases, transition_lifecycle_phase,
+        },
         road_reports::{create_road_report, list_road_reports, verify_road_report},
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
@@ -40,8 +54,9 @@ use crate::{
             override_resident_priority, upsert_resident_need,
         },
         routing::{calculate_public_route, get_public_roads},
+        sites::{create_site, get_site_occupancy, list_public_sites, list_sites, patch_site},
         sync::{pull_sync_changes, submit_sync_events},
-        sync_pull::pull_sync_projections,
+        sync_pull::{get_bootstrap, pull_sync_projections},
     },
     app_state::AppState,
 };
@@ -77,6 +92,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/tasks", get(list_tasks).post(create_task))
         .route("/api/v1/tasks/{id}/review", post(review_task))
+        .route("/api/v1/bootstrap", get(get_bootstrap))
         .route("/api/v1/sync/changes", get(pull_sync_changes))
         .route("/api/v1/sync/pull", get(pull_sync_projections))
         .route("/api/v1/stream", get(stream_events))
@@ -108,6 +124,64 @@ pub fn build_router(state: AppState) -> Router {
             get(list_road_reports).post(create_road_report),
         )
         .route("/api/v1/road-reports/{id}/verify", post(verify_road_report))
+        .route("/api/v1/sites", get(list_sites).post(create_site))
+        .route("/api/v1/sites/{id}", patch(patch_site))
+        .route("/api/v1/sites/{id}/occupancy", get(get_site_occupancy))
+        .route(
+            "/api/v1/operations",
+            get(list_operations).post(create_operation),
+        )
+        .route("/api/v1/operations/{id}/open", post(open_operation))
+        .route(
+            "/api/v1/operations/{id}/amend-targets",
+            post(amend_operation_targets),
+        )
+        .route("/api/v1/operations/{id}/close", post(close_operation))
+        .route(
+            "/api/v1/operations/{id}/targets",
+            get(list_operation_targets),
+        )
+        .route(
+            "/api/v1/operations/{id}/whereabouts",
+            get(list_operation_whereabouts),
+        )
+        .route("/api/v1/operations/{id}/stays", get(list_operation_stays))
+        .route("/api/v1/visitors", get(list_visitors))
+        .route("/api/v1/visitors/{id}/match", post(match_visitor))
+        .route("/api/v1/map/operational", get(get_operational_map))
+        .route(
+            "/api/v1/recovery/cases",
+            get(list_recovery_cases).post(create_recovery_case),
+        )
+        .route(
+            "/api/v1/recovery/cases/{id}/actions",
+            post(act_on_recovery_case),
+        )
+        .route(
+            "/api/v1/recovery/cases/{id}/history",
+            get(list_recovery_case_history),
+        )
+        .route(
+            "/api/v1/lifecycle/phase",
+            get(get_lifecycle_phase).post(transition_lifecycle_phase),
+        )
+        .route(
+            "/api/v1/operations/{id}/evaluation",
+            get(get_operation_evaluation).post(create_operation_evaluation),
+        )
+        .route("/api/v1/contingency", get(list_contingency_journals))
+        .route(
+            "/api/v1/contingency/{id}/map",
+            post(map_contingency_journal),
+        )
+        .route("/api/v1/reviews", get(list_review_cases))
+        .route("/api/v1/reviews/{id}/resolve", post(resolve_review_case))
+        .route(
+            "/api/v1/handovers",
+            get(list_handovers).post(create_handover),
+        )
+        .route("/api/v1/handovers/{id}/ack", post(ack_handover))
+        .route("/api/v1/followups", get(list_followup_cases))
         .layer(RequestBodyLimitLayer::new(MAX_ADMIN_BODY_BYTES));
 
     let sync_event_routes = Router::new()
@@ -127,6 +201,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/public/routes/calculate",
             post(calculate_public_route),
         )
+        .route("/api/v1/public/sites", get(list_public_sites))
+        .route("/api/v1/public/guides", get(list_public_guides))
         .merge(admin_auth_routes)
         .merge(sync_event_routes)
         .with_state(state)
