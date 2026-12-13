@@ -327,6 +327,13 @@ class AppController extends ChangeNotifier {
   bool get canManageRoster =>
       !isPrivateScopeLocked && _session.capabilities.contains('manage_roster');
 
+  bool get supportsOnlineAdmin => repository.supportsOnlineAdmin;
+
+  bool get supportsTaskReassignment => repository.supportsTaskReassignment;
+
+  List<VolunteerCandidateView> get volunteerCandidates =>
+      repository.volunteerCandidates();
+
   bool get canVerifyRoadReports =>
       !isPrivateScopeLocked &&
       ((_session.role == UserRole.koordinatorDesa && _session.areaId == null) ||
@@ -1632,6 +1639,153 @@ class AppController extends ChangeNotifier {
       _isBusy = false;
       notifyListeners();
     }
+  }
+
+  /// WBS 3.02: Online coordinator task creation aligned with backend
+  /// `CreateTaskRequest` (`household_id`/`resident_id` + UUID `assignee_membership_id`).
+  Future<AdminResult?> assignCoordinatorTask({
+    required String kind,
+    required String subjectKind,
+    required String subjectId,
+    required String assigneeMembershipId,
+    String? requestId,
+    int? expectedVersion,
+  }) async {
+    final cleanAssignee = assigneeMembershipId.trim();
+    if (cleanAssignee.isEmpty) {
+      _lastError = 'Pilih petugas relawan terlebih dahulu.';
+      notifyListeners();
+      return null;
+    }
+    if (!repository.supportsOnlineAdmin) {
+      _lastError = 'Penugasan online belum tersedia pada mode server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    if (kind == 'ASSISTANCE' &&
+        (requestId == null || requestId.trim().isEmpty)) {
+      _lastError = 'Penugasan bantuan wajib memilih permintaan warga terkait.';
+      notifyListeners();
+      return null;
+    }
+    final normalizedSubjectKind = subjectKind.trim().toLowerCase();
+    final cleanSubjectId = subjectId.trim();
+    if (!const {'household', 'resident'}.contains(normalizedSubjectKind) ||
+        cleanSubjectId.isEmpty) {
+      _lastError = 'Target warga atau keluarga penugasan tidak valid.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'mode': activeAppMode.wireName,
+      'kind': kind,
+      if (requestId != null && requestId.trim().isNotEmpty)
+        'request_id': requestId.trim(),
+      'subject_kind': normalizedSubjectKind,
+      if (normalizedSubjectKind == 'household') 'household_id': cleanSubjectId,
+      if (normalizedSubjectKind == 'resident') 'resident_id': cleanSubjectId,
+      if (_activeCycle != null) 'cycle_id': _activeCycle!.id,
+      if (_activeOperation != null) 'operation_id': _activeOperation!.id,
+      'assignee_membership_id': cleanAssignee,
+    };
+    return _runAdmin(
+      action: 'ASSIGN_TASK',
+      logicalKey: jsonEncode(['ASSIGN_TASK', expectedVersion, payload]),
+      expectedVersion: expectedVersion,
+      payload: payload,
+      fallbackError: 'Gagal menyimpan penugasan relawan.',
+    );
+  }
+
+  /// Fixture-only reassignment while `/api/v1/tasks/{id}/reassign` is not yet
+  /// exposed on the HTTP backend contract.
+  Future<AdminResult?> reassignCoordinatorTask({
+    required TaskView task,
+    required String assigneeMembershipId,
+    String? reason,
+  }) async {
+    if (!repository.supportsOnlineAdmin ||
+        !repository.supportsTaskReassignment) {
+      _lastError =
+          'Pengalihan petugas tugas belum tersedia pada server saat ini.';
+      notifyListeners();
+      return null;
+    }
+    final cleanAssignee = assigneeMembershipId.trim();
+    if (cleanAssignee.isEmpty) {
+      _lastError = 'Pilih petugas relawan terlebih dahulu.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'task_id': task.id,
+      'assignee_membership_id': cleanAssignee,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    };
+    return _runAdmin(
+      action: 'REASSIGN_TASK',
+      logicalKey: jsonEncode(['REASSIGN_TASK', task.version, payload]),
+      expectedVersion: task.version,
+      payload: payload,
+      fallbackError: 'Gagal mengalihkan petugas tugas.',
+    );
+  }
+
+  /// WBS 3.02: Explicit online coordinator resolution or cancellation of a help
+  /// request with CAS expectedVersion and audit reason (UI25, FR08).
+  Future<AdminResult?> resolveHelpRequest({
+    required HelpRequestView request,
+    required String status,
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      _lastError =
+          'Alasan penyelesaian atau pembatalan wajib diisi (1-240 karakter).';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'request_id': request.id,
+      'status': status,
+      'reason': cleanReason,
+      'mode': activeAppMode.wireName,
+    };
+    return _runAdmin(
+      action: 'RESOLVE_REQUEST',
+      logicalKey: jsonEncode(['RESOLVE_REQUEST', request.version, payload]),
+      expectedVersion: request.version,
+      payload: payload,
+      fallbackError: 'Gagal memperbarui status permintaan bantuan.',
+    );
+  }
+
+  /// WBS 3.02: Explicit online coordinator review of a field task withrecorded
+  /// outcome (UI25). Resolving any linked request remains opt-in.
+  Future<AdminResult?> reviewTaskOutcome({
+    required TaskView task,
+    bool resolveRequest = false,
+    String? reason,
+  }) async {
+    if (task.status != 'OUTCOME_RECORDED') {
+      _lastError =
+          'Hanya tugas yang sudah memiliki laporan hasil yang dapat ditinjau.';
+      notifyListeners();
+      return null;
+    }
+    final payload = <String, dynamic>{
+      'task_id': task.id,
+      'resolve_request': resolveRequest,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'mode': activeAppMode.wireName,
+    };
+    return _runAdmin(
+      action: 'REVIEW_TASK',
+      logicalKey: jsonEncode(['REVIEW_TASK', task.version, payload]),
+      expectedVersion: task.version,
+      payload: payload,
+      fallbackError: 'Gagal meninjau hasil tugas.',
+    );
   }
 
   /// WBS 3.19 / UI53: Submits an authenticated road condition observation.

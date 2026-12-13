@@ -92,6 +92,13 @@ class FakeJagaRepository implements JagaRepository {
   static const _relawanAssignedHouseholdId =
       '10000000-0000-4000-8000-000000000508';
   static const _poskoGrantedSiteId = '10000000-0000-4000-8000-000000000301';
+  static const _rt1VolunteerMembershipId =
+      '10000000-0000-4000-8000-000000000016';
+  static const _relawanMembershipId = '10000000-0000-4000-8000-000000000014';
+
+  static final RegExp _uuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
 
   /// Strict unpadded base64url pattern matching `contracts/qr.schema.json`.
   static final RegExp _strictB64UrlNoPad = RegExp(r'^[A-Za-z0-9_-]+$');
@@ -867,7 +874,12 @@ class FakeJagaRepository implements JagaRepository {
           ? (_activeCycle?.confirmedHouseholdCount ?? 0)
           : scopedHh.where((h) => h.acknowledgedCurrentCycle).length,
       openHelpRequests: _scopedHelpRequests()
-          .where((r) => !r.isLocalPending && r.status != 'RESOLVED')
+          .where(
+            (r) =>
+                !r.isLocalPending &&
+                r.status != 'RESOLVED' &&
+                r.status != 'CANCELLED',
+          )
           .length,
       activeTasks: _scopedTasks(const TaskFilter(onlyAssignedToMe: false))
           .where((t) => t.status == 'ASSIGNED' || t.status == 'IN_PROGRESS')
@@ -929,11 +941,7 @@ class FakeJagaRepository implements JagaRepository {
     _householdsCtrl.add(_scopedHouseholds());
     _residentsCtrl.add(_scopedResidents());
     _accountsCtrl.add(_scopedManagedAccounts());
-    _tasksCtrl.add(
-      _canReadPrivateScope
-          ? List<TaskView>.unmodifiable(_tasks)
-          : const <TaskView>[],
-    );
+    _tasksCtrl.add(_scopedTasks(const TaskFilter(onlyAssignedToMe: false)));
     _requestsCtrl.add(_scopedHelpRequests());
     _dashboardCtrl.add(_buildDashboard());
     _syncCtrl.add(_buildSyncView());
@@ -1616,6 +1624,37 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  bool get supportsOnlineAdmin => true;
+
+  @override
+  bool get supportsTaskReassignment => true;
+
+  @override
+  List<VolunteerCandidateView> volunteerCandidates() {
+    if (!_session.isAuthenticated ||
+        _session.isPrivateScopeLocked ||
+        !_session.capabilities.contains('manage_roster')) {
+      return const <VolunteerCandidateView>[];
+    }
+    return <VolunteerCandidateView>[
+      if (_session.areaId == null || _session.areaId == _rt1AreaId)
+        const VolunteerCandidateView(
+          membershipId: _rt1VolunteerMembershipId,
+          displayLabel: 'Relawan Lapangan RT 01',
+          areaLabel: 'RT 01, Desa Tanjungreka',
+          areaId: _rt1AreaId,
+        ),
+      if (_session.areaId == null || _session.areaId == _rt2AreaId)
+        const VolunteerCandidateView(
+          membershipId: _relawanMembershipId,
+          displayLabel: 'Relawan Lapangan RT 02',
+          areaLabel: 'RT 02, Desa Tanjungreka',
+          areaId: _rt2AreaId,
+        ),
+    ];
+  }
+
+  @override
   bool get supportsRosterAccountAdmin => true;
 
   @override
@@ -1630,7 +1669,9 @@ class FakeJagaRepository implements JagaRepository {
         'AMEND_TARGETS' => 'manage_operation',
         'MANAGE_ROSTER' ||
         'ASSIGN_TASK' ||
+        'REASSIGN_TASK' ||
         'RESOLVE_REQUEST' ||
+        'REVIEW_TASK' ||
         'CREATE_AREA' ||
         'CREATE_HOUSEHOLD' ||
         'DEACTIVATE_HOUSEHOLD' ||
@@ -1661,6 +1702,14 @@ class FakeJagaRepository implements JagaRepository {
 
       late final AdminResult result;
       switch (command.action) {
+        case 'ASSIGN_TASK':
+          result = _handleAssignTaskAdmin(command);
+        case 'REASSIGN_TASK':
+          result = _handleReassignTaskAdmin(command);
+        case 'RESOLVE_REQUEST':
+          result = _handleResolveRequestAdmin(command);
+        case 'REVIEW_TASK':
+          result = _handleReviewTaskAdmin(command);
         case 'CREATE_AREA':
           result = _handleCreateAreaAdmin(command);
         case 'CREATE_HOUSEHOLD':
@@ -1694,6 +1743,174 @@ class FakeJagaRepository implements JagaRepository {
     },
   );
 
+  AdminResult _handleAssignTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    if (p.containsKey('subject_id') ||
+        p.containsKey('subject_label') ||
+        p.containsKey('task_id') ||
+        p.containsKey('reason')) {
+      throw AppFailure.validation(
+        code: 'INVALID_TASK_CONTRACT',
+        userMessage:
+            'Payload penugasan harus mengikuti kontrak CreateTaskRequest.',
+      );
+    }
+    final kind = (p['kind'] as String? ?? '').trim().toUpperCase();
+    if (!const {'ASSISTANCE', 'OUTREACH', 'EVAC_SUPPORT'}.contains(kind)) {
+      throw AppFailure.validation(
+        code: 'INVALID_TASK_KIND',
+        userMessage:
+            'Jenis tugas harus pendampingan, kunjungan, atau dukungan evakuasi.',
+      );
+    }
+    final requestId = (p['request_id'] as String?)?.trim();
+    if (kind == 'ASSISTANCE' && (requestId == null || requestId.isEmpty)) {
+      throw AppFailure.validation(
+        code: 'REQUEST_ID_REQUIRED',
+        userMessage: 'Penugasan bantuan wajib terhubung ke permintaan bantuan.',
+      );
+    }
+    if (kind != 'ASSISTANCE' && requestId != null && requestId.isNotEmpty) {
+      throw AppFailure.validation(
+        code: 'UNEXPECTED_REQUEST_ID',
+        userMessage:
+            'Penugasan kunjungan proaktif tidak memakai permintaan bantuan.',
+      );
+    }
+    final assigneeId = (p['assignee_membership_id'] as String?)?.trim() ?? '';
+    if (assigneeId.isEmpty || !_uuidRegex.hasMatch(assigneeId)) {
+      throw AppFailure.validation(
+        code: 'ASSIGNEE_UUID_REQUIRED',
+        userMessage: 'ID keanggotaan relawan harus berupa UUID yang sah.',
+      );
+    }
+    final subjectKind = (p['subject_kind'] as String? ?? '')
+        .trim()
+        .toLowerCase();
+    final householdId = (p['household_id'] as String?)?.trim();
+    final residentId = (p['resident_id'] as String?)?.trim();
+    late final String subjectId;
+    late final String subjectLabel;
+    if (subjectKind == 'household') {
+      if (householdId == null ||
+          householdId.isEmpty ||
+          (residentId != null && residentId.isNotEmpty)) {
+        throw AppFailure.validation(
+          code: 'INVALID_SUBJECT',
+          userMessage: 'Subjek keluarga wajib menyertakan household_id saja.',
+        );
+      }
+      final hh = _scopedHouseholds()
+          .where((h) => h.id == householdId)
+          .firstOrNull;
+      if (hh == null) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Keluarga tujuan tidak ditemukan dalam cakupan.',
+        );
+      }
+      subjectId = hh.id;
+      subjectLabel = hh.localCode;
+    } else if (subjectKind == 'resident') {
+      if (residentId == null ||
+          residentId.isEmpty ||
+          (householdId != null && householdId.isNotEmpty)) {
+        throw AppFailure.validation(
+          code: 'INVALID_SUBJECT',
+          userMessage: 'Subjek individu wajib menyertakan resident_id saja.',
+        );
+      }
+      final res = _scopedResidents()
+          .where((r) => r.id == residentId)
+          .firstOrNull;
+      if (res == null) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Warga tujuan tidak ditemukan dalam cakupan.',
+        );
+      }
+      subjectId = res.id;
+      subjectLabel = res.displayName;
+    } else {
+      throw AppFailure.validation(
+        code: 'INVALID_SUBJECT',
+        userMessage: 'Subjek penugasan tidak valid.',
+      );
+    }
+
+    if (requestId != null && requestId.isNotEmpty) {
+      final rIdx = _helpRequests.indexWhere((r) => r.id == requestId);
+      if (rIdx == -1) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Permintaan bantuan tidak ditemukan.',
+        );
+      }
+      final req = _helpRequests[rIdx];
+      if (_session.role == UserRole.koordinatorRt &&
+          _areaIdForSubject(req.subjectKind, req.subjectId) !=
+              _session.areaId) {
+        throw AppFailure.forbidden(
+          code: 'OUT_OF_SCOPE',
+          userMessage:
+              'Tidak berwenang menugaskan permintaan bantuan dari wilayah RT lain.',
+        );
+      }
+      if (req.subjectKind != subjectKind || req.subjectId != subjectId) {
+        throw AppFailure.validation(
+          code: 'SUBJECT_MISMATCH',
+          userMessage:
+              'Target penugasan harus sama dengan subjek permintaan bantuan terkait.',
+        );
+      }
+      if (command.expectedVersion != null &&
+          req.version != command.expectedVersion) {
+        throw const AppFailure(
+          kind: AppFailureKind.conflict,
+          code: 'VERSION_CONFLICT',
+          userMessage: 'Status permintaan telah berubah.',
+        );
+      }
+      if (req.status == 'RESOLVED' || req.status == 'CANCELLED') {
+        throw AppFailure.validation(
+          code: 'REQUEST_CLOSED',
+          userMessage: 'Permintaan bantuan sudah ditutup.',
+        );
+      }
+      _helpRequests[rIdx] = HelpRequestView(
+        id: req.id,
+        subjectKind: req.subjectKind,
+        subjectId: req.subjectId,
+        subjectLabel: req.subjectLabel,
+        category: req.category,
+        status: 'ASSIGNED',
+        version: req.version + 1,
+        isLocalPending: false,
+      );
+    }
+
+    final newId = _uuid.v4();
+    _tasks.insert(
+      0,
+      TaskView(
+        id: newId,
+        kind: kind,
+        subjectKind: subjectKind,
+        subjectId: subjectId,
+        subjectLabel: subjectLabel,
+        status: 'ASSIGNED',
+        version: 1,
+        requestId: requestId?.isNotEmpty == true ? requestId : null,
+        assignedToMe: assigneeId == _relawanMembershipId,
+      ),
+    );
+    return AdminResult(
+      resourceId: newId,
+      version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
   AdminResult _handleCreateAreaAdmin(AdminCommand command) {
     if (_session.role != UserRole.koordinatorDesa || _session.areaId != null) {
       throw AppFailure.forbidden(
@@ -1723,6 +1940,68 @@ class FakeJagaRepository implements JagaRepository {
     return AdminResult(
       resourceId: areaId,
       version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleReassignTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    final taskId = (p['task_id'] as String?)?.trim() ?? '';
+    final assigneeId = (p['assignee_membership_id'] as String?)?.trim() ?? '';
+    if (taskId.isEmpty) {
+      throw AppFailure.validation(
+        code: 'TASK_ID_REQUIRED',
+        userMessage: 'Tugas tujuan tidak ditemukan.',
+      );
+    }
+    if (assigneeId.isEmpty || !_uuidRegex.hasMatch(assigneeId)) {
+      throw AppFailure.validation(
+        code: 'ASSIGNEE_UUID_REQUIRED',
+        userMessage: 'ID keanggotaan relawan harus berupa UUID yang sah.',
+      );
+    }
+    final tIdx = _tasks.indexWhere((t) => t.id == taskId);
+    if (tIdx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Tugas tidak ditemukan.',
+      );
+    }
+    final current = _tasks[tIdx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(current.subjectKind, current.subjectId) !=
+            _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang mengubah petugas tugas di wilayah RT lain.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        current.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage:
+            'Versi tugas berubah. Muat ulang sebelum menugaskan ulang.',
+      );
+    }
+    final nextVer = current.version + 1;
+    _tasks[tIdx] = TaskView(
+      id: current.id,
+      kind: current.kind,
+      subjectKind: current.subjectKind,
+      subjectId: current.subjectId,
+      subjectLabel: current.subjectLabel,
+      status: current.status,
+      version: nextVer,
+      requestId: current.requestId,
+      assignedToMe: assigneeId == _relawanMembershipId,
+      hasPendingLocalUpdate: current.hasPendingLocalUpdate,
+    );
+    return AdminResult(
+      resourceId: current.id,
+      version: nextVer,
       requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
     );
   }
@@ -1779,6 +2058,66 @@ class FakeJagaRepository implements JagaRepository {
     return AdminResult(
       resourceId: hhId,
       version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleResolveRequestAdmin(AdminCommand command) {
+    final p = command.payload;
+    final requestId = (p['request_id'] as String?)?.trim() ?? '';
+    final status = (p['status'] as String?)?.trim().toUpperCase() ?? '';
+    final reason = (p['reason'] as String?)?.trim() ?? '';
+    if (!const {'RESOLVED', 'CANCELLED'}.contains(status)) {
+      throw AppFailure.validation(
+        code: 'INVALID_STATUS',
+        userMessage: 'Status akhir harus selesai atau dibatalkan.',
+      );
+    }
+    if (reason.isEmpty || reason.length > 240) {
+      throw AppFailure.validation(
+        code: 'REASON_REQUIRED',
+        userMessage:
+            'Alasan penyelesaian atau pembatalan wajib diisi (1-240 karakter).',
+      );
+    }
+    final idx = _helpRequests.indexWhere((r) => r.id == requestId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Permintaan bantuan tidak ditemukan.',
+      );
+    }
+    final req = _helpRequests[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(req.subjectKind, req.subjectId) != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang menutup permintaan bantuan dari wilayah RT lain.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        req.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi permintaan telah berubah.',
+      );
+    }
+    final nextVer = req.version + 1;
+    _helpRequests[idx] = HelpRequestView(
+      id: req.id,
+      subjectKind: req.subjectKind,
+      subjectId: req.subjectId,
+      subjectLabel: req.subjectLabel,
+      category: req.category,
+      status: status,
+      version: nextVer,
+      isLocalPending: false,
+    );
+    return AdminResult(
+      resourceId: req.id,
+      version: nextVer,
       requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
     );
   }
@@ -1849,6 +2188,76 @@ class FakeJagaRepository implements JagaRepository {
     );
     return AdminResult(
       resourceId: hh.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleReviewTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    final taskId = (p['task_id'] as String?)?.trim() ?? '';
+    final resolveRequest = p['resolve_request'] == true;
+    final idx = _tasks.indexWhere((t) => t.id == taskId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Tugas tidak ditemukan.',
+      );
+    }
+    final task = _tasks[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(task.subjectKind, task.subjectId) !=
+            _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Tidak berwenang meninjau tugas di wilayah RT lain.',
+      );
+    }
+    if (task.status != 'OUTCOME_RECORDED') {
+      throw AppFailure.validation(
+        code: 'TASK_NOT_READY_FOR_REVIEW',
+        userMessage: 'Hanya tugas dengan hasil tercatat yang dapat ditinjau.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        task.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi tugas berubah. Muat ulang sebelum meninjau.',
+      );
+    }
+    final nextVer = task.version + 1;
+    _tasks[idx] = TaskView(
+      id: task.id,
+      kind: task.kind,
+      subjectKind: task.subjectKind,
+      subjectId: task.subjectId,
+      subjectLabel: task.subjectLabel,
+      status: 'REVIEWED',
+      version: nextVer,
+      requestId: task.requestId,
+      assignedToMe: task.assignedToMe,
+      hasPendingLocalUpdate: false,
+    );
+    if (resolveRequest && task.requestId != null) {
+      final rIdx = _helpRequests.indexWhere((r) => r.id == task.requestId);
+      if (rIdx != -1) {
+        final req = _helpRequests[rIdx];
+        _helpRequests[rIdx] = HelpRequestView(
+          id: req.id,
+          subjectKind: req.subjectKind,
+          subjectId: req.subjectId,
+          subjectLabel: req.subjectLabel,
+          category: req.category,
+          status: 'RESOLVED',
+          version: req.version + 1,
+          isLocalPending: false,
+        );
+      }
+    }
+    return AdminResult(
+      resourceId: task.id,
       version: nextVer,
       requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
     );

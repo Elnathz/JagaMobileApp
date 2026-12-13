@@ -202,6 +202,20 @@ class TaskView {
   final bool hasPendingLocalUpdate;
 }
 
+class VolunteerCandidateView {
+  const VolunteerCandidateView({
+    required this.membershipId,
+    required this.displayLabel,
+    required this.areaLabel,
+    this.areaId,
+  });
+
+  final String membershipId;
+  final String displayLabel;
+  final String areaLabel;
+  final String? areaId;
+}
+
 class HelpRequestView {
   const HelpRequestView({
     required this.id,
