@@ -1,8 +1,9 @@
+import '../errors/app_failure.dart';
 import 'session_models.dart';
 
 /// Community disaster lifecycle phase managed exclusively with explicit official
-/// authority reference (FR39 / WBS 3.20 / UI56). Never inferred automatically
-/// from MAGMA status or operation closure.
+/// authority reference (FR39 / WBS 3.20 / WBS 3.21 / UI56). Never inferred
+/// automatically from MAGMA status or operation closure.
 enum DisasterPhase {
   preparedness('PREPAREDNESS', 'Kesiapsiagaan'),
   response('RESPONSE', 'Tanggap darurat'),
@@ -19,6 +20,13 @@ enum DisasterPhase {
     'RECOVERY' => DisasterPhase.recovery,
     _ => DisasterPhase.preparedness,
   };
+
+  static DisasterPhase fromWireStrict(String raw) {
+    for (final value in values) {
+      if (value.wireName == raw) return value;
+    }
+    throw AppFailure.malformedPayload();
+  }
 }
 
 enum RecoveryCaseStatus {
@@ -42,6 +50,13 @@ enum RecoveryCaseStatus {
         'CLOSED' => RecoveryCaseStatus.closed,
         _ => RecoveryCaseStatus.open,
       };
+
+  static RecoveryCaseStatus fromWireStrict(String raw) {
+    for (final value in values) {
+      if (value.wireName == raw) return value;
+    }
+    throw AppFailure.malformedPayload();
+  }
 }
 
 enum RecoveryCaseAction {
@@ -62,7 +77,7 @@ class LifecyclePhaseView {
   const LifecyclePhaseView({
     required this.communityId,
     required this.mode,
-    required this.dataMode,
+    this.dataMode = DataMode.fixture,
     required this.phase,
     required this.version,
     this.authorityRef,
@@ -90,11 +105,11 @@ class RecoveryCaseView {
   const RecoveryCaseView({
     required this.caseId,
     required this.mode,
-    required this.dataMode,
+    this.dataMode = DataMode.fixture,
     required this.sourceOperationId,
     required this.subjectKind,
     required this.subjectRef,
-    required this.subjectLabel,
+    this.subjectLabel = '',
     required this.category,
     required this.status,
     required this.version,
@@ -186,7 +201,7 @@ class OperationEvaluationView {
   const OperationEvaluationView({
     required this.operationId,
     required this.mode,
-    required this.dataMode,
+    this.dataMode = DataMode.fixture,
     required this.operationStatus,
     required this.smallCellSuppressed,
     required this.externalView,
@@ -248,7 +263,7 @@ class OperationEvaluationView {
 
 class TransitionPhaseCommand {
   const TransitionPhaseCommand({
-    required this.idempotencyKey,
+    this.idempotencyKey = '',
     required this.mode,
     required this.phase,
     required this.authorityRef,
@@ -272,7 +287,7 @@ class TransitionPhaseCommand {
 
 class CreateRecoveryCaseCommand {
   const CreateRecoveryCaseCommand({
-    required this.idempotencyKey,
+    this.idempotencyKey = '',
     required this.mode,
     required this.sourceOperationId,
     required this.subjectKind,
@@ -298,8 +313,8 @@ class CreateRecoveryCaseCommand {
 
 class RecoveryCaseActionCommand {
   const RecoveryCaseActionCommand({
+    this.idempotencyKey = '',
     required this.caseId,
-    required this.idempotencyKey,
     required this.mode,
     required this.expectedVersion,
     required this.action,
@@ -318,4 +333,18 @@ class RecoveryCaseActionCommand {
   final String reason;
   final String? evidenceRef;
   final DateTime? nextReviewAtUtc;
+}
+
+class CreateOperationEvaluationCommand {
+  const CreateOperationEvaluationCommand({
+    required this.mode,
+    required this.operationId,
+    this.notes,
+    this.externalSuppressed = false,
+  });
+
+  final AppMode mode;
+  final String operationId;
+  final String? notes;
+  final bool externalSuppressed;
 }

@@ -1,4 +1,7 @@
-use std::{fmt, net::SocketAddr};
+use std::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+};
 
 use uuid::Uuid;
 
@@ -62,6 +65,7 @@ impl fmt::Debug for LiveMagmaConfig {
 #[derive(Clone)]
 pub struct Config {
     pub bind_addr: SocketAddr,
+    pub trusted_proxy_ip: Option<IpAddr>,
     pub database_url: String,
     pub magma_mode: MagmaMode,
     pub live_magma: Option<LiveMagmaConfig>,
@@ -120,6 +124,16 @@ impl Config {
             .map_err(|e| ConfigError::InvalidBindAddr(bind_raw, e))?;
 
         let database_url = lookup("DATABASE_URL").ok_or(ConfigError::MissingEnv("DATABASE_URL"))?;
+        let trusted_proxy_ip = lookup("TRUSTED_PROXY_IP")
+            .map(|value| {
+                value.parse::<IpAddr>().map_err(|_| {
+                    ConfigError::InvalidValue(
+                        "TRUSTED_PROXY_IP",
+                        "must be a single IP address".to_string(),
+                    )
+                })
+            })
+            .transpose()?;
 
         let mode_raw = lookup("MAGMA_MODE").unwrap_or_else(|| "fixture".to_string());
         let magma_mode = match mode_raw.trim().to_ascii_lowercase().as_str() {
@@ -165,6 +179,7 @@ impl Config {
 
         Ok(Self {
             bind_addr,
+            trusted_proxy_ip,
             database_url,
             magma_mode,
             live_magma,

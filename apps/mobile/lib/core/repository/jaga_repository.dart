@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../errors/app_result.dart';
 import '../models/models.dart';
 
@@ -79,6 +81,9 @@ abstract interface class JagaRepository {
   Future<AppResult<EventLocalReceipt>> enqueueContingencyObservation(
     ContingencyObservationCommand command,
   );
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  );
 
   // --- Online-Only Admin Mutations ---
   bool get supportsOnlineAdmin;
@@ -119,17 +124,25 @@ abstract interface class JagaRepository {
     AckHandoverCommand command,
   );
 
-  // --- Lifecycle, Recovery & Operation Evaluation (v0.6 / WBS 3.20 / UI56-60) ---
+  // --- Lifecycle, Recovery & Operation Evaluation (v0.6 / WBS 3.20 & 3.21 / FR39–41) ---
   bool get supportsRecoveryLifecycle => false;
+  bool get supportsRecovery => supportsRecoveryLifecycle;
   Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode);
   Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode);
   Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
     String caseId,
     AppMode mode,
   );
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
+    String caseId,
+  );
   Stream<OperationEvaluationView?> watchOperationEvaluation(
     AppMode mode, {
     bool externalView = false,
+  });
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
   });
   Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
     TransitionPhaseCommand command,
@@ -145,6 +158,9 @@ abstract interface class JagaRepository {
     String? notes,
     bool externalView = false,
   });
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  );
 
   // --- Coordinator Governance, Visitors, Follow-ups & Contingency (WBS 3.13) ---
   bool get supportsGovernance => false;
@@ -159,6 +175,32 @@ abstract interface class JagaRepository {
   Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
     MapContingencyCommand command,
   );
+
+  // --- Coordinator Aggregate Reporting & CSV Import (WBS 4.06 / 4.10) ---
+  bool get supportsReporting => false;
+  Future<AppResult<AggregateExportView>> fetchAggregateExport({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  });
+  Future<AppResult<String>> exportAggregateCsv({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  });
+  Future<AppResult<CsvImportPreviewView>> previewCsvImport({
+    required String csvContent,
+    AppMode mode = AppMode.operational,
+  });
+  Future<AppResult<CsvImportCommitResult>> commitCsvImport({
+    required String csvContent,
+    required String idempotencyKey,
+    AppMode mode = AppMode.operational,
+  });
+
+  // --- Map & Geohazard KRB Proxy ---
+  String? get krbWmsProxyBaseUrl;
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  });
 
   void dispose();
 }

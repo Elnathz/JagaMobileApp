@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -159,6 +160,9 @@ class AppController extends ChangeNotifier {
   String? _lastRouteDestinationSiteId;
   RoadTravelProfile _lastRouteProfile = RoadTravelProfile.walk;
   bool _disposed = false;
+  AggregateExportView? _aggregateExport;
+  CsvImportPreviewView? _csvPreview;
+  CsvImportCommitResult? _lastCsvCommit;
   StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
   StreamSubscription<List<RoadReportView>>? _roadReportsSub;
   AppMode? _boundRoadMode;
@@ -243,11 +247,26 @@ class AppController extends ChangeNotifier {
   CorridorRouteView? get activeRoute => _activeRoute;
   bool get routeInvalidated => _routeInvalidated;
   bool get isCalculatingRoute => _isCalculatingRoute;
+  bool get routeExpired =>
+      _activeRoute != null && _activeRoute!.isExpiredAt(DateTime.now().toUtc());
   bool get hasDisplayableRoute {
     final route = _activeRoute;
     final graph = _roadGraph;
     if (route == null || graph == null || _routeInvalidated) return false;
     return route.canDisplayPolylineFor(graph);
+  }
+
+  /// Marks an active corridor route as invalidated when its `validUntilUtc`
+  /// has elapsed (e.g., offline staleness check on resume/sync) (WBS 3.17).
+  bool checkActiveRouteFreshness({DateTime? nowUtc}) {
+    final route = _activeRoute;
+    if (route == null || _routeInvalidated) return false;
+    if (route.isExpiredAt(nowUtc ?? DateTime.now().toUtc())) {
+      _routeInvalidated = true;
+      notifyListeners();
+      return true;
+    }
+    return false;
   }
 
   String? get lastFailureCode => _lastFailureCode;
@@ -277,6 +296,11 @@ class AppController extends ChangeNotifier {
       !isPrivateScopeLocked &&
       (_session.role == UserRole.koordinatorDesa ||
           _session.role == UserRole.koordinatorRt);
+  bool get canManageAggregateReporting =>
+      repository.supportsReporting && canManageGovernance && !isDrillMode;
+  AggregateExportView? get aggregateExport => _aggregateExport;
+  CsvImportPreviewView? get csvPreview => _csvPreview;
+  CsvImportCommitResult? get lastCsvCommit => _lastCsvCommit;
   bool get canMatchVisitors =>
       !isPrivateScopeLocked &&
       (_session.role == UserRole.koordinatorDesa ||
@@ -464,6 +488,12 @@ class AppController extends ChangeNotifier {
   bool get supportsOnlineAdmin => repository.supportsOnlineAdmin;
 
   bool get supportsTaskReassignment => repository.supportsTaskReassignment;
+
+  String? get krbWmsProxyBaseUrl => repository.krbWmsProxyBaseUrl;
+
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) => repository.fetchKrbLegendGraphic(layer: layer);
 
   List<VolunteerCandidateView> get volunteerCandidates =>
       repository.volunteerCandidates();
@@ -882,6 +912,9 @@ class AppController extends ChangeNotifier {
           _visitors = const <VisitorView>[];
           _followups = const <FollowupCaseView>[];
           _contingencyJournals = const <ContingencyJournalView>[];
+          _aggregateExport = null;
+          _csvPreview = null;
+          _lastCsvCommit = null;
           _boundGovernanceKey = null;
           _boundOutboxReceiptsKey = null;
           return true;
@@ -2996,6 +3029,72 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.12: Records a minimal unidentified shelter visitor observation
+  /// offline into the signed outbox tied to an active operation or journal.
+  Future<EventLocalReceipt?> recordVisitorObservation({
+    required String siteId,
+    required String observationCode,
+    String? visitorId,
+    String? operationId,
+    String? journalId,
+  }) async {
+    if (!canRecordContingencyObservation) {
+      _lastError = 'Peran ini tidak dapat mencatat pengunjung posko sementara.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final cleanCode = observationCode.trim();
+    if (cleanCode.isEmpty ||
+        cleanCode.length > 32 ||
+        siteId.trim().isEmpty ||
+        ((operationId == null || operationId.trim().isEmpty) &&
+            (journalId == null || journalId.trim().isEmpty))) {
+      _lastError = 'Lengkapi posko, rujukan operasi/jurnal, dan kode catatan.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueVisitorObservation(
+        VisitorObservationCommand(
+          visitorId: (visitorId != null && visitorId.trim().isNotEmpty)
+              ? visitorId.trim()
+              : _roadUuid.v4(),
+          siteId: siteId.trim(),
+          observationCode: cleanCode,
+          operationId: operationId?.trim(),
+          journalId: journalId?.trim(),
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _upsertRecentReceipt(receipt);
+          return receipt;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan catatan pengunjung ke perangkat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   /// WBS 3.13 (`UI44`): Records a provisional contingency observation offline
   /// into the local outbox without activating a formal operation automatically.
   Future<EventLocalReceipt?> recordContingencyObservation({
@@ -3239,6 +3338,200 @@ class AppController extends ChangeNotifier {
       _isBusy = false;
       notifyListeners();
     }
+  }
+
+  /// WBS 4.06 (`UI49`): Loads scoped aggregate counts with small-cell suppression.
+  Future<AggregateExportView?> loadAggregateExport({
+    int minCellSize = 5,
+  }) async {
+    if (!canManageAggregateReporting) {
+      _lastError = isDrillMode
+          ? 'Laporan agregat hanya tersedia pada mode operasi utama.'
+          : 'Hanya koordinator yang dapat melihat laporan agregat.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.fetchAggregateExport(
+        mode: AppMode.operational,
+        minCellSize: minCellSize,
+      );
+      switch (result) {
+        case AppSuccess<AggregateExportView>(data: final export):
+          _aggregateExport = export;
+          return export;
+        case AppError<AggregateExportView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal memuat ringkasan agregat wilayah.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 4.06: Fetches backend CSV (with `<5` suppression and formula escaping).
+  Future<String?> exportAggregateCsvText({int minCellSize = 5}) async {
+    if (!canManageAggregateReporting) {
+      _lastError =
+          'Ekspor CSV agregat hanya tersedia untuk koordinator pada mode operasi utama.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.exportAggregateCsv(
+        mode: AppMode.operational,
+        minCellSize: minCellSize,
+      );
+      switch (result) {
+        case AppSuccess<String>(data: final csv):
+          return csv;
+        case AppError<String>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal membuat berkas CSV agregat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 4.06: Previews and validates pasted CSV rows without mutating registry.
+  Future<CsvImportPreviewView?> previewRosterCsv(String csvContent) async {
+    if (!canManageAggregateReporting) {
+      _lastError = isDrillMode
+          ? 'Impor data warga hanya tersedia pada mode operasi utama.'
+          : 'Hanya koordinator yang dapat memeriksa impor CSV.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    if (csvContent.trim().isEmpty) {
+      _lastError = 'Tempel teks CSV terlebih dahulu sebelum memeriksa data.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    _lastCsvCommit = null;
+    notifyListeners();
+    try {
+      final result = await repository.previewCsvImport(
+        csvContent: csvContent,
+        mode: AppMode.operational,
+      );
+      switch (result) {
+        case AppSuccess<CsvImportPreviewView>(data: final preview):
+          _csvPreview = preview;
+          return preview;
+        case AppError<CsvImportPreviewView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal memeriksa isi teks CSV.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 4.06: Commits previously validated CSV rows idempotently.
+  Future<CsvImportCommitResult?> commitRosterCsv({
+    required String csvContent,
+    required String idempotencyKey,
+  }) async {
+    if (!canManageAggregateReporting) {
+      _lastError =
+          'Impor data warga hanya tersedia untuk koordinator pada mode operasi utama.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final preview = _csvPreview;
+    if (preview == null || !preview.canCommit) {
+      _lastError =
+          'Periksa CSV terlebih dahulu dan pastikan tidak ada baris tidak valid.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.commitCsvImport(
+        csvContent: csvContent,
+        idempotencyKey: idempotencyKey,
+        mode: AppMode.operational,
+      );
+      switch (result) {
+        case AppSuccess<CsvImportCommitResult>(data: final commit):
+          _lastCsvCommit = commit;
+          _csvPreview = null;
+          await repository.bootstrap(mode: activeAppMode);
+          return commit;
+        case AppError<CsvImportCommitResult>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan impor data CSV.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void clearCsvPreview() {
+    _csvPreview = null;
+    _lastCsvCommit = null;
+    notifyListeners();
   }
 
   @override

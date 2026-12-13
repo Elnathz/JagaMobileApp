@@ -583,7 +583,7 @@ class _CoordinatorAssignSheetState extends State<_CoordinatorAssignSheet> {
                 const SizedBox(height: 4),
                 Text(
                   isReassign
-                      ? 'Pengalihan petugas hanya berjalan di simulasi lokal sampai endpoint reassignment tersedia di server.'
+                      ? 'Pengalihan petugas langsung belum tersedia di server saat ini.'
                       : 'Penugasan dilakukan online dan tidak mengirim relawan ke zona bahaya secara otomatis.',
                   style: tt.bodySmall?.copyWith(color: c.textSecondary),
                 ),

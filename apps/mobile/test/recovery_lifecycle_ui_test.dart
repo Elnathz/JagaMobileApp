@@ -292,7 +292,7 @@ void main() {
         expect(
           history.map((e) => e.action).toList(),
           containsAll(<String>[
-            'CREATE',
+            'CREATED',
             'PROGRESS',
             'RESOLVE',
             'CLOSE',
@@ -591,10 +591,10 @@ void main() {
         final httpCtrl = AppController(repository: httpRepo);
         addTearDown(httpCtrl.dispose);
 
-        expect(httpCtrl.supportsRecoveryLifecycle, isFalse);
+        expect(httpCtrl.supportsRecoveryLifecycle, isTrue);
         final denied = await httpRepo.transitionLifecyclePhase(
           TransitionPhaseCommand(
-            idempotencyKey: 'http-unsupported',
+            idempotencyKey: 'http-unauthenticated',
             mode: AppMode.operational,
             phase: DisasterPhase.recovery,
             authorityRef: 'SK-1',
@@ -603,7 +603,7 @@ void main() {
             reason: 'Uji fail-closed',
           ),
         );
-        expect(denied.failureOrNull?.code, 'ENDPOINT_UNAVAILABLE');
+        expect(denied.failureOrNull?.kind, AppFailureKind.unauthorized);
 
         await tester.pumpWidget(
           _wrap(builder: (_) => RecoveryLifecycleScreen(controller: httpCtrl)),

@@ -905,7 +905,7 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                 decoration: const InputDecoration(
                   labelText: 'Catatan lokasi (opsional)',
                   hintText:
-                      'Contoh: longsor menutup separuh badan jalan dekat tikungan',
+                      'Misalnya: longsor menutup separuh badan jalan dekat tikungan',
                 ),
               ),
               if (_formError != null) ...[
@@ -1104,7 +1104,7 @@ class _VerifyRoadReportSheetState extends State<_VerifyRoadReportSheet> {
                 decoration: const InputDecoration(
                   labelText: 'Alasan verifikasi (wajib)',
                   hintText:
-                      'Contoh: tim lapangan mengonfirmasi longsor menutup badan jalan',
+                      'Misalnya: tim lapangan mengonfirmasi longsor menutup badan jalan',
                 ),
               ),
               const SizedBox(height: 8),

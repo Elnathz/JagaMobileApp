@@ -60,6 +60,7 @@ use crate::{
         sites::{create_site, get_site_occupancy, list_public_sites, list_sites, patch_site},
         sync::{pull_sync_changes, submit_sync_events},
         sync_pull::{get_bootstrap, pull_sync_projections},
+        wms::proxy_geohazard_wms,
     },
     app_state::AppState,
 };
@@ -219,6 +220,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/public/sites", get(list_public_sites))
         .route("/api/v1/public/guides", get(list_public_guides))
+        .route(
+            "/api/v1/public/geohazard/map-layer/wms",
+            get(proxy_geohazard_wms),
+        )
         .merge(admin_auth_routes)
         .merge(csv_import_routes)
         .merge(sync_event_routes)
@@ -283,5 +288,121 @@ mod tests {
             .expect("response");
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn wms_proxy_rejects_unlisted_layer_caches_png_and_handles_unreachable_upstream() {
+        use http_body_util::BodyExt;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let upstream_calls_srv = upstream_calls.clone();
+        let mock_upstream = Router::new().route(
+            "/wms",
+            get(move || {
+                let calls = upstream_calls_srv.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let mut png_bytes = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+                    png_bytes.extend_from_slice(b"FAKEPNGTILE");
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "image/png")],
+                        png_bytes,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock wms upstream");
+        let addr = listener.local_addr().expect("local addr");
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, mock_upstream).await.unwrap();
+        });
+
+        let app =
+            build_router(lazy_test_state().with_wms_upstream_url(format!("http://{addr}/wms")));
+
+        // 1. Unlisted layer rejected 422
+        let invalid = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/geohazard/map-layer/wms?service=WMS&request=GetMap&version=1.1.1&format=image/png&srs=EPSG:3857&layers=evil:layer&width=256&height=256&bbox=11000000,-800000,12000000,-700000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. Approved GetMap cached across repeated identical calls
+        let valid_uri = "/api/v1/public/geohazard/map-layer/wms?service=WMS&request=GetMap&version=1.1.1&tiled=true&format=image/png&transparent=true&srs=EPSG:3857&layers=pmbgi:KRB_GA_2023_KSP&width=256&height=256&bbox=11000000,-800000,12000000,-700000";
+        let resp1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(valid_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        assert_eq!(
+            resp1
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=3600")
+        );
+        let body1 = resp1.into_body().collect().await.unwrap().to_bytes();
+        assert!(body1.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let resp2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(valid_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        // 3. GetLegendGraphic proxied & cached cleanly
+        let legend_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/public/geohazard/map-layer/wms?service=WMS&request=GetLegendGraphic&version=1.1.1&format=image/png&layer=pmbgi:KRB_GA_2023_KSP")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(legend_resp.status(), StatusCode::OK);
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 2);
+
+        srv.abort();
+
+        // 4. Closed/unreachable upstream fails closed with 503
+        let offline_app =
+            build_router(lazy_test_state().with_wms_upstream_url(format!("http://{addr}/wms")));
+        let err_resp = offline_app
+            .oneshot(
+                Request::builder()
+                    .uri(valid_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(err_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

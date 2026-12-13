@@ -296,7 +296,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('SIMULASI LATIHAN'), findsWidgets);
+        expect(find.textContaining('Mode latihan'), findsWidgets);
 
         await tester.tap(find.text('Operasi'));
         await tester.pumpAndSettle();

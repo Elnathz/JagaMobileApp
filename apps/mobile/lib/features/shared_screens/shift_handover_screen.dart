@@ -227,7 +227,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                               ? 'Catatan perangkat hilang & langkah cabut akses'
                               : 'Catatan serah terima tugas dan warga',
                           hintText:
-                              'Contoh: 2 permintaan belum selesai, lanjutkan cek posko timur.',
+                              'Misalnya: 2 permintaan belum selesai, lanjutkan cek posko timur.',
                         ),
                       ),
                       if (_feedback != null) ...[

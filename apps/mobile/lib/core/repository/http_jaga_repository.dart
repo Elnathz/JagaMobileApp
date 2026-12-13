@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../database/jaga_database.dart';
 import '../database/public_cache.dart';
@@ -14,12 +15,15 @@ import '../network/governance_api.dart';
 import '../network/handovers_api.dart';
 import '../network/inbox_api.dart';
 import '../network/public_api.dart';
+import '../network/recovery_api.dart';
+import '../network/reporting_api.dart';
 import '../network/road_reports_api.dart';
 import '../network/sync_api.dart';
 import '../network/wire_json.dart';
 import '../realtime/realtime_controller.dart';
 import '../realtime/realtime_notifier.dart';
 import '../realtime/sse_transport.dart';
+import '../security/device_clock_guard.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'http_outbox.dart';
@@ -55,10 +59,13 @@ class HttpJagaRepository implements JagaRepository {
     AuthApi? authApi,
     GovernanceApi? governanceApi,
     HandoversApi? handoversApi,
+    RecoveryApi? recoveryApi,
+    ReportingApi? reportingApi,
     SseTransport? realtimeTransport,
     bool initialForeground = false,
     String? publicCommunity,
-  }) : _api = PublicApi(client),
+  }) : _client = client,
+       _api = PublicApi(client),
        _cache = PublicCache(database),
        _syncApi = SyncApi(client),
        _outbox = HttpOutbox(database),
@@ -70,6 +77,8 @@ class HttpJagaRepository implements JagaRepository {
        _roadReportsApi = roadReportsApi ?? RoadReportsApi(client),
        _governanceApi = governanceApi ?? GovernanceApi(client),
        _handoversApi = handoversApi ?? HandoversApi(client),
+       _recoveryApi = recoveryApi ?? RecoveryApi(client),
+       _reportingApi = reportingApi ?? ReportingApi(client),
        _authApi = authApi ?? AuthApi(client),
        _publicCommunity = publicCommunity?.trim().isEmpty == true
            ? null
@@ -79,6 +88,7 @@ class HttpJagaRepository implements JagaRepository {
            AuthSessionClient(
              api: authApi ?? AuthApi(client),
              store: SessionStore(FlutterSecureSecretStore()),
+             clockGuard: DeviceClockGuard(FlutterSecureSecretStore()),
            ) {
     _projectionReader = ScopedProjectionReader(database, _scopedCache);
     _realtime = RealtimeController(
@@ -112,6 +122,7 @@ class HttpJagaRepository implements JagaRepository {
     );
   }
 
+  final ApiClient _client;
   final PublicApi _api;
   final PublicCache _cache;
   final AuthSessionClient _sessionClient;
@@ -124,6 +135,8 @@ class HttpJagaRepository implements JagaRepository {
   final RoadReportsApi _roadReportsApi;
   final GovernanceApi _governanceApi;
   final HandoversApi _handoversApi;
+  final RecoveryApi _recoveryApi;
+  final ReportingApi _reportingApi;
   late final RealtimeController _realtime;
   final String? _publicCommunity;
   int _sessionRevision = 0;
@@ -144,6 +157,7 @@ class HttpJagaRepository implements JagaRepository {
   final _roadReportsCtrl = StreamController<AppMode>.broadcast();
   final _governanceCtrl = StreamController<AppMode>.broadcast();
   final _handoverCtrl = StreamController<AppMode>.broadcast();
+  final _recoveryCtrl = StreamController<AppMode>.broadcast();
 
   SessionState _session = SessionState.guest();
   List<InboxItemView> _inbox = const <InboxItemView>[];
@@ -162,6 +176,10 @@ class HttpJagaRepository implements JagaRepository {
       <AppMode, List<ContingencyJournalView>>{};
   final Map<AppMode, List<HandoverRecordView>> _handovers =
       <AppMode, List<HandoverRecordView>>{};
+  final Map<AppMode, List<RecoveryCaseView>> _recoveryCases =
+      <AppMode, List<RecoveryCaseView>>{};
+  final Map<AppMode, LifecyclePhaseView> _lifecyclePhases =
+      <AppMode, LifecyclePhaseView>{};
   final Set<String> _lazyRefreshStarted = <String>{};
   SyncView _sync = const SyncView(
     isSyncing: false,
@@ -377,8 +395,107 @@ class HttpJagaRepository implements JagaRepository {
       ),
     );
     if (graph != null && !_disposed) {
-      _roadGraphs[mode] = graph;
+      await _cache.replaceRoadGraphSnapshot(
+        communityId: community,
+        graph: graph,
+        cachedAtUtc: DateTime.now().toUtc(),
+      );
+      if (!_disposed) {
+        _roadGraphs[mode] = graph;
+        _roadGraphCtrl.add(mode);
+      }
+    }
+  }
+
+  Future<void> _hydrateRoadGraphFromCache(AppMode mode) async {
+    if (_roadGraphs[mode] != null &&
+        _roadGraphs[mode]!.dataMode == _session.dataMode) {
+      return;
+    }
+    final cached = await _cache.readRoadGraphSnapshot(
+      mode: mode,
+      dataMode: _session.dataMode,
+    );
+    if (cached != null && !_disposed && _roadGraphs[mode] == null) {
+      _roadGraphs[mode] = cached;
       _roadGraphCtrl.add(mode);
+    }
+  }
+
+  Future<void> _flushRoadReportDrafts(SessionState session) async {
+    final accountId = session.accountId;
+    final communityId = session.communityId;
+    if (accountId == null || communityId == null) return;
+    final drafts = await _cache.listRoadReportDraftRows(
+      accountId: accountId,
+      communityId: communityId,
+      mode: session.appMode,
+      dataMode: session.dataMode,
+    );
+    if (drafts.isEmpty) return;
+
+    final labels = <String, String>{
+      if (_roadGraphs[session.appMode] != null)
+        for (final s in _roadGraphs[session.appMode]!.segments)
+          s.segmentId: s.label,
+    };
+
+    for (final row in drafts) {
+      final command = CreateRoadReportCommand(
+        idempotencyKey: row.draftId,
+        mode: session.appMode,
+        graphVersion: _roadGraphs[session.appMode]?.graphVersion ?? 1,
+        segmentId: row.segmentId,
+        category: RoadReportCategory.values.firstWhere(
+          (c) => c.wireName == row.category,
+          orElse: () => RoadReportCategory.other,
+        ),
+        direction: RoadDirection.values.firstWhere(
+          (d) => d.wireName == row.direction,
+          orElse: () => RoadDirection.twoWay,
+        ),
+        profile: RoadTravelProfile.values.firstWhere(
+          (p) => p.wireName == row.profile,
+          orElse: () => RoadTravelProfile.walk,
+        ),
+        observedAtUtc: row.observedAtUtc.toUtc(),
+        note: row.note,
+      );
+      try {
+        final created = await _withBearerRetry(
+          (token) => _roadReportsApi.submitRoadReport(
+            command: command,
+            accessToken: token,
+            expectedDataMode: session.dataMode,
+            expectedScopeEpoch: session.scopeEpoch,
+            segmentLabels: labels,
+          ),
+        );
+        await _cache.deleteRoadReportDraft(row.draftId);
+        final current = List<RoadReportView>.from(
+          _roadReports[session.appMode] ?? const <RoadReportView>[],
+        );
+        current.removeWhere((r) => r.reportId == created.reportId);
+        current.insert(0, created);
+        _roadReports[session.appMode] = List<RoadReportView>.unmodifiable(
+          current,
+        );
+        if (!_disposed) _roadReportsCtrl.add(session.appMode);
+      } on AppFailure catch (failure) {
+        if (failure.kind == AppFailureKind.offline ||
+            failure.kind == AppFailureKind.timeout ||
+            failure.kind == AppFailureKind.rateLimited) {
+          break;
+        }
+        await _cache.saveRoadReportDraft(
+          accountId: accountId,
+          communityId: communityId,
+          dataMode: session.dataMode,
+          command: command,
+          segmentLabel: row.segmentLabel,
+          lastErrorCode: failure.code,
+        );
+      }
     }
   }
 
@@ -873,6 +990,10 @@ class HttpJagaRepository implements JagaRepository {
           !session.isPrivateScopeLocked) {
         await _ignoreNotRouted(() => _refreshInboxFor(session.appMode));
         assertActive();
+        await _refreshRoadGraphFor(session.appMode, dataMode: session.dataMode);
+        assertActive();
+        await _flushRoadReportDrafts(session);
+        assertActive();
         await _refreshRoadReportsFor(session.appMode);
         assertActive();
         if (_canRelayQr(session.role)) {
@@ -902,6 +1023,8 @@ class HttpJagaRepository implements JagaRepository {
       final public = await publicRefresh;
       assertActive();
       if (public.failureOrNull case final failure?) throw failure;
+      await _refreshRoadGraphFor(session.appMode, dataMode: session.dataMode);
+      assertActive();
       final now = DateTime.now().toUtc();
       _emitSync(isSyncing: false, lastServerContactUtc: now);
       return SyncRunResult(
@@ -1075,11 +1198,14 @@ class HttpJagaRepository implements JagaRepository {
     _followups.clear();
     _contingencyJournals.clear();
     _handovers.clear();
+    _recoveryCases.clear();
+    _lifecyclePhases.clear();
     _lazyRefreshStarted.clear();
     if (!_disposed) {
       for (final mode in AppMode.values) {
         _governanceCtrl.add(mode);
         _handoverCtrl.add(mode);
+        _recoveryCtrl.add(mode);
       }
     }
   }
@@ -1213,6 +1339,7 @@ class HttpJagaRepository implements JagaRepository {
     String? cycleId,
     String? reportVersionId,
     String? operationId,
+    String? journalId,
     int? expectedVersion,
   }) => guardIo(() async {
     final revision = _sessionRevision;
@@ -1225,7 +1352,10 @@ class HttpJagaRepository implements JagaRepository {
             'Data untuk mencatat tindakan belum lengkap atau tidak valid.',
       );
     }
-    if (subjectKind == SubjectKind.task && session.role == UserRole.warga) {
+    if ((subjectKind == SubjectKind.task ||
+            subjectKind == SubjectKind.visitor ||
+            type == Jaga2EventType.contingencyObserved) &&
+        session.role == UserRole.warga) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     final receipt = await _outbox.enqueue(
@@ -1239,6 +1369,7 @@ class HttpJagaRepository implements JagaRepository {
       cycleId: cycleId,
       reportVersionId: reportVersionId,
       operationId: operationId,
+      journalId: journalId,
       expectedVersion: expectedVersion,
     );
     if (_isCurrent(revision)) {
@@ -1333,6 +1464,30 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.visitorObserved,
+    subjectKind: SubjectKind.visitor,
+    subjectId: command.visitorId,
+    operationId: command.operationId,
+    journalId: command.journalId,
+    valid:
+        ((command.operationId != null &&
+                command.operationId!.trim().isNotEmpty) ||
+            (command.journalId != null &&
+                command.journalId!.trim().isNotEmpty)) &&
+        command.siteId.trim().isNotEmpty &&
+        command.observationCode.trim().isNotEmpty &&
+        command.observationCode.trim().length <= 32,
+    payload: {
+      'site_id': command.siteId.trim(),
+      'observation_code': command.observationCode.trim(),
+    },
+  );
+
+  @override
   bool get supportsOnlineAdmin => false;
 
   @override
@@ -1354,7 +1509,12 @@ class HttpJagaRepository implements JagaRepository {
 
   @override
   Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) async* {
-    if (_roadGraphs[mode] == null &&
+    if (_roadGraphs[mode] == null ||
+        _roadGraphs[mode]!.dataMode != _session.dataMode) {
+      await _hydrateRoadGraphFromCache(mode);
+    }
+    if ((_roadGraphs[mode] == null ||
+            _roadGraphs[mode]!.dataMode != _session.dataMode) &&
         mode == AppMode.operational &&
         _effectiveCommunity != null &&
         _roadGraphRefreshStarted.add(mode)) {
@@ -1371,12 +1531,35 @@ class HttpJagaRepository implements JagaRepository {
     }
   }
 
+  Future<List<RoadReportView>> _combinedRoadReports(AppMode mode) async {
+    final server = _roadReports[mode] ?? const <RoadReportView>[];
+    final accountId = _session.accountId;
+    final communityId = _session.communityId;
+    if (!_session.isAuthenticated ||
+        _session.leaseStatus == LeaseStatus.revoked ||
+        accountId == null ||
+        communityId == null) {
+      return server;
+    }
+    final drafts = await _cache.listRoadReportDraftViews(
+      accountId: accountId,
+      communityId: communityId,
+      mode: mode,
+      dataMode: _session.dataMode,
+    );
+    if (drafts.isEmpty) return server;
+    return List<RoadReportView>.unmodifiable(<RoadReportView>[
+      ...drafts,
+      ...server,
+    ]);
+  }
+
   @override
   Stream<List<RoadReportView>> watchRoadReports(AppMode mode) async* {
-    yield _roadReports[mode] ?? const <RoadReportView>[];
+    yield await _combinedRoadReports(mode);
     await for (final updatedMode in _roadReportsCtrl.stream) {
       if (updatedMode == mode) {
-        yield _roadReports[mode] ?? const <RoadReportView>[];
+        yield await _combinedRoadReports(mode);
       }
     }
   }
@@ -1390,23 +1573,44 @@ class HttpJagaRepository implements JagaRepository {
         for (final s in _roadGraphs[command.mode]!.segments)
           s.segmentId: s.label,
     };
-    final created = await _withBearerRetry(
-      (token) => _roadReportsApi.submitRoadReport(
-        command: command,
-        accessToken: token,
-        expectedDataMode: _session.dataMode,
-        expectedScopeEpoch: _session.scopeEpoch,
-        segmentLabels: labels,
-      ),
-    );
-    final current = List<RoadReportView>.from(
-      _roadReports[command.mode] ?? const <RoadReportView>[],
-    );
-    current.removeWhere((r) => r.reportId == created.reportId);
-    current.insert(0, created);
-    _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
-    if (!_disposed) _roadReportsCtrl.add(command.mode);
-    return created;
+    try {
+      final created = await _withBearerRetry(
+        (token) => _roadReportsApi.submitRoadReport(
+          command: command,
+          accessToken: token,
+          expectedDataMode: _session.dataMode,
+          expectedScopeEpoch: _session.scopeEpoch,
+          segmentLabels: labels,
+        ),
+      );
+      await _cache.deleteRoadReportDraft(command.idempotencyKey);
+      final current = List<RoadReportView>.from(
+        _roadReports[command.mode] ?? const <RoadReportView>[],
+      );
+      current.removeWhere((r) => r.reportId == created.reportId);
+      current.insert(0, created);
+      _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
+      if (!_disposed) _roadReportsCtrl.add(command.mode);
+      return created;
+    } on AppFailure catch (failure) {
+      if ((failure.kind == AppFailureKind.offline ||
+              failure.kind == AppFailureKind.timeout) &&
+          _session.isAuthenticated &&
+          !_session.isPrivateScopeLocked &&
+          _session.accountId != null &&
+          _session.communityId != null) {
+        await _cache.saveRoadReportDraft(
+          accountId: _session.accountId!,
+          communityId: _session.communityId!,
+          dataMode: _session.dataMode,
+          command: command,
+          segmentLabel: labels[command.segmentId] ?? command.segmentId,
+          lastErrorCode: failure.code,
+        );
+        if (!_disposed) _roadReportsCtrl.add(command.mode);
+      }
+      rethrow;
+    }
   });
 
   @override
@@ -1462,11 +1666,19 @@ class HttpJagaRepository implements JagaRepository {
                   : seg,
             )
             .toList(growable: false);
-        _roadGraphs[command.mode] = existingGraph.copyWith(
+        final updatedGraph = existingGraph.copyWith(
           routingRevision: result.routingRevision,
           asOfUtc: DateTime.now().toUtc(),
           segments: nextSegments,
         );
+        _roadGraphs[command.mode] = updatedGraph;
+        if (_effectiveCommunity != null) {
+          await _cache.replaceRoadGraphSnapshot(
+            communityId: _effectiveCommunity!,
+            graph: updatedGraph,
+            cachedAtUtc: DateTime.now().toUtc(),
+          );
+        }
         if (!_disposed) _roadGraphCtrl.add(command.mode);
       }
     }
@@ -1984,58 +2196,6 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
-  bool get supportsRecoveryLifecycle => false;
-
-  @override
-  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) =>
-      Stream<LifecyclePhaseView?>.value(null);
-
-  @override
-  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
-      Stream<List<RecoveryCaseView>>.value(const <RecoveryCaseView>[]);
-
-  @override
-  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
-    String caseId,
-    AppMode mode,
-  ) => Stream<List<RecoveryCaseHistoryEntry>>.value(
-    const <RecoveryCaseHistoryEntry>[],
-  );
-
-  @override
-  Stream<OperationEvaluationView?> watchOperationEvaluation(
-    AppMode mode, {
-    bool externalView = false,
-  }) => Stream<OperationEvaluationView?>.value(null);
-
-  @override
-  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
-    TransitionPhaseCommand command,
-  ) async =>
-      AppError<LifecyclePhaseView>(_unavailable('Transisi fase bencana'));
-
-  @override
-  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
-    CreateRecoveryCaseCommand command,
-  ) async =>
-      AppError<RecoveryCaseView>(_unavailable('Pembuatan kasus pemulihan'));
-
-  @override
-  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
-    RecoveryCaseActionCommand command,
-  ) async =>
-      AppError<RecoveryCaseView>(_unavailable('Tindak lanjut kasus pemulihan'));
-
-  @override
-  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
-    required AppMode mode,
-    String? notes,
-    bool externalView = false,
-  }) async => AppError<OperationEvaluationView>(
-    _unavailable('Ringkasan evaluasi operasi'),
-  );
-
-  @override
   void setForeground(bool isForeground) =>
       _realtime.setForeground(isForeground);
 
@@ -2199,6 +2359,526 @@ class HttpJagaRepository implements JagaRepository {
     return updated;
   });
 
+  // --- Disaster Lifecycle & Recovery Monitoring (WBS 3.21 / FR39–41) ---
+
+  @override
+  bool get supportsRecovery => true;
+
+  Future<void> _refreshRecoveryCasesFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _recoveryApi.fetchRecoveryCases(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _recoveryCases[mode] = List<RecoveryCaseView>.unmodifiable(items);
+    _recoveryCtrl.add(mode);
+  }
+
+  Future<void> _refreshLifecyclePhaseFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final phase = await _withBearerRetry(
+      (token) => _recoveryApi.fetchLifecyclePhase(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _lifecyclePhases[mode] = phase;
+    _recoveryCtrl.add(mode);
+  }
+
+  @override
+  bool get supportsRecoveryLifecycle => true;
+
+  bool _hasRecoveryCaseAuthority(SessionState session) =>
+      session.role == UserRole.koordinatorDesa ||
+      session.role == UserRole.koordinatorRt ||
+      (session.role == UserRole.relawan &&
+          session.capabilities.any(
+            (c) =>
+                c == 'manage_recovery' ||
+                c == 'manage_operation' ||
+                c == 'review_conflict',
+          ));
+
+  bool _hasEvaluationAuthority(SessionState session) =>
+      session.role == UserRole.koordinatorDesa ||
+      session.role == UserRole.koordinatorRt ||
+      (session.role == UserRole.relawan &&
+          session.capabilities.any(
+            (c) => c == 'manage_recovery' || c == 'manage_operation',
+          ));
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
+      _watchModeList(
+        mode: mode,
+        updates: _recoveryCtrl.stream,
+        canRead: () => _canReadStaffEndpoints,
+        current: () => _recoveryCases[mode],
+        refreshKey: 'recovery_cases:${mode.wireName}',
+        refresh: () => _refreshRecoveryCasesFor(mode),
+      );
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!_hasRecoveryCaseAuthority(session)) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.sourceOperationId) ||
+        !WireJson.uuidPattern.hasMatch(command.subjectId) ||
+        command.category.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Operasi sumber, subjek, dan kategori pemulihan wajib diisi.',
+      );
+    }
+    final created = await _withBearerRetry(
+      (token) => _recoveryApi.createRecoveryCase(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _recoveryCases[command.mode] ?? const <RecoveryCaseView>[];
+    _recoveryCases[command.mode] = List<RecoveryCaseView>.unmodifiable([
+      created,
+      ...list.where((c) => c.caseId != created.caseId),
+    ]);
+    if (!_disposed) _recoveryCtrl.add(command.mode);
+    return created;
+  });
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.caseId) ||
+        command.reason.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID kasus pemulihan dan alasan tindakan wajib diisi.',
+      );
+    }
+    final updated = await _withBearerRetry(
+      (token) => _recoveryApi.actOnRecoveryCase(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _recoveryCases[command.mode] ?? const <RecoveryCaseView>[];
+    final next = list.any((c) => c.caseId == updated.caseId)
+        ? list.map((c) => c.caseId == updated.caseId ? updated : c).toList()
+        : [updated, ...list];
+    _recoveryCases[command.mode] = List<RecoveryCaseView>.unmodifiable(next);
+    if (!_disposed) _recoveryCtrl.add(command.mode);
+    return updated;
+  });
+
+  @override
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  ) {
+    return Stream<List<RecoveryCaseHistoryEntry>>.multi((controller) {
+      Future<void> load() async {
+        final result = await fetchRecoveryCaseHistory(caseId);
+        if (controller.isClosed) return;
+        switch (result) {
+          case AppSuccess<List<RecoveryCaseHistoryEntry>>(:final data):
+            controller.add(data);
+          case AppError<List<RecoveryCaseHistoryEntry>>():
+            controller.add(const <RecoveryCaseHistoryEntry>[]);
+        }
+      }
+
+      unawaited(load());
+      final sub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) unawaited(load());
+      });
+      controller.onCancel = sub.cancel;
+    });
+  }
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
+    String caseId,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(caseId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID kasus pemulihan tidak valid.',
+      );
+    }
+    final history = await _withBearerRetry(
+      (token) => _recoveryApi.fetchRecoveryCaseHistory(
+        caseId: caseId,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    return history;
+  });
+
+  @override
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  }) {
+    return Stream<OperationEvaluationView?>.multi((controller) {
+      Future<void> load() async {
+        if (!_canReadStaffEndpoints) {
+          if (!controller.isClosed) controller.add(null);
+          return;
+        }
+        final op = await watchActiveOperation().first;
+        if (op == null || op.mode != mode) {
+          if (!controller.isClosed) controller.add(null);
+          return;
+        }
+        final result = await fetchOperationEvaluation(
+          op.id,
+          external: externalView,
+        );
+        if (controller.isClosed) return;
+        switch (result) {
+          case AppSuccess<OperationEvaluationView>(:final data):
+            controller.add(data);
+          case AppError<OperationEvaluationView>():
+            controller.add(null);
+        }
+      }
+
+      unawaited(load());
+      final sub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) unawaited(load());
+      });
+      controller.onCancel = sub.cancel;
+    });
+  }
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) {
+    return Stream<LifecyclePhaseView?>.multi((controller) {
+      StreamSubscription<SessionState>? sessionSub;
+      StreamSubscription<AppMode>? updateSub;
+
+      void emitCurrent() {
+        if (controller.isClosed) return;
+        if (!_canReadStaffEndpoints && _session.role != UserRole.warga) {
+          controller.add(null);
+          return;
+        }
+        final cached = _lifecyclePhases[mode];
+        controller.add(cached);
+        final key = 'lifecycle_phase:${mode.wireName}';
+        if (cached == null && _lazyRefreshStarted.add(key)) {
+          unawaited(
+            _refreshLifecyclePhaseFor(mode).catchError((_) {
+              _lazyRefreshStarted.remove(key);
+            }),
+          );
+        }
+      }
+
+      sessionSub = _sessionCtrl.stream.listen((_) => emitCurrent());
+      updateSub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) emitCurrent();
+      });
+      emitCurrent();
+
+      controller.onCancel = () async {
+        await sessionSub?.cancel();
+        await updateSub?.cancel();
+      };
+    });
+  }
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionPhaseCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role != UserRole.koordinatorDesa) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (command.authorityRef.trim().isEmpty ||
+        command.authoritySource.trim().isEmpty ||
+        command.reason.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Referensi otoritas, sumber, dan alasan transisi wajib diisi.',
+      );
+    }
+    final updated = await _withBearerRetry(
+      (token) => _recoveryApi.transitionLifecyclePhase(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    _lifecyclePhases[command.mode] = updated;
+    if (!_disposed) _recoveryCtrl.add(command.mode);
+    return updated;
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  }) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!_hasEvaluationAuthority(session)) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(operationId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID operasi tidak valid.',
+      );
+    }
+    final mode = session.appMode;
+    final eval = await _withBearerRetry(
+      (token) => _recoveryApi.fetchOperationEvaluation(
+        operationId: operationId,
+        expectedMode: mode,
+        external: external,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    return eval;
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  }) async {
+    final op = await watchActiveOperation().first;
+    if (op == null || op.mode != mode) {
+      return AppError<OperationEvaluationView>(
+        AppFailure.validation(
+          code: 'NO_ACTIVE_OPERATION',
+          userMessage: 'Belum ada operasi aktif untuk dibuatkan evaluasi.',
+        ),
+      );
+    }
+    return createOperationEvaluation(
+      CreateOperationEvaluationCommand(
+        mode: mode,
+        operationId: op.id,
+        notes: notes,
+        externalSuppressed: externalView,
+      ),
+    );
+  }
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!_hasEvaluationAuthority(session)) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.operationId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID operasi tidak valid.',
+      );
+    }
+    final eval = await _withBearerRetry(
+      (token) => _recoveryApi.createOperationEvaluation(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    return eval;
+  });
+
+  @override
+  bool get supportsReporting => true;
+
+  void _requireCoordinatorOperationalReporting(AppMode mode) {
+    if (_session.role != UserRole.koordinatorDesa &&
+        _session.role != UserRole.koordinatorRt) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya koordinator yang dapat mengakses laporan agregat dan impor data.',
+      );
+    }
+    if (mode != AppMode.operational) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Laporan agregat dan impor CSV hanya tersedia pada mode operasi utama.',
+      );
+    }
+  }
+
+  @override
+  Future<AppResult<AggregateExportView>> fetchAggregateExport({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    return _withBearerRetry(
+      (token) => _reportingApi.fetchAggregateExport(
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        mode: mode,
+        minCellSize: minCellSize,
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<String>> exportAggregateCsv({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    return _withBearerRetry(
+      (token) => _reportingApi.fetchAggregateCsv(
+        accessToken: token,
+        mode: mode,
+        minCellSize: minCellSize,
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<CsvImportPreviewView>> previewCsvImport({
+    required String csvContent,
+    AppMode mode = AppMode.operational,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    if (csvContent.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Tempel atau pilih teks CSV sebelum memeriksa data.',
+      );
+    }
+    return _withBearerRetry(
+      (token) => _reportingApi.previewCsvImport(
+        csvContent: csvContent,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        mode: mode,
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<CsvImportCommitResult>> commitCsvImport({
+    required String csvContent,
+    required String idempotencyKey,
+    AppMode mode = AppMode.operational,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    if (csvContent.trim().isEmpty || idempotencyKey.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Data CSV dan kunci transaksi impor wajib tersedia.',
+      );
+    }
+    return _withBearerRetry(
+      (token) => _reportingApi.commitCsvImport(
+        csvContent: csvContent,
+        idempotencyKey: idempotencyKey.trim(),
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        mode: mode,
+      ),
+    );
+  });
+
+  @override
+  String? get krbWmsProxyBaseUrl {
+    final raw = _client.baseUrl?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final uri = Uri.tryParse(raw);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    final normalized = raw.replaceAll(RegExp(r'/+$'), '');
+    return '$normalized/api/v1/public/geohazard/map-layer/wms?';
+  }
+
+  @override
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) => guardIo(() async {
+    final bytes = await _client.getBytes(
+      '/api/v1/public/geohazard/map-layer/wms',
+      query: {
+        'service': 'WMS',
+        'request': 'GetLegendGraphic',
+        'version': '1.1.1',
+        'format': 'image/png',
+        'layer': layer,
+      },
+    );
+    if (bytes.length < 8 ||
+        bytes[0] != 0x89 ||
+        bytes[1] != 0x50 ||
+        bytes[2] != 0x4E ||
+        bytes[3] != 0x47) {
+      throw AppFailure.malformedPayload();
+    }
+    return bytes;
+  });
+
   @override
   void dispose() {
     _disposed = true;
@@ -2210,5 +2890,6 @@ class HttpJagaRepository implements JagaRepository {
     _roadReportsCtrl.close();
     _governanceCtrl.close();
     _handoverCtrl.close();
+    _recoveryCtrl.close();
   }
 }

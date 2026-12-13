@@ -329,3 +329,41 @@ class InboxItems extends Table {
   @override
   Set<Column<Object>> get primaryKey => {accountId, mode, itemId};
 }
+
+/// Cached corridor road graph snapshot (WBS 3.17), isolated by AppMode & DataMode.
+class PublicRoadGraphs extends Table {
+  TextColumn get communityId => text()();
+  TextColumn get mode => text()();
+  TextColumn get dataMode => text()();
+  IntColumn get graphVersion => integer()();
+  IntColumn get routingRevision => integer()();
+  TextColumn get sourceLabel => text()();
+  DateTimeColumn get asOfUtc => dateTime()();
+  TextColumn get payloadJson => text()();
+  DateTimeColumn get cachedAtUtc => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {mode, dataMode};
+}
+
+/// Local offline road report drafts (WBS 3.17): never treated as server-accepted
+/// or authoritative restriction until uploaded and verified.
+class RoadReportDrafts extends Table {
+  TextColumn get draftId => text()();
+  TextColumn get accountId => text()();
+  TextColumn get communityId => text()();
+  TextColumn get mode => text()();
+  TextColumn get dataMode => text()();
+  TextColumn get segmentId => text()();
+  TextColumn get segmentLabel => text()();
+  TextColumn get category => text()();
+  TextColumn get direction => text()();
+  TextColumn get profile => text()();
+  TextColumn get note => text().nullable()();
+  DateTimeColumn get observedAtUtc => dateTime()();
+  DateTimeColumn get createdAtUtc => dateTime()();
+  TextColumn get lastErrorCode => text().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {draftId};
+}

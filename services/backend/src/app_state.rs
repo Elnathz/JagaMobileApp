@@ -6,6 +6,7 @@ use tokio::sync::{broadcast, Semaphore};
 use uuid::Uuid;
 
 use crate::{
+    api::wms::WmsProxyState,
     auth::rate_limit::LoginRateLimiter,
     config::{Config, MagmaMode, DEFAULT_FIXTURE_LEASE_KEY_ID, DEFAULT_FIXTURE_LEASE_SEED},
 };
@@ -31,9 +32,11 @@ pub struct AppState {
     pub live_gate_ready: bool,
     pub hash_semaphore: Arc<Semaphore>,
     pub login_limiter: Arc<LoginRateLimiter>,
+    pub trusted_proxy_ip: Option<std::net::IpAddr>,
     pub lease_signing_key: Arc<SigningKey>,
     pub lease_signing_key_id: Uuid,
     pub sse_tx: broadcast::Sender<SseHint>,
+    pub wms_proxy: WmsProxyState,
 }
 
 impl AppState {
@@ -44,13 +47,15 @@ impl AppState {
     }
 
     pub fn from_config(db: PgPool, cfg: &Config) -> Self {
-        Self::with_keys(
+        let mut state = Self::with_keys(
             db,
             cfg.magma_mode,
             cfg.is_live_gate_ready(),
             cfg.lease_signing_key_id,
             cfg.lease_signing_seed,
-        )
+        );
+        state.trusted_proxy_ip = cfg.trusted_proxy_ip;
+        state
     }
 
     pub fn with_keys(
@@ -67,10 +72,17 @@ impl AppState {
             live_gate_ready,
             hash_semaphore: Arc::new(Semaphore::new(MAX_HASH_WORKERS)),
             login_limiter: Arc::new(LoginRateLimiter::new()),
+            trusted_proxy_ip: None,
             lease_signing_key: Arc::new(SigningKey::from_bytes(&lease_signing_seed)),
             lease_signing_key_id,
             sse_tx,
+            wms_proxy: WmsProxyState::default_pvmbg(),
         }
+    }
+
+    pub fn with_wms_upstream_url(mut self, upstream_url: impl Into<String>) -> Self {
+        self.wms_proxy = WmsProxyState::new(upstream_url.into());
+        self
     }
 
     pub fn notify_invalidate(
