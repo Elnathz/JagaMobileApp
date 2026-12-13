@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -118,6 +119,32 @@ fn load_openapi() -> String {
         .join("contracts")
         .join("openapi.yaml");
     std::fs::read_to_string(&openapi_path).expect("read contracts/openapi.yaml")
+}
+
+fn validate_sync_envelope(yaml: &str, data_schema: &str, response: &Value) -> Result<(), String> {
+    let Some(envelope) = response.as_object() else {
+        return Err("expected response envelope object".into());
+    };
+    if envelope.len() != 2 || !envelope.contains_key("meta") || !envelope.contains_key("data") {
+        return Err("expected data and meta in response envelope".into());
+    }
+    let meta = &envelope["meta"];
+    let data = &envelope["data"];
+    validate_object_against_schema(yaml, "ResponseMeta", meta)?;
+    validate_object_against_schema(yaml, data_schema, data)?;
+    let server_time = meta["server_time"]
+        .as_str()
+        .ok_or("missing meta.server_time")?;
+    OffsetDateTime::parse(server_time, &Rfc3339).map_err(|_| "invalid meta.server_time")?;
+    let expected_epoch = match data_schema {
+        "BootstrapData" => &data["session"]["scope_epoch"],
+        "SyncPullData" => &data["scope_epoch"],
+        _ => return Err(format!("unsupported response schema: {data_schema}")),
+    };
+    if !expected_epoch.is_i64() || meta["scope_epoch"] != *expected_epoch {
+        return Err("meta.scope_epoch must match the data scope epoch".into());
+    }
+    Ok(())
 }
 
 fn extract_schema_block<'a>(yaml: &'a str, schema_name: &str) -> &'a str {
@@ -662,7 +689,7 @@ async fn openapi_bootstrap_and_sync_pull_actual_responses_match_schema() {
             "expected non-empty snapshot.{col} in actual handler response"
         );
     }
-    validate_object_against_schema(&yaml, "BootstrapData", actual_boot).expect(
+    validate_sync_envelope(&yaml, "BootstrapData", &boot_resp).expect(
         "actual GET /api/v1/bootstrap handler response must satisfy OpenAPI BootstrapData schema",
     );
 
@@ -677,9 +704,39 @@ async fn openapi_bootstrap_and_sync_pull_actual_responses_match_schema() {
     .await;
     assert_eq!(st, StatusCode::OK, "sync pull: {pull_resp}");
     assert!(!pull_resp["data"]["items"].as_array().unwrap().is_empty());
-    validate_object_against_schema(&yaml, "SyncPullData", &pull_resp["data"]).expect(
+    validate_sync_envelope(&yaml, "SyncPullData", &pull_resp).expect(
         "actual GET /api/v1/sync/pull handler response must satisfy OpenAPI SyncPullData schema",
     );
+    let cursor = actual_boot["cursor"].as_str().unwrap();
+    let (status, resumed_pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(tok),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resumed_pull}");
+    validate_sync_envelope(&yaml, "SyncPullData", &resumed_pull).unwrap();
+    assert_eq!(resumed_pull["data"]["items"], json!([]));
+    assert_eq!(resumed_pull["data"]["last_seq"], actual_boot["last_seq"]);
+
+    let mut wrong_meta = pull_resp.clone();
+    let meta = wrong_meta["meta"].as_object_mut().unwrap();
+    let time = meta.remove("server_time").unwrap();
+    meta.insert("server_time_utc".into(), time);
+    assert!(validate_sync_envelope(&yaml, "SyncPullData", &wrong_meta).is_err());
+
+    let mut invalid_op = pull_resp.clone();
+    invalid_op["data"]["items"][0]["op"] = json!("merge");
+    assert!(validate_sync_envelope(&yaml, "SyncPullData", &invalid_op).is_err());
+
+    let mut missing_entity = pull_resp.clone();
+    missing_entity["data"]["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("entity");
+    assert!(validate_sync_envelope(&yaml, "SyncPullData", &missing_entity).is_err());
 
     // 3. Negative schema validation cases (wrong type, non-nullable null, invalid enum, missing field)
     let mut bad_type = actual_boot.clone();

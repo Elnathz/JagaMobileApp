@@ -188,7 +188,8 @@ paths:
       description: >-
         Returns a consistent REPEATABLE READ snapshot (`BootstrapData`) containing session scope,
         `scope_epoch`, `epoch`, `last_seq`, initial opaque `cursor`, active cycle/operation IDs,
-        and unread/open counts for the requested `mode`.
+        and unread/open counts for the requested `mode`. The envelope includes
+        `meta.server_time`, and the snapshot includes `data.server_time_utc`.
       parameters:
         - name: mode
           in: query
@@ -210,13 +211,18 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/BootstrapData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/sync/pull:
     get:
       summary: Pull commit-ordered changes after opaque cursor
       description: >-
         Returns commit-ordered incremental projection changes (`SyncPullData`) after an opaque
         cursor (`cursor` omitted, empty, or `"initial"` starts from `seq = 0` in the requested
-        `mode`). Rejects stale `epoch` or `scope_epoch` cursors with HTTP 409 `CURSOR_RESET_REQUIRED`.
+        `mode`). Subsequent pulls use the mode encoded in the cursor. The server timestamp is
+        `meta.server_time`. Stale epoch or scope epoch returns HTTP 409 `CURSOR_RESET_REQUIRED`.
       parameters:
         - name: cursor
           in: query
@@ -250,7 +256,11 @@ paths:
                     properties:
                       data:
                         $ref: "#/components/schemas/SyncPullData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
         "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
           $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/sync/changes:
     get:
@@ -3167,7 +3177,8 @@ components:
           minimum: 1
     SyncPullItemDto:
       type: object
-      required: [seq, entity_kind, entity_id, op, created_at]
+      required:
+        [seq, entity_kind, entity_id, op, entity_version, scope_area_id, scope_operation_id, scope_site_id, created_at, entity]
       properties:
         seq:
           type: integer
@@ -3179,6 +3190,7 @@ components:
           format: uuid
         op:
           type: string
+          enum: [upsert, delete]
         entity_version:
           type: [integer, "null"]
           format: int64
@@ -3907,7 +3919,7 @@ components:
     BootstrapData:
       type: object
       required:
-        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, session, counts, snapshot]
+        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, active_cycle_id, active_operation_id, session, counts, snapshot]
       properties:
         mode:
           type: string
