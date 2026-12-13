@@ -93,6 +93,9 @@ impl ActiveMember {
             .await
     }
 
+    /// Bounded-scope authority check. A grant whose `area_id`, `site_id`, and
+    /// `operation_id` are all NULL is treated as invalid (never as a community-wide
+    /// wildcard), so a legacy unscoped grant cannot authorize new work.
     pub async fn has_scoped_capability_exec<'e, E>(
         &self,
         executor: E,
@@ -121,8 +124,30 @@ impl ActiveMember {
         Ok(!expiries.is_empty())
     }
 
+    /// Community-wide authority for capabilities whose contract is explicitly unscoped
+    /// (`verify_road_report`). Do not use this for any other capability: every other
+    /// capability must be bounded by area/site/operation.
+    pub async fn has_community_wide_capability_exec<'e, E>(
+        &self,
+        executor: E,
+        capability: &str,
+        mode: Option<&str>,
+    ) -> Result<bool, AppError>
+    where
+        E: PgExecutor<'e>,
+    {
+        if self.is_desa_coordinator() {
+            return Ok(true);
+        }
+        let expiries = self
+            .grant_expiries_exec(executor, capability, mode, &GrantScope::unscoped(), true)
+            .await?;
+        Ok(!expiries.is_empty())
+    }
+
     /// Returns active matching grant expiries using fail-closed scope containment:
-    /// a narrow grant (e.g. `site_id = S1`) never satisfies a wider/unscoped (`None`) request.
+    /// a narrow grant (e.g. `site_id = S1`) never satisfies a wider/unscoped (`None`) request,
+    /// and a grant without any scope dimension is never accepted.
     pub async fn matching_grant_expiries_exec<'e, E>(
         &self,
         executor: E,
@@ -131,6 +156,26 @@ impl ActiveMember {
         area_id: Option<Uuid>,
         site_id: Option<Uuid>,
         operation_id: Option<Uuid>,
+    ) -> Result<Vec<Option<OffsetDateTime>>, AppError>
+    where
+        E: PgExecutor<'e>,
+    {
+        let scope = GrantScope {
+            area_id,
+            site_id,
+            operation_id,
+        };
+        self.grant_expiries_exec(executor, capability, mode, &scope, false)
+            .await
+    }
+
+    async fn grant_expiries_exec<'e, E>(
+        &self,
+        executor: E,
+        capability: &str,
+        mode: Option<&str>,
+        scope: &GrantScope,
+        allow_unscoped: bool,
     ) -> Result<Vec<Option<OffsetDateTime>>, AppError>
     where
         E: PgExecutor<'e>,
@@ -148,18 +193,44 @@ impl ActiveMember {
               AND (area_id IS NULL OR area_id = $5)
               AND (site_id IS NULL OR site_id = $6)
               AND (operation_id IS NULL OR operation_id = $7)
+              AND (
+                  $8::BOOL
+                  OR area_id IS NOT NULL
+                  OR site_id IS NOT NULL
+                  OR operation_id IS NOT NULL
+              )
             "#,
         )
         .bind(self.community_id)
         .bind(self.membership_id)
         .bind(capability)
         .bind(mode)
-        .bind(area_id)
-        .bind(site_id)
-        .bind(operation_id)
+        .bind(scope.area_id)
+        .bind(scope.site_id)
+        .bind(scope.operation_id)
+        .bind(allow_unscoped)
         .fetch_all(executor)
         .await?;
         Ok(rows)
+    }
+}
+
+/// Requested grant scope for a capability check. `None` means "not constrained on this
+/// dimension"; it never matches a grant that leaves every dimension NULL unless the caller
+/// explicitly allows unscoped grants (only `verify_road_report` today).
+struct GrantScope {
+    area_id: Option<Uuid>,
+    site_id: Option<Uuid>,
+    operation_id: Option<Uuid>,
+}
+
+impl GrantScope {
+    fn unscoped() -> Self {
+        Self {
+            area_id: None,
+            site_id: None,
+            operation_id: None,
+        }
     }
 }
 
