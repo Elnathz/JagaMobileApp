@@ -12,7 +12,7 @@ JAGA dirancang agar tetap bisa dipakai di wilayah lereng gunung atau posko darur
 
 Aplikasi Android JAGA dapat diunduh melalui situs berikut:
 
-- **https://jaga.mulaipullih.my.id** <br>
+- **https://jaga.mulaipulih.my.id** <br>
 Atau Link Berikut:
 - **https://drive.google.com/file/d/1WrLFn8paKlVdZvdPyXTprVtLnwyDP-Wy/view?usp=drive_link**
 
