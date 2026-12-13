@@ -2838,6 +2838,12 @@ async fn handle_need_observed(
         return Ok(EventOutcome::rejected("SUBJECT_NOT_FOUND"));
     };
 
+    if payload.source_method == "paper_transcribed"
+        && !matches!(payload.observed_state.as_str(), "reported" | "unknown")
+    {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+
     // Role & scope enforcement aligned with online roster policy; unverified observations never
     // silently promote official verification or auto-escalate priority bands.
     match member.role.as_str() {
@@ -2860,7 +2866,7 @@ async fn handle_need_observed(
         }
         _ => {
             let allowed_caps: &[&str] = if payload.source_method == "paper_transcribed"
-                && payload.observed_state == "reported"
+                && matches!(payload.observed_state.as_str(), "reported" | "unknown")
             {
                 &["verify_whereabouts", "assess_needs", "transcribe_paper"]
             } else {
@@ -2886,7 +2892,9 @@ async fn handle_need_observed(
         }
     }
 
-    let reviewed_by = if member.role == "coordinator"
+    let is_paper = payload.source_method == "paper_transcribed";
+    let reviewed_by = if !is_paper
+        && member.role == "coordinator"
         && matches!(payload.observed_state.as_str(), "verified" | "resolved")
     {
         Some(member.account_id)
@@ -2895,9 +2903,9 @@ async fn handle_need_observed(
     };
     let reviewed_at = reviewed_by.map(|_| occurred_at);
 
-    let existing: Option<(Uuid, i64)> = sqlx::query_as(
+    let existing: Option<(Uuid, i64, String, OffsetDateTime)> = sqlx::query_as(
         r#"
-        SELECT id, version
+        SELECT id, version, state, observed_at
         FROM resident_needs
         WHERE community_id = $1
           AND resident_id = $2
@@ -2912,31 +2920,99 @@ async fn handle_need_observed(
     .fetch_optional(&mut **tx)
     .await?;
 
-    let new_ver = if let Some((need_id, cur_ver)) = existing {
-        let next_ver = cur_ver + 1;
+    if is_paper {
+        let transcription_id = Uuid::new_v4();
+        let review_id = Uuid::new_v4();
+
         sqlx::query(
             r#"
-            UPDATE resident_needs
-            SET source_method = $2,
-                state = $3,
-                observed_at = GREATEST(observed_at, $4),
-                reviewed_by = COALESCE($5, reviewed_by),
-                reviewed_at = COALESCE($6, reviewed_at),
-                version = $7,
-                updated_at = NOW()
-            WHERE id = $1
+            INSERT INTO review_cases (
+                id, community_id, mode, kind, subject_kind, subject_id, expected_version, status
+            )
+            VALUES ($1, $2, $3, 'paper_transcription', 'resident', $4, $5, 'OPEN')
             "#,
         )
-        .bind(need_id)
-        .bind(&payload.source_method)
-        .bind(&payload.observed_state)
-        .bind(occurred_at)
-        .bind(reviewed_by)
-        .bind(reviewed_at)
-        .bind(next_ver)
+        .bind(review_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(body.subject_id)
+        .bind(body.expected_version)
         .execute(&mut **tx)
         .await?;
-        next_ver
+
+        sqlx::query(
+            r#"
+            INSERT INTO paper_transcriptions (
+                id, community_id, mode, subject_kind, subject_id, operation_id, area_id,
+                need_code, observed_state, source_method, original_observer_label,
+                observed_at, transcribed_by, source_event_id, review_case_id
+            )
+            VALUES ($1, $2, $3, 'resident', $4, $5, $6, $7, $8, 'paper_transcribed', $9, $10, $11, $12, $13)
+            "#,
+        )
+        .bind(transcription_id)
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(body.subject_id)
+        .bind(body.operation_id)
+        .bind(area_id)
+        .bind(&payload.need_code)
+        .bind(&payload.observed_state)
+        .bind("paper_transcribed")
+        .bind(occurred_at)
+        .bind(member.account_id)
+        .bind(body.event_id)
+        .bind(review_id)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO review_evidence (review_id, evidence_kind, evidence_id)
+            VALUES ($1, 'transcription', $2)
+            ON CONFLICT DO NOTHING
+            "#,
+        )
+        .bind(review_id)
+        .bind(transcription_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let new_ver = if let Some((need_id, cur_ver, cur_state, cur_observed_at)) = existing {
+        if is_paper
+            && (matches!(cur_state.as_str(), "verified" | "resolved")
+                || occurred_at < cur_observed_at)
+        {
+            // Never overwrite an already-verified projection or newer observation with an
+            // unreviewed/older paper transcription; coordinator review resolves via review_cases.
+            cur_ver
+        } else {
+            let next_ver = cur_ver + 1;
+            sqlx::query(
+                r#"
+                UPDATE resident_needs
+                SET source_method = $2,
+                    state = $3,
+                    observed_at = GREATEST(observed_at, $4),
+                    reviewed_by = COALESCE($5, reviewed_by),
+                    reviewed_at = COALESCE($6, reviewed_at),
+                    version = $7,
+                    updated_at = NOW()
+                WHERE id = $1
+                "#,
+            )
+            .bind(need_id)
+            .bind(&payload.source_method)
+            .bind(&payload.observed_state)
+            .bind(occurred_at)
+            .bind(reviewed_by)
+            .bind(reviewed_at)
+            .bind(next_ver)
+            .execute(&mut **tx)
+            .await?;
+            next_ver
+        }
     } else {
         sqlx::query(
             r#"

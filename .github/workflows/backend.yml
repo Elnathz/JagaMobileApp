@@ -6,6 +6,7 @@ on:
     paths:
       - "services/backend/**"
       - "contracts/**"
+      - "infra/**"
       - "scripts/backup_restore_verify.sh"
       - ".github/workflows/backend.yml"
   push:
@@ -13,6 +14,7 @@ on:
     paths:
       - "services/backend/**"
       - "contracts/**"
+      - "infra/**"
       - "scripts/backup_restore_verify.sh"
       - ".github/workflows/backend.yml"
   workflow_dispatch:
@@ -30,7 +32,7 @@ defaults:
 
 jobs:
   rust:
-    name: fmt + clippy + test
+    name: fmt + clippy + test + audit + container
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -72,6 +74,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -88,25 +95,82 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Dependency advisory & license audit
+        run: |
+          cargo audit --locked
+          cargo deny check
+
+      - name: Secret pattern scan
+        working-directory: .
+        run: |
+          if git grep -n -E "(MAGMA_SECRET_KEY=|LEASE_SIGNING_KEY_HEX=|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)" -- ':!.env.example' ':!infra/.env.prod.example' ':!docs/**' ':!services/backend/tests/**' ':!services/backend/.env.example'; then
+            echo "ERROR: potential secret literal detected" >&2
+            exit 1
+          fi
+
       - name: cargo test
         run: cargo test --locked
 
-      - name: Smoke test binary startup & migrations
+      - name: Build release container & verify separated DB roles + smoke API
+        working-directory: .
         run: |
-          cargo build --locked --bin jaga_backend
-          BIND_ADDR=127.0.0.1:18081 MAGMA_MODE=fixture ./target/debug/jaga_backend &
-          APP_PID=$!
-          trap "kill ${APP_PID} >/dev/null 2>&1 || true" EXIT
+          docker build -t jaga-backend:ci -f services/backend/Dockerfile services/backend
+
+          # Provision separated migrator (DDL) and runtime (DML) roles on CI Postgres
+          docker run --rm --network host \
+            -v "${PWD}/infra:/infra:ro" \
+            postgres:16-alpine \
+            psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 \
+              -v migrator_pw='ci_migrator_pw' \
+              -v runtime_pw='ci_runtime_pw' \
+              -f /infra/db_roles.sql
+
+          # Validate production compose config with fixture env
+          cat > .env.prod <<'EOF'
+          JAGA_IMAGE_REF=jaga-backend:ci
+          POSTGRES_USER=jaga
+          POSTGRES_PASSWORD=jaga_ci_local_only
+          POSTGRES_DB=jaga_fixture
+          MIGRATION_DATABASE_URL=postgres://jaga_migrator:ci_migrator_pw@127.0.0.1:5432/jaga_fixture
+          DATABASE_URL=postgres://jaga_runtime:ci_runtime_pw@127.0.0.1:5432/jaga_fixture
+          AUTO_MIGRATE=false
+          BIND_ADDR=0.0.0.0:18081
+          MAGMA_MODE=fixture
+          EOF
+          docker compose -f infra/docker-compose.prod.yml config >/dev/null
+
+          # Run DDL migrations with migrator role (`--migrate-only`)
+          docker run --rm --network host \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+            --cap-drop=ALL --security-opt no-new-privileges:true \
+            --cpus="0.25" --memory=192m \
+            -e MIGRATION_DATABASE_URL="postgres://jaga_migrator:ci_migrator_pw@127.0.0.1:5432/jaga_fixture" \
+            jaga-backend:ci --migrate-only
+
+          # Start runtime container with DML-only role, AUTO_MIGRATE=false, read-only rootfs, and resource limits
+          docker run -d --name jaga_api_ci --network host \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --cap-drop=ALL --security-opt no-new-privileges:true \
+            --cpus="0.50" --memory=384m \
+            -e DATABASE_URL="postgres://jaga_runtime:ci_runtime_pw@127.0.0.1:5432/jaga_fixture" \
+            -e AUTO_MIGRATE=false \
+            -e BIND_ADDR=127.0.0.1:18081 \
+            -e MAGMA_MODE=fixture \
+            jaga-backend:ci
+
+          trap 'docker rm -f jaga_api_ci >/dev/null 2>&1 || true; rm -f .env.prod' EXIT
+
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18081/health >/dev/null 2>&1; then
-              echo "jaga_backend /health OK"
+            if curl -fsS http://127.0.0.1:18081/ready >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
           curl -fsS http://127.0.0.1:18081/health
+          curl -fsS http://127.0.0.1:18081/ready
+          curl -fsS http://127.0.0.1:18081/api/v1/public/volcanoes | grep -q '"data"'
 
-      - name: Verify backup and isolated restore
+      - name: Verify backup and isolated restore with seeded data
         working-directory: .
         run: |
           chmod +x scripts/backup_restore_verify.sh
@@ -114,4 +178,9 @@ jobs:
             -e DATABASE_URL="${DATABASE_URL}" \
             -v "${PWD}/scripts:/scripts:ro" \
             postgres:16-alpine \
-            sh -c "apk add --no-cache bash >/dev/null && /scripts/backup_restore_verify.sh"
+            sh -c '
+              apk add --no-cache bash >/dev/null
+              # Seed minimal synthetic data in jaga_fixture to verify row-level restore integrity
+              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO communities (id, name, active) VALUES (gen_random_uuid(), \$\$CI Restore Check\$\$, TRUE);"
+              /scripts/backup_restore_verify.sh
+            '

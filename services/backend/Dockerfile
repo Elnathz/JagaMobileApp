@@ -1,5 +1,5 @@
 # Multi-stage production Dockerfile for jaga_backend (WBS 4.03)
-FROM rust:1-bookworm AS builder
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
 
 WORKDIR /app
 
@@ -8,16 +8,16 @@ COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src \
     && echo "fn main() {}" > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src
+    && rm -rf src target/release/jaga_backend target/release/deps/jaga_backend*
 
 # Copy actual source and embedded SQLx migrations
 COPY src ./src
 COPY migrations ./migrations
 
-# Touch main.rs so Cargo rebuilds the binary with real sources
+# Rebuild actual jaga_backend binary cleanly
 RUN touch src/main.rs && cargo build --release --locked
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -31,6 +31,7 @@ COPY --from=builder /app/target/release/jaga_backend /usr/local/bin/jaga_backend
 USER jaga
 
 ENV BIND_ADDR=0.0.0.0:18081
+ENV AUTO_MIGRATE=false
 ENV RUST_LOG=info
 
 EXPOSE 18081

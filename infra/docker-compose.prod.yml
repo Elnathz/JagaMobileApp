@@ -1,5 +1,8 @@
 name: jaga-prod
 
+# Production runtime compose:
+# - Uses immutable JAGA_IMAGE_REF (image@sha256:...) built outside the VPS.
+# - Separates DDL migrations (`migrate` profile) from least-privilege DML `api` runtime (`AUTO_MIGRATE=false`).
 services:
   db:
     image: postgres:16-alpine
@@ -20,16 +23,36 @@ services:
       timeout: 3s
       retries: 10
 
+  migrate:
+    image: ${JAGA_IMAGE_REF:?JAGA_IMAGE_REF must be set to an immutable image reference or digest}
+    profiles: ["migrate"]
+    restart: "no"
+    env_file:
+      - ../.env.prod
+    command: ["--migrate-only"]
+    depends_on:
+      db:
+        condition: service_healthy
+    cpus: "0.25"
+    mem_limit: 192m
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - jaga_internal
+
   api:
-    build:
-      context: ../services/backend
-      dockerfile: Dockerfile
-    image: jaga-backend:${JAGA_IMAGE_TAG:-latest}
+    image: ${JAGA_IMAGE_REF:?JAGA_IMAGE_REF must be set to an immutable image reference or digest}
     restart: unless-stopped
     env_file:
       - ../.env.prod
     environment:
       BIND_ADDR: "0.0.0.0:18081"
+      AUTO_MIGRATE: "false"
     ports:
       - "127.0.0.1:18081:18081"
     depends_on:
