@@ -158,6 +158,9 @@ void main() {
             },
           ]);
         }
+        if (path == '/api/v1/public/guides' || path == '/api/v1/public/sites') {
+          return _json(const <Object?>[]);
+        }
         return _json([
           {
             'id': 'v-1',

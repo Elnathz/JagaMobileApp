@@ -51,7 +51,9 @@ class PublicCache {
     await _db.transaction(() async {
       await _db.delete(_db.publicVolcanoes).go();
       await _db.delete(_db.publicReports).go();
-      await _db.delete(_db.publicGuides).go();
+      await (_db.delete(
+        _db.publicGuides,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
       await (_db.delete(
         _db.publicSites,
       )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
@@ -159,6 +161,64 @@ class PublicCache {
     return query.watch().map(
       (rows) =>
           rows.map(_toSiteView).whereType<SiteView>().toList(growable: false),
+    );
+  }
+
+  /// Replaces the public preparedness guides snapshot atomically within [dataMode].
+  Future<void> replaceGuidesSnapshot({
+    required List<GuideItemView> guides,
+    required DataMode dataMode,
+  }) async {
+    for (final guide in guides) {
+      _requireMode(guide.dataMode, dataMode, 'guide ${guide.id}');
+      if (guide.sourceLabel.trim().isEmpty) {
+        throw AppFailure.validation(
+          code: 'GUIDE_SOURCE_REQUIRED',
+          userMessage: 'Sumber verifikasi panduan belum tersedia.',
+        );
+      }
+    }
+
+    await _db.transaction(() async {
+      await _db.delete(_db.publicGuides).go();
+      await (_db.delete(
+        _db.publicVolcanoes,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+      await (_db.delete(
+        _db.publicReports,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+      await (_db.delete(
+        _db.publicSites,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+
+      for (final guide in guides) {
+        await _db
+            .into(_db.publicGuides)
+            .insertOnConflictUpdate(
+              PublicGuidesCompanion.insert(
+                id: guide.id,
+                title: guide.title,
+                summary: guide.summary,
+                body: guide.body,
+                sourceLabel: guide.sourceLabel,
+                verifiedAtUtc: guide.verifiedAtUtc.toUtc(),
+                dataMode: guide.dataMode.wireName,
+                publicContactPhone: Value(guide.publicContactPhone),
+              ),
+            );
+      }
+    });
+  }
+
+  Stream<List<GuideItemView>> watchGuides({required DataMode dataMode}) {
+    final query = _db.select(_db.publicGuides)
+      ..where((t) => t.dataMode.equals(dataMode.wireName))
+      ..orderBy([(t) => OrderingTerm.asc(t.title)]);
+    return query.watch().map(
+      (rows) => rows
+          .map(_toGuideView)
+          .whereType<GuideItemView>()
+          .toList(growable: false),
     );
   }
 
@@ -295,6 +355,21 @@ class PublicCache {
       latitude: row.latitude,
       longitude: row.longitude,
       latestLevelRaw: row.latestLevelRaw,
+    );
+  }
+
+  GuideItemView? _toGuideView(PublicGuide row) {
+    final mode = _dataModeOrNull(row.dataMode);
+    if (mode == null || row.sourceLabel.trim().isEmpty) return null;
+    return GuideItemView(
+      id: row.id,
+      title: row.title,
+      summary: row.summary,
+      body: row.body,
+      sourceLabel: row.sourceLabel,
+      verifiedAtUtc: row.verifiedAtUtc.toUtc(),
+      dataMode: mode,
+      publicContactPhone: row.publicContactPhone,
     );
   }
 

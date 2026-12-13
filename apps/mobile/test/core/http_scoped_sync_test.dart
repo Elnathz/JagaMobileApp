@@ -82,10 +82,22 @@ class _Transport implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    final public = options.path == '/api/v1/public/volcanoes';
-    final (status, data) = public
-        ? (200, const <Object?>[])
-        : await respond(options);
+    final (status, data) = switch (options.path) {
+      '/api/v1/public/volcanoes' ||
+      '/api/v1/public/guides' ||
+      '/api/v1/public/sites' => (200, const <Object?>[]),
+      '/api/v1/public/roads' || '/api/v1/inbox' || '/api/v1/road-reports' => (
+        404,
+        <String, Object?>{
+          'error': {
+            'code': 'NOT_FOUND',
+            'message': 'Not mocked',
+            'request_id': 'fixture-request',
+          },
+        },
+      ),
+      _ => await respond(options),
+    };
     return ResponseBody.fromString(
       jsonEncode(
         status == 200

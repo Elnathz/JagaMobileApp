@@ -175,7 +175,22 @@ class _FixtureTransport implements HttpClientAdapter {
           },
         );
       case '/api/v1/public/volcanoes':
+      case '/api/v1/public/guides':
+      case '/api/v1/public/sites':
         return (200, []);
+      case '/api/v1/public/roads':
+      case '/api/v1/inbox':
+      case '/api/v1/road-reports':
+        return (
+          404,
+          {
+            'error': {
+              'code': 'NOT_FOUND',
+              'message': 'Not mocked',
+              'request_id': 'fixture-request',
+            },
+          },
+        );
       case '/api/v1/auth/logout':
         return (200, {});
       default:
