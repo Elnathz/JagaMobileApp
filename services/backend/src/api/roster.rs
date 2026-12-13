@@ -1271,6 +1271,16 @@ pub async fn upsert_resident_need(
         ));
     }
 
+    if req.source_method == "paper_transcribed"
+        && !matches!(req.state.as_str(), "reported" | "unknown")
+    {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Transkripsi kertas tidak dapat langsung berstatus verified/resolved sebelum review."
+                .to_string(),
+        ));
+    }
+
     // Role-based authorization on need state & verification:
     // - resident: only self/family-report as 'reported'
     // - coordinator: may record any valid state; 'verified' and 'resolved' record reviewer metadata
@@ -1319,10 +1329,9 @@ pub async fn upsert_resident_need(
 
     let mut tx = state.db.begin().await?;
 
-    // Check if an active need already exists for (resident_id, need_code)
-    let existing_id: Option<Uuid> = sqlx::query_scalar(
+    let existing_row: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
         r#"
-        SELECT id FROM resident_needs
+        SELECT id, state, observed_at FROM resident_needs
         WHERE community_id = $1
           AND resident_id = $2
           AND need_code = $3
@@ -1336,7 +1345,21 @@ pub async fn upsert_resident_need(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let saved = if let Some(eid) = existing_id {
+    if req.source_method == "paper_transcribed" {
+        if let Some((_, cur_state, cur_observed_at)) = &existing_row {
+            if matches!(cur_state.as_str(), "verified" | "resolved")
+                || observed_at < *cur_observed_at
+            {
+                return Err(AppError::Conflict(
+                    "CONFLICT",
+                    "Kebutuhan terverifikasi atau observasi lebih baru tidak dapat ditimpa oleh transkripsi kertas sebelum review."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    let saved = if let Some((eid, _, _)) = existing_row {
         sqlx::query_as::<_, ResidentNeedRow>(
             r#"
             UPDATE resident_needs

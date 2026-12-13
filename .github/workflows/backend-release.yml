@@ -1,0 +1,78 @@
+name: backend-release
+
+on:
+  push:
+    tags: ["jaga-fixture-*"]
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact approved deployment or main commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the approved release ref
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/tags/jaga-fixture-*)
+              approved="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/deployment" --jq '.object.sha')"
+              [[ "$GITHUB_SHA" == "$approved" ]]
+              ;;
+            refs/heads/deployment|refs/heads/main)
+              [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]]
+              ;;
+            *) exit 1 ;;
+          esac
+
+  verify:
+    needs: validate
+    uses: ./.github/workflows/backend.yml
+    with:
+      artifact: true
+
+  publish:
+    needs: verify
+    environment: jaga-release
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Verify the repository release gate was configured
+        env:
+          RELEASE_GATE_CONFIGURED: ${{ vars.JAGA_RELEASE_GATE_CONFIGURED }}
+        run: test "$RELEASE_GATE_CONFIGURED" = true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: jaga-backend-image
+
+      - name: Publish the image already verified by Compose
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          gunzip -c jaga-backend-image.tar.gz | docker load
+          [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' jaga-backend:verified)" == "$GITHUB_SHA" ]]
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}-backend"
+          tag="$repository:$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag jaga-backend:verified "$tag"
+          docker push "$tag"
+          digest=$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^$repository@sha256:[0-9a-f]{64}$")
+          printf 'Release SHA: `%s`\n\nImmutable image: `%s`\n' "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"

@@ -31,8 +31,9 @@ use crate::{
         dashboard::get_dashboard,
         devices::{get_device_trust, provision_device, revoke_device},
         governance::{
-            ack_handover, create_handover, list_contingency_journals, list_followup_cases,
-            list_handovers, list_review_cases, map_contingency_journal, resolve_review_case,
+            ack_handover, create_handover, create_paper_transcription, list_contingency_journals,
+            list_followup_cases, list_handovers, list_review_cases, map_contingency_journal,
+            resolve_review_case,
         },
         health::{health, ready},
         operations::{
@@ -176,6 +177,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/reviews", get(list_review_cases))
         .route("/api/v1/reviews/{id}/resolve", post(resolve_review_case))
+        .route(
+            "/api/v1/paper-transcriptions",
+            post(create_paper_transcription),
+        )
         .route(
             "/api/v1/handovers",
             get(list_handovers).post(create_handover),
