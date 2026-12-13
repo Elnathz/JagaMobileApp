@@ -4,6 +4,7 @@ import '../crypto/jaga2_codec.dart';
 import '../crypto/jcs_canonicalizer.dart';
 import '../errors/app_failure.dart';
 import '../models/session_models.dart';
+import '../security/session_store.dart';
 import 'api_client.dart';
 
 const int _maxSyncBatchEvents = 25;
@@ -135,6 +136,46 @@ class SyncPullPage {
   final List<SyncPullChange> changes;
 }
 
+/// Validated bootstrap payload. Projection keys are local and never sent
+/// back to the server. The cursor remains opaque.
+class SyncBootstrap {
+  const SyncBootstrap({
+    required this.snapshot,
+    required this.epoch,
+    required this.lastSequence,
+    required this.projections,
+  });
+
+  final BootstrapSnapshot snapshot;
+  final int epoch;
+  final int lastSequence;
+  final Map<String, Map<String, Object?>> projections;
+}
+
+const _bootstrapCollections = {
+  'areas': 'area',
+  'households': 'household',
+  'cycles': 'cycle',
+  'acknowledgements': 'acknowledgement',
+  'operations': 'operation',
+  'operation_targets': 'operation_target',
+  'sites': 'site',
+  'residents': 'resident',
+  'priority_assessments': 'priority_assessment',
+  'person_operation_state': 'person_operation_state',
+  'visitors': 'visitor',
+  'help_requests': 'help_request',
+  'tasks': 'task',
+  'stays': 'stay',
+  'recovery_cases': 'recovery_case',
+  'contingency_journals': 'contingency_journal',
+  'review_cases': 'review_case',
+  'inbox_items': 'inbox_item',
+};
+
+String syncProjectionKey(String kind, String id, [String? operationId]) =>
+    operationId == null ? '$kind/$id' : '$kind/$operationId/$id';
+
 /// Typed boundary for authenticated JAGA event submission and opaque-cursor
 /// projection pulls. It validates scope/mode before callers persist receipts or
 /// advance their local cursor.
@@ -142,6 +183,129 @@ class SyncApi {
   const SyncApi(this._client);
 
   final ApiClient _client;
+
+  Future<SyncBootstrap> bootstrap({
+    required SessionState session,
+    required StoredSession identity,
+  }) async {
+    final envelope = await _client.get(
+      '/api/v1/bootstrap',
+      query: {'mode': session.appMode.wireName},
+      accessToken: identity.accessToken,
+    );
+    _validateResponseContext(
+      envelope,
+      expectedDataMode: session.dataMode,
+      expectedScopeEpoch: session.scopeEpoch,
+    );
+    final requestId = envelope.requestId;
+    final data = _asObjectMap(envelope.data, requestId: requestId);
+    final serverSession = _asObjectMap(data['session'], requestId: requestId);
+    for (final field in ['area_id', 'household_id']) {
+      if (!serverSession.containsKey(field)) throw _malformed(requestId);
+    }
+    if (_requiredUuid(serverSession, 'account_id', requestId: requestId) !=
+            identity.accountId ||
+        _requiredUuid(serverSession, 'membership_id', requestId: requestId) !=
+            identity.membershipId ||
+        _requiredUuid(serverSession, 'community_id', requestId: requestId) !=
+            identity.communityId ||
+        _requiredString(serverSession, 'role', requestId: requestId) !=
+            identity.role ||
+        _optionalUuid(serverSession, 'area_id', requestId) != identity.areaId ||
+        _optionalUuid(serverSession, 'household_id', requestId) !=
+            identity.householdId ||
+        _requiredPositiveInt(serverSession, 'scope_epoch', requestId) !=
+            session.scopeEpoch) {
+      throw _scopeMismatch(requestId);
+    }
+    if (data['data_mode'] != session.dataMode.wireName ||
+        data['mode'] != session.appMode.wireName) {
+      throw _malformed(requestId);
+    }
+    final counts = _asObjectMap(data['counts'], requestId: requestId);
+    for (final field in [
+      'open_help_requests',
+      'unread_inbox_items',
+      'open_reviews',
+    ]) {
+      if (_requiredInt(counts, field, requestId: requestId) < 0) {
+        throw _malformed(requestId);
+      }
+    }
+    final epoch = _requiredPositiveInt(data, 'epoch', requestId);
+    final lastSequence = _requiredInt(data, 'last_seq', requestId: requestId);
+    final cursor = _requiredString(data, 'cursor', requestId: requestId);
+    if (lastSequence < 0 || cursor.trim().isEmpty || cursor == 'initial') {
+      throw _malformed(requestId);
+    }
+    final rawSnapshot = _asObjectMap(data['snapshot'], requestId: requestId);
+    final projections = <String, Map<String, Object?>>{};
+    for (final collection in _bootstrapCollections.entries) {
+      final kind = collection.value;
+      for (final raw in _requiredList(
+        rawSnapshot,
+        collection.key,
+        requestId: requestId,
+      )) {
+        final entity = _asObjectMap(raw, requestId: requestId);
+        _validateProjectionScope(
+          entity,
+          session.appMode,
+          identity.communityId,
+          requestId,
+        );
+        final compound =
+            kind == 'person_operation_state' || kind == 'operation_target';
+        final idField = compound
+            ? 'resident_id'
+            : kind == 'recovery_case'
+            ? 'case_id'
+            : 'id';
+        final id = _requiredUuid(entity, idField, requestId: requestId);
+        final operationId = compound
+            ? _requiredUuid(entity, 'operation_id', requestId: requestId)
+            : null;
+        final key = syncProjectionKey(kind, id, operationId);
+        if (projections.containsKey(key)) throw _malformed(requestId);
+        projections[key] = entity;
+      }
+    }
+    for (final kind in ['cycle', 'operation']) {
+      final field = 'active_${kind}_id';
+      if (!data.containsKey(field)) throw _malformed(requestId);
+      final id = _optionalUuid(data, field, requestId);
+      if (id != null && !projections.containsKey(syncProjectionKey(kind, id))) {
+        throw _malformed(requestId);
+      }
+    }
+    return SyncBootstrap(
+      snapshot: BootstrapSnapshot(
+        session: session,
+        cursor: cursor,
+        serverTimeUtc: _requiredDate(data, 'server_time_utc', requestId),
+        dataMode: session.dataMode,
+      ),
+      epoch: epoch,
+      lastSequence: lastSequence,
+      projections: projections,
+    );
+  }
+
+  void _validateProjectionScope(
+    Map<String, Object?> entity,
+    AppMode expectedMode,
+    String? expectedCommunityId,
+    String requestId,
+  ) {
+    if ((entity.containsKey('mode') &&
+            entity['mode'] != expectedMode.wireName) ||
+        (expectedCommunityId != null &&
+            entity.containsKey('community_id') &&
+            entity['community_id'] != expectedCommunityId)) {
+      throw _malformed(requestId);
+    }
+  }
 
   Future<SyncSubmissionResult> submitEvents({
     required List<SignedEventEnvelope> events,
@@ -303,7 +467,8 @@ class SyncApi {
         (changes.isEmpty && lastSequence != lastCommittedSequence) ||
         (hasMore && changes.isEmpty) ||
         (changes.isNotEmpty && nextCursor == cursor) ||
-        nextCursor.trim().isEmpty) {
+        nextCursor.trim().isEmpty ||
+        nextCursor == 'initial') {
       throw _malformed(envelope.requestId);
     }
 
@@ -398,7 +563,19 @@ class SyncApi {
       _knownPullOps,
       requestId: requestId,
     );
+    for (final field in [
+      'entity',
+      'entity_version',
+      'scope_area_id',
+      'scope_operation_id',
+      'scope_site_id',
+    ]) {
+      if (!row.containsKey(field)) throw _malformed(requestId);
+    }
     final entityRaw = row['entity'];
+    if (operation == 'delete' && entityRaw != null) {
+      throw _malformed(requestId);
+    }
     Map<String, dynamic>? entity;
     if (entityRaw != null) {
       entity = _asObjectMap(entityRaw, requestId: requestId);

@@ -19,6 +19,8 @@ mixin _$OutboxDaoMixin on DatabaseAccessor<JagaDatabase> {
       attachedDatabase.scopedHelpRequests;
   $TrustRostersTable get trustRosters => attachedDatabase.trustRosters;
   $SyncMetasTable get syncMetas => attachedDatabase.syncMetas;
+  $ScopedSyncSnapshotsTable get scopedSyncSnapshots =>
+      attachedDatabase.scopedSyncSnapshots;
   $InboxItemsTable get inboxItems => attachedDatabase.inboxItems;
   OutboxDaoManager get managers => OutboxDaoManager(this);
 }
@@ -62,6 +64,11 @@ class OutboxDaoManager {
       $$TrustRostersTableTableManager(_db.attachedDatabase, _db.trustRosters);
   $$SyncMetasTableTableManager get syncMetas =>
       $$SyncMetasTableTableManager(_db.attachedDatabase, _db.syncMetas);
+  $$ScopedSyncSnapshotsTableTableManager get scopedSyncSnapshots =>
+      $$ScopedSyncSnapshotsTableTableManager(
+        _db.attachedDatabase,
+        _db.scopedSyncSnapshots,
+      );
   $$InboxItemsTableTableManager get inboxItems =>
       $$InboxItemsTableTableManager(_db.attachedDatabase, _db.inboxItems);
 }

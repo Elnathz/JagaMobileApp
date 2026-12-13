@@ -171,7 +171,7 @@ class _InboxTestRepository extends FakeJagaRepository {
   }
 
   @override
-  Future<AppResult<SyncRunResult>> syncNow() async {
+  Future<AppResult<SyncRunResult>> syncNow({AppMode? mode}) async {
     if (failSync) {
       return const AppError<SyncRunResult>(
         AppFailure(

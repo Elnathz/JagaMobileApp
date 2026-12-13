@@ -628,7 +628,7 @@ class AppController extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
-      final result = await repository.bootstrap();
+      final result = await repository.bootstrap(mode: activeAppMode);
       switch (result) {
         case AppSuccess<BootstrapSnapshot>(data: final snapshot):
           _session = snapshot.session;
@@ -657,7 +657,7 @@ class AppController extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
-      final result = await repository.syncNow();
+      final result = await repository.syncNow(mode: activeAppMode);
       switch (result) {
         case AppSuccess<SyncRunResult>(data: final run):
           _lastSyncResult = run;

@@ -45,7 +45,8 @@ class _RecordingRepo implements JagaRepository {
   }
 
   @override
-  Future<AppResult<BootstrapSnapshot>> bootstrap() => inner.bootstrap();
+  Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode}) =>
+      inner.bootstrap(mode: mode);
 
   @override
   Future<AppResult<void>> changePassword({
@@ -125,7 +126,8 @@ class _RecordingRepo implements JagaRepository {
       inner.markInboxRead(itemId);
 
   @override
-  Future<AppResult<SyncRunResult>> syncNow() => inner.syncNow();
+  Future<AppResult<SyncRunResult>> syncNow({AppMode? mode}) =>
+      inner.syncNow(mode: mode);
 
   @override
   Stream<CycleView?> watchActiveCycle() => inner.watchActiveCycle();

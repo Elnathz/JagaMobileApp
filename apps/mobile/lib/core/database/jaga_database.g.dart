@@ -11499,6 +11499,593 @@ class SyncMetasCompanion extends UpdateCompanion<SyncMeta> {
   }
 }
 
+class $ScopedSyncSnapshotsTable extends ScopedSyncSnapshots
+    with TableInfo<$ScopedSyncSnapshotsTable, ScopedSyncSnapshot> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ScopedSyncSnapshotsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _accountIdMeta = const VerificationMeta(
+    'accountId',
+  );
+  @override
+  late final GeneratedColumn<String> accountId = GeneratedColumn<String>(
+    'account_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _communityIdMeta = const VerificationMeta(
+    'communityId',
+  );
+  @override
+  late final GeneratedColumn<String> communityId = GeneratedColumn<String>(
+    'community_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<String> mode = GeneratedColumn<String>(
+    'mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _dataModeMeta = const VerificationMeta(
+    'dataMode',
+  );
+  @override
+  late final GeneratedColumn<String> dataMode = GeneratedColumn<String>(
+    'data_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _scopeEpochMeta = const VerificationMeta(
+    'scopeEpoch',
+  );
+  @override
+  late final GeneratedColumn<int> scopeEpoch = GeneratedColumn<int>(
+    'scope_epoch',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _epochMeta = const VerificationMeta('epoch');
+  @override
+  late final GeneratedColumn<int> epoch = GeneratedColumn<int>(
+    'epoch',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lastSequenceMeta = const VerificationMeta(
+    'lastSequence',
+  );
+  @override
+  late final GeneratedColumn<int> lastSequence = GeneratedColumn<int>(
+    'last_sequence',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _cursorMeta = const VerificationMeta('cursor');
+  @override
+  late final GeneratedColumn<String> cursor = GeneratedColumn<String>(
+    'cursor',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _encryptedProjectionsMeta =
+      const VerificationMeta('encryptedProjections');
+  @override
+  late final GeneratedColumn<Uint8List> encryptedProjections =
+      GeneratedColumn<Uint8List>(
+        'encrypted_projections',
+        aliasedName,
+        false,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: true,
+      );
+  @override
+  List<GeneratedColumn> get $columns => [
+    accountId,
+    communityId,
+    mode,
+    dataMode,
+    scopeEpoch,
+    epoch,
+    lastSequence,
+    cursor,
+    encryptedProjections,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'scoped_sync_snapshots';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ScopedSyncSnapshot> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('account_id')) {
+      context.handle(
+        _accountIdMeta,
+        accountId.isAcceptableOrUnknown(data['account_id']!, _accountIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_accountIdMeta);
+    }
+    if (data.containsKey('community_id')) {
+      context.handle(
+        _communityIdMeta,
+        communityId.isAcceptableOrUnknown(
+          data['community_id']!,
+          _communityIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_communityIdMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+        _modeMeta,
+        mode.isAcceptableOrUnknown(data['mode']!, _modeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_modeMeta);
+    }
+    if (data.containsKey('data_mode')) {
+      context.handle(
+        _dataModeMeta,
+        dataMode.isAcceptableOrUnknown(data['data_mode']!, _dataModeMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_dataModeMeta);
+    }
+    if (data.containsKey('scope_epoch')) {
+      context.handle(
+        _scopeEpochMeta,
+        scopeEpoch.isAcceptableOrUnknown(data['scope_epoch']!, _scopeEpochMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_scopeEpochMeta);
+    }
+    if (data.containsKey('epoch')) {
+      context.handle(
+        _epochMeta,
+        epoch.isAcceptableOrUnknown(data['epoch']!, _epochMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_epochMeta);
+    }
+    if (data.containsKey('last_sequence')) {
+      context.handle(
+        _lastSequenceMeta,
+        lastSequence.isAcceptableOrUnknown(
+          data['last_sequence']!,
+          _lastSequenceMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_lastSequenceMeta);
+    }
+    if (data.containsKey('cursor')) {
+      context.handle(
+        _cursorMeta,
+        cursor.isAcceptableOrUnknown(data['cursor']!, _cursorMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_cursorMeta);
+    }
+    if (data.containsKey('encrypted_projections')) {
+      context.handle(
+        _encryptedProjectionsMeta,
+        encryptedProjections.isAcceptableOrUnknown(
+          data['encrypted_projections']!,
+          _encryptedProjectionsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_encryptedProjectionsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {accountId, mode};
+  @override
+  ScopedSyncSnapshot map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ScopedSyncSnapshot(
+      accountId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}account_id'],
+      )!,
+      communityId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}community_id'],
+      )!,
+      mode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}mode'],
+      )!,
+      dataMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}data_mode'],
+      )!,
+      scopeEpoch: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}scope_epoch'],
+      )!,
+      epoch: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}epoch'],
+      )!,
+      lastSequence: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}last_sequence'],
+      )!,
+      cursor: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cursor'],
+      )!,
+      encryptedProjections: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}encrypted_projections'],
+      )!,
+    );
+  }
+
+  @override
+  $ScopedSyncSnapshotsTable createAlias(String alias) {
+    return $ScopedSyncSnapshotsTable(attachedDatabase, alias);
+  }
+}
+
+class ScopedSyncSnapshot extends DataClass
+    implements Insertable<ScopedSyncSnapshot> {
+  final String accountId;
+  final String communityId;
+  final String mode;
+  final String dataMode;
+  final int scopeEpoch;
+  final int epoch;
+  final int lastSequence;
+  final String cursor;
+  final Uint8List encryptedProjections;
+  const ScopedSyncSnapshot({
+    required this.accountId,
+    required this.communityId,
+    required this.mode,
+    required this.dataMode,
+    required this.scopeEpoch,
+    required this.epoch,
+    required this.lastSequence,
+    required this.cursor,
+    required this.encryptedProjections,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['account_id'] = Variable<String>(accountId);
+    map['community_id'] = Variable<String>(communityId);
+    map['mode'] = Variable<String>(mode);
+    map['data_mode'] = Variable<String>(dataMode);
+    map['scope_epoch'] = Variable<int>(scopeEpoch);
+    map['epoch'] = Variable<int>(epoch);
+    map['last_sequence'] = Variable<int>(lastSequence);
+    map['cursor'] = Variable<String>(cursor);
+    map['encrypted_projections'] = Variable<Uint8List>(encryptedProjections);
+    return map;
+  }
+
+  ScopedSyncSnapshotsCompanion toCompanion(bool nullToAbsent) {
+    return ScopedSyncSnapshotsCompanion(
+      accountId: Value(accountId),
+      communityId: Value(communityId),
+      mode: Value(mode),
+      dataMode: Value(dataMode),
+      scopeEpoch: Value(scopeEpoch),
+      epoch: Value(epoch),
+      lastSequence: Value(lastSequence),
+      cursor: Value(cursor),
+      encryptedProjections: Value(encryptedProjections),
+    );
+  }
+
+  factory ScopedSyncSnapshot.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ScopedSyncSnapshot(
+      accountId: serializer.fromJson<String>(json['accountId']),
+      communityId: serializer.fromJson<String>(json['communityId']),
+      mode: serializer.fromJson<String>(json['mode']),
+      dataMode: serializer.fromJson<String>(json['dataMode']),
+      scopeEpoch: serializer.fromJson<int>(json['scopeEpoch']),
+      epoch: serializer.fromJson<int>(json['epoch']),
+      lastSequence: serializer.fromJson<int>(json['lastSequence']),
+      cursor: serializer.fromJson<String>(json['cursor']),
+      encryptedProjections: serializer.fromJson<Uint8List>(
+        json['encryptedProjections'],
+      ),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'accountId': serializer.toJson<String>(accountId),
+      'communityId': serializer.toJson<String>(communityId),
+      'mode': serializer.toJson<String>(mode),
+      'dataMode': serializer.toJson<String>(dataMode),
+      'scopeEpoch': serializer.toJson<int>(scopeEpoch),
+      'epoch': serializer.toJson<int>(epoch),
+      'lastSequence': serializer.toJson<int>(lastSequence),
+      'cursor': serializer.toJson<String>(cursor),
+      'encryptedProjections': serializer.toJson<Uint8List>(
+        encryptedProjections,
+      ),
+    };
+  }
+
+  ScopedSyncSnapshot copyWith({
+    String? accountId,
+    String? communityId,
+    String? mode,
+    String? dataMode,
+    int? scopeEpoch,
+    int? epoch,
+    int? lastSequence,
+    String? cursor,
+    Uint8List? encryptedProjections,
+  }) => ScopedSyncSnapshot(
+    accountId: accountId ?? this.accountId,
+    communityId: communityId ?? this.communityId,
+    mode: mode ?? this.mode,
+    dataMode: dataMode ?? this.dataMode,
+    scopeEpoch: scopeEpoch ?? this.scopeEpoch,
+    epoch: epoch ?? this.epoch,
+    lastSequence: lastSequence ?? this.lastSequence,
+    cursor: cursor ?? this.cursor,
+    encryptedProjections: encryptedProjections ?? this.encryptedProjections,
+  );
+  ScopedSyncSnapshot copyWithCompanion(ScopedSyncSnapshotsCompanion data) {
+    return ScopedSyncSnapshot(
+      accountId: data.accountId.present ? data.accountId.value : this.accountId,
+      communityId: data.communityId.present
+          ? data.communityId.value
+          : this.communityId,
+      mode: data.mode.present ? data.mode.value : this.mode,
+      dataMode: data.dataMode.present ? data.dataMode.value : this.dataMode,
+      scopeEpoch: data.scopeEpoch.present
+          ? data.scopeEpoch.value
+          : this.scopeEpoch,
+      epoch: data.epoch.present ? data.epoch.value : this.epoch,
+      lastSequence: data.lastSequence.present
+          ? data.lastSequence.value
+          : this.lastSequence,
+      cursor: data.cursor.present ? data.cursor.value : this.cursor,
+      encryptedProjections: data.encryptedProjections.present
+          ? data.encryptedProjections.value
+          : this.encryptedProjections,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ScopedSyncSnapshot(')
+          ..write('accountId: $accountId, ')
+          ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
+          ..write('dataMode: $dataMode, ')
+          ..write('scopeEpoch: $scopeEpoch, ')
+          ..write('epoch: $epoch, ')
+          ..write('lastSequence: $lastSequence, ')
+          ..write('cursor: $cursor, ')
+          ..write('encryptedProjections: $encryptedProjections')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    accountId,
+    communityId,
+    mode,
+    dataMode,
+    scopeEpoch,
+    epoch,
+    lastSequence,
+    cursor,
+    $driftBlobEquality.hash(encryptedProjections),
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ScopedSyncSnapshot &&
+          other.accountId == this.accountId &&
+          other.communityId == this.communityId &&
+          other.mode == this.mode &&
+          other.dataMode == this.dataMode &&
+          other.scopeEpoch == this.scopeEpoch &&
+          other.epoch == this.epoch &&
+          other.lastSequence == this.lastSequence &&
+          other.cursor == this.cursor &&
+          $driftBlobEquality.equals(
+            other.encryptedProjections,
+            this.encryptedProjections,
+          ));
+}
+
+class ScopedSyncSnapshotsCompanion extends UpdateCompanion<ScopedSyncSnapshot> {
+  final Value<String> accountId;
+  final Value<String> communityId;
+  final Value<String> mode;
+  final Value<String> dataMode;
+  final Value<int> scopeEpoch;
+  final Value<int> epoch;
+  final Value<int> lastSequence;
+  final Value<String> cursor;
+  final Value<Uint8List> encryptedProjections;
+  final Value<int> rowid;
+  const ScopedSyncSnapshotsCompanion({
+    this.accountId = const Value.absent(),
+    this.communityId = const Value.absent(),
+    this.mode = const Value.absent(),
+    this.dataMode = const Value.absent(),
+    this.scopeEpoch = const Value.absent(),
+    this.epoch = const Value.absent(),
+    this.lastSequence = const Value.absent(),
+    this.cursor = const Value.absent(),
+    this.encryptedProjections = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ScopedSyncSnapshotsCompanion.insert({
+    required String accountId,
+    required String communityId,
+    required String mode,
+    required String dataMode,
+    required int scopeEpoch,
+    required int epoch,
+    required int lastSequence,
+    required String cursor,
+    required Uint8List encryptedProjections,
+    this.rowid = const Value.absent(),
+  }) : accountId = Value(accountId),
+       communityId = Value(communityId),
+       mode = Value(mode),
+       dataMode = Value(dataMode),
+       scopeEpoch = Value(scopeEpoch),
+       epoch = Value(epoch),
+       lastSequence = Value(lastSequence),
+       cursor = Value(cursor),
+       encryptedProjections = Value(encryptedProjections);
+  static Insertable<ScopedSyncSnapshot> custom({
+    Expression<String>? accountId,
+    Expression<String>? communityId,
+    Expression<String>? mode,
+    Expression<String>? dataMode,
+    Expression<int>? scopeEpoch,
+    Expression<int>? epoch,
+    Expression<int>? lastSequence,
+    Expression<String>? cursor,
+    Expression<Uint8List>? encryptedProjections,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (accountId != null) 'account_id': accountId,
+      if (communityId != null) 'community_id': communityId,
+      if (mode != null) 'mode': mode,
+      if (dataMode != null) 'data_mode': dataMode,
+      if (scopeEpoch != null) 'scope_epoch': scopeEpoch,
+      if (epoch != null) 'epoch': epoch,
+      if (lastSequence != null) 'last_sequence': lastSequence,
+      if (cursor != null) 'cursor': cursor,
+      if (encryptedProjections != null)
+        'encrypted_projections': encryptedProjections,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ScopedSyncSnapshotsCompanion copyWith({
+    Value<String>? accountId,
+    Value<String>? communityId,
+    Value<String>? mode,
+    Value<String>? dataMode,
+    Value<int>? scopeEpoch,
+    Value<int>? epoch,
+    Value<int>? lastSequence,
+    Value<String>? cursor,
+    Value<Uint8List>? encryptedProjections,
+    Value<int>? rowid,
+  }) {
+    return ScopedSyncSnapshotsCompanion(
+      accountId: accountId ?? this.accountId,
+      communityId: communityId ?? this.communityId,
+      mode: mode ?? this.mode,
+      dataMode: dataMode ?? this.dataMode,
+      scopeEpoch: scopeEpoch ?? this.scopeEpoch,
+      epoch: epoch ?? this.epoch,
+      lastSequence: lastSequence ?? this.lastSequence,
+      cursor: cursor ?? this.cursor,
+      encryptedProjections: encryptedProjections ?? this.encryptedProjections,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (accountId.present) {
+      map['account_id'] = Variable<String>(accountId.value);
+    }
+    if (communityId.present) {
+      map['community_id'] = Variable<String>(communityId.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<String>(mode.value);
+    }
+    if (dataMode.present) {
+      map['data_mode'] = Variable<String>(dataMode.value);
+    }
+    if (scopeEpoch.present) {
+      map['scope_epoch'] = Variable<int>(scopeEpoch.value);
+    }
+    if (epoch.present) {
+      map['epoch'] = Variable<int>(epoch.value);
+    }
+    if (lastSequence.present) {
+      map['last_sequence'] = Variable<int>(lastSequence.value);
+    }
+    if (cursor.present) {
+      map['cursor'] = Variable<String>(cursor.value);
+    }
+    if (encryptedProjections.present) {
+      map['encrypted_projections'] = Variable<Uint8List>(
+        encryptedProjections.value,
+      );
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ScopedSyncSnapshotsCompanion(')
+          ..write('accountId: $accountId, ')
+          ..write('communityId: $communityId, ')
+          ..write('mode: $mode, ')
+          ..write('dataMode: $dataMode, ')
+          ..write('scopeEpoch: $scopeEpoch, ')
+          ..write('epoch: $epoch, ')
+          ..write('lastSequence: $lastSequence, ')
+          ..write('cursor: $cursor, ')
+          ..write('encryptedProjections: $encryptedProjections, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $InboxItemsTable extends InboxItems
     with TableInfo<$InboxItemsTable, InboxItem> {
   @override
@@ -12038,6 +12625,8 @@ abstract class _$JagaDatabase extends GeneratedDatabase {
   late final $LocalOverlaysTable localOverlays = $LocalOverlaysTable(this);
   late final $TrustRostersTable trustRosters = $TrustRostersTable(this);
   late final $SyncMetasTable syncMetas = $SyncMetasTable(this);
+  late final $ScopedSyncSnapshotsTable scopedSyncSnapshots =
+      $ScopedSyncSnapshotsTable(this);
   late final $InboxItemsTable inboxItems = $InboxItemsTable(this);
   late final OutboxDao outboxDao = OutboxDao(this as JagaDatabase);
   @override
@@ -12061,6 +12650,7 @@ abstract class _$JagaDatabase extends GeneratedDatabase {
     localOverlays,
     trustRosters,
     syncMetas,
+    scopedSyncSnapshots,
     inboxItems,
   ];
 }
@@ -17622,6 +18212,317 @@ typedef $$SyncMetasTableProcessedTableManager =
       SyncMeta,
       PrefetchHooks Function()
     >;
+typedef $$ScopedSyncSnapshotsTableCreateCompanionBuilder =
+    ScopedSyncSnapshotsCompanion Function({
+      required String accountId,
+      required String communityId,
+      required String mode,
+      required String dataMode,
+      required int scopeEpoch,
+      required int epoch,
+      required int lastSequence,
+      required String cursor,
+      required Uint8List encryptedProjections,
+      Value<int> rowid,
+    });
+typedef $$ScopedSyncSnapshotsTableUpdateCompanionBuilder =
+    ScopedSyncSnapshotsCompanion Function({
+      Value<String> accountId,
+      Value<String> communityId,
+      Value<String> mode,
+      Value<String> dataMode,
+      Value<int> scopeEpoch,
+      Value<int> epoch,
+      Value<int> lastSequence,
+      Value<String> cursor,
+      Value<Uint8List> encryptedProjections,
+      Value<int> rowid,
+    });
+
+class $$ScopedSyncSnapshotsTableFilterComposer
+    extends Composer<_$JagaDatabase, $ScopedSyncSnapshotsTable> {
+  $$ScopedSyncSnapshotsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get dataMode => $composableBuilder(
+    column: $table.dataMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get scopeEpoch => $composableBuilder(
+    column: $table.scopeEpoch,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get epoch => $composableBuilder(
+    column: $table.epoch,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lastSequence => $composableBuilder(
+    column: $table.lastSequence,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get cursor => $composableBuilder(
+    column: $table.cursor,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get encryptedProjections => $composableBuilder(
+    column: $table.encryptedProjections,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ScopedSyncSnapshotsTableOrderingComposer
+    extends Composer<_$JagaDatabase, $ScopedSyncSnapshotsTable> {
+  $$ScopedSyncSnapshotsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get mode => $composableBuilder(
+    column: $table.mode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get dataMode => $composableBuilder(
+    column: $table.dataMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get scopeEpoch => $composableBuilder(
+    column: $table.scopeEpoch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get epoch => $composableBuilder(
+    column: $table.epoch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get lastSequence => $composableBuilder(
+    column: $table.lastSequence,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get cursor => $composableBuilder(
+    column: $table.cursor,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get encryptedProjections => $composableBuilder(
+    column: $table.encryptedProjections,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ScopedSyncSnapshotsTableAnnotationComposer
+    extends Composer<_$JagaDatabase, $ScopedSyncSnapshotsTable> {
+  $$ScopedSyncSnapshotsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get accountId =>
+      $composableBuilder(column: $table.accountId, builder: (column) => column);
+
+  GeneratedColumn<String> get communityId => $composableBuilder(
+    column: $table.communityId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
+
+  GeneratedColumn<String> get dataMode =>
+      $composableBuilder(column: $table.dataMode, builder: (column) => column);
+
+  GeneratedColumn<int> get scopeEpoch => $composableBuilder(
+    column: $table.scopeEpoch,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get epoch =>
+      $composableBuilder(column: $table.epoch, builder: (column) => column);
+
+  GeneratedColumn<int> get lastSequence => $composableBuilder(
+    column: $table.lastSequence,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get cursor =>
+      $composableBuilder(column: $table.cursor, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get encryptedProjections => $composableBuilder(
+    column: $table.encryptedProjections,
+    builder: (column) => column,
+  );
+}
+
+class $$ScopedSyncSnapshotsTableTableManager
+    extends
+        RootTableManager<
+          _$JagaDatabase,
+          $ScopedSyncSnapshotsTable,
+          ScopedSyncSnapshot,
+          $$ScopedSyncSnapshotsTableFilterComposer,
+          $$ScopedSyncSnapshotsTableOrderingComposer,
+          $$ScopedSyncSnapshotsTableAnnotationComposer,
+          $$ScopedSyncSnapshotsTableCreateCompanionBuilder,
+          $$ScopedSyncSnapshotsTableUpdateCompanionBuilder,
+          (
+            ScopedSyncSnapshot,
+            BaseReferences<
+              _$JagaDatabase,
+              $ScopedSyncSnapshotsTable,
+              ScopedSyncSnapshot
+            >,
+          ),
+          ScopedSyncSnapshot,
+          PrefetchHooks Function()
+        > {
+  $$ScopedSyncSnapshotsTableTableManager(
+    _$JagaDatabase db,
+    $ScopedSyncSnapshotsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ScopedSyncSnapshotsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ScopedSyncSnapshotsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$ScopedSyncSnapshotsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> accountId = const Value.absent(),
+                Value<String> communityId = const Value.absent(),
+                Value<String> mode = const Value.absent(),
+                Value<String> dataMode = const Value.absent(),
+                Value<int> scopeEpoch = const Value.absent(),
+                Value<int> epoch = const Value.absent(),
+                Value<int> lastSequence = const Value.absent(),
+                Value<String> cursor = const Value.absent(),
+                Value<Uint8List> encryptedProjections = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ScopedSyncSnapshotsCompanion(
+                accountId: accountId,
+                communityId: communityId,
+                mode: mode,
+                dataMode: dataMode,
+                scopeEpoch: scopeEpoch,
+                epoch: epoch,
+                lastSequence: lastSequence,
+                cursor: cursor,
+                encryptedProjections: encryptedProjections,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String accountId,
+                required String communityId,
+                required String mode,
+                required String dataMode,
+                required int scopeEpoch,
+                required int epoch,
+                required int lastSequence,
+                required String cursor,
+                required Uint8List encryptedProjections,
+                Value<int> rowid = const Value.absent(),
+              }) => ScopedSyncSnapshotsCompanion.insert(
+                accountId: accountId,
+                communityId: communityId,
+                mode: mode,
+                dataMode: dataMode,
+                scopeEpoch: scopeEpoch,
+                epoch: epoch,
+                lastSequence: lastSequence,
+                cursor: cursor,
+                encryptedProjections: encryptedProjections,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$ScopedSyncSnapshotsTable, ScopedSyncSnapshot>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$JagaDatabase,
+                    $ScopedSyncSnapshotsTable,
+                    ScopedSyncSnapshot
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ScopedSyncSnapshotsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$JagaDatabase,
+      $ScopedSyncSnapshotsTable,
+      ScopedSyncSnapshot,
+      $$ScopedSyncSnapshotsTableFilterComposer,
+      $$ScopedSyncSnapshotsTableOrderingComposer,
+      $$ScopedSyncSnapshotsTableAnnotationComposer,
+      $$ScopedSyncSnapshotsTableCreateCompanionBuilder,
+      $$ScopedSyncSnapshotsTableUpdateCompanionBuilder,
+      (
+        ScopedSyncSnapshot,
+        BaseReferences<
+          _$JagaDatabase,
+          $ScopedSyncSnapshotsTable,
+          ScopedSyncSnapshot
+        >,
+      ),
+      ScopedSyncSnapshot,
+      PrefetchHooks Function()
+    >;
 typedef $$InboxItemsTableCreateCompanionBuilder =
     InboxItemsCompanion Function({
       required String itemId,
@@ -17923,6 +18824,8 @@ class $JagaDatabaseManager {
       $$TrustRostersTableTableManager(_db, _db.trustRosters);
   $$SyncMetasTableTableManager get syncMetas =>
       $$SyncMetasTableTableManager(_db, _db.syncMetas);
+  $$ScopedSyncSnapshotsTableTableManager get scopedSyncSnapshots =>
+      $$ScopedSyncSnapshotsTableTableManager(_db, _db.scopedSyncSnapshots);
   $$InboxItemsTableTableManager get inboxItems =>
       $$InboxItemsTableTableManager(_db, _db.inboxItems);
 }

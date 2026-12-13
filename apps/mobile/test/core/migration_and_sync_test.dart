@@ -105,7 +105,7 @@ void main() {
 
       expect(await upgraded.select(upgraded.outboxEvents).get(), isEmpty);
       expect(await upgraded.select(upgraded.eventReceipts).get(), isEmpty);
-      expect(upgraded.schemaVersion, 2);
+      expect(upgraded.schemaVersion, 3);
     });
   });
 

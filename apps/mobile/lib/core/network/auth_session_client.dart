@@ -36,6 +36,7 @@ class AuthSessionClient {
 
   Future<StoredSession>? _refreshInFlight;
   int _generation = 0;
+  Future<void> _storedWrite = Future<void>.value();
 
   /// Starts a session-mutating operation and returns its generation.
   int _beginMutation() => ++_generation;
@@ -49,6 +50,24 @@ class AuthSessionClient {
         userMessage: 'Sesi sudah berubah. Muat ulang aplikasi.',
       );
     }
+  }
+
+  Future<void> _commitSession(int generation, StoredSession? next) {
+    final attempt = _storedWrite.then((_) async {
+      _requireCurrent(generation);
+      if (next == null) {
+        await _store.clear();
+      } else {
+        await _store.save(next);
+      }
+      _requireCurrent(generation);
+    });
+    // A failed write is returned to its caller and releases the next writer.
+    _storedWrite = attempt.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return attempt;
   }
 
   Future<AppResult<StoredSession>> login({
@@ -71,7 +90,7 @@ class AuthSessionClient {
 
       // Clear any previous session first so a failed provision cannot leave a
       // half-valid account behind.
-      await _store.clear();
+      await _commitSession(generation, null);
       var session = _toStored(auth, now: DateTime.now().toUtc());
       if (!auth.deviceRegistered && !auth.mustChangePassword) {
         session = await _provision(
@@ -83,7 +102,7 @@ class AuthSessionClient {
 
       _requireCurrent(generation);
       assertSessionPersistable(session);
-      await _store.save(session);
+      await _commitSession(generation, session);
       return session;
     });
   }
@@ -91,10 +110,11 @@ class AuthSessionClient {
   /// Restores a session that is still within its refresh lifetime. An expired
   /// refresh token is not silently reused: the caller must log in again.
   Future<StoredSession?> restore() async {
+    final generation = _generation;
     final stored = await _store.read();
-    if (stored == null) return null;
+    if (generation != _generation || stored == null) return null;
     if (stored.refreshExpiresAtUtc.isBefore(DateTime.now().toUtc())) {
-      await _store.clear();
+      await _commitSession(generation, null);
       return null;
     }
     return stored;
@@ -117,7 +137,7 @@ class AuthSessionClient {
       final updated = session.copyWith(mustChangePassword: stillGated);
       // Persist the gate state first: if provisioning fails afterwards, the
       // stored session must still reflect what the server decided.
-      await _store.save(updated);
+      await _commitSession(generation, updated);
       if (stillGated) {
         throw AppFailure.validation(
           code: 'PASSWORD_STILL_GATED',
@@ -131,18 +151,18 @@ class AuthSessionClient {
           generation: generation,
         );
         _requireCurrent(generation);
-        await _store.save(provisioned);
+        await _commitSession(generation, provisioned);
       }
     });
   }
 
   Future<void> logout() async {
-    final session = await _store.read();
-    // Invalidate any in-flight refresh before clearing, so a late response
-    // cannot write the old session back.
-    _beginMutation();
+    // Fence delayed reads and refreshes before touching durable state.
+    final generation = _beginMutation();
     _refreshInFlight = null;
-    await _store.clear();
+    final session = await _store.read();
+    _requireCurrent(generation);
+    await _commitSession(generation, null);
     if (session == null) return;
     try {
       await _api.logout(accessToken: session.accessToken);
@@ -155,7 +175,9 @@ class AuthSessionClient {
   /// Returns a usable access token, refreshing first when it is about to expire.
   Future<AppResult<String>> accessToken() async {
     return guardIo(() async {
+      final generation = _generation;
       final session = await _requireSession();
+      _requireCurrent(generation);
       final now = DateTime.now().toUtc();
       if (session.accessExpiresAtUtc.isAfter(now.add(refreshLeeway))) {
         return session.accessToken;
@@ -167,6 +189,62 @@ class AuthSessionClient {
   /// Invalidates the access token after a 401 so the next call refreshes once.
   Future<AppResult<String>> refreshAfterUnauthorized() async {
     return guardIo(() async => (await _refreshOnce()).accessToken);
+  }
+
+  /// Execute one scope-bound HTTP request, refreshing at most once on 401.
+  Future<T> scopedRequest<T>(
+    SessionState expected,
+    Future<T> Function(StoredSession) request,
+  ) async {
+    final generation = _generation;
+    Future<StoredSession> checkedSession() async {
+      _requireCurrent(generation);
+      final stored = await _store.read();
+      _requireCurrent(generation);
+      if (stored == null) throw AppFailure.unauthorized();
+      if (stored.accountId != expected.accountId ||
+          stored.membershipId != expected.membershipId ||
+          stored.communityId != expected.communityId ||
+          stored.areaId != expected.areaId ||
+          stored.scopeEpoch != expected.scopeEpoch ||
+          stored.dataMode != expected.dataMode.wireName ||
+          _mapRole(stored.role, stored.areaId) != expected.role) {
+        throw AppFailure.conflict(
+          code: 'SCOPE_EPOCH_MISMATCH',
+          userMessage:
+              'Cakupan akun sudah berubah. Masuk ulang untuk melanjutkan.',
+        );
+      }
+      if (stored.mustChangePassword) {
+        throw AppFailure.forbidden(code: 'PASSWORD_CHANGE_REQUIRED');
+      }
+      return stored;
+    }
+
+    await checkedSession();
+    final token = await accessToken();
+    if (token.failureOrNull case final failure?) throw failure;
+    final session = await checkedSession();
+
+    late final T result;
+    try {
+      result = await request(session);
+    } on AppFailure catch (failure) {
+      _requireCurrent(generation);
+      if (failure.kind != AppFailureKind.unauthorized ||
+          failure.code == 'KEY_REVOKED' ||
+          failure.code == 'TOKEN_REUSED') {
+        rethrow;
+      }
+      final refreshed = await refreshAfterUnauthorized();
+      if (refreshed.failureOrNull case final failure?) throw failure;
+      final updated = await checkedSession();
+      final retried = await request(updated);
+      await checkedSession();
+      return retried;
+    }
+    await checkedSession();
+    return result;
   }
 
   Future<StoredSession> _refreshOnce() {
@@ -191,7 +269,7 @@ class AuthSessionClient {
     final now = DateTime.now().toUtc();
     if (session.refreshExpiresAtUtc.isBefore(now)) {
       _requireCurrent(generation);
-      await _store.clear();
+      await _commitSession(generation, null);
       throw AppFailure.unauthorized();
     }
 
@@ -203,8 +281,8 @@ class AuthSessionClient {
       // response from account A must not erase account B's session.
       if (failure.code == 'KEY_REVOKED' || failure.code == 'TOKEN_REUSED') {
         _requireCurrent(generation);
-        _beginMutation();
-        await _store.clear();
+        final revokedGeneration = _beginMutation();
+        await _commitSession(revokedGeneration, null);
       }
       rethrow;
     }
@@ -215,6 +293,11 @@ class AuthSessionClient {
     final sameScope =
         refreshed.accountId == session.accountId &&
         refreshed.communityId == session.communityId &&
+        refreshed.membershipId == session.membershipId &&
+        refreshed.role == session.role &&
+        refreshed.areaId == session.areaId &&
+        refreshed.householdId == session.householdId &&
+        refreshed.dataMode == session.dataMode &&
         refreshed.scopeEpoch == session.scopeEpoch;
     // A lease belongs to one account, community, and scope epoch. Carrying it
     // across a change would unlock private data that the new scope never granted.
@@ -227,7 +310,7 @@ class AuthSessionClient {
         : refreshed;
 
     _requireCurrent(generation);
-    await _store.save(next);
+    await _commitSession(generation, next);
     return next;
   }
 

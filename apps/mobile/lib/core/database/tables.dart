@@ -297,6 +297,22 @@ class SyncMetas extends Table {
   Set<Column<Object>> get primaryKey => {accountId, mode};
 }
 
+/// Scoped projections encrypted with a key kept in OS secure storage.
+class ScopedSyncSnapshots extends Table {
+  TextColumn get accountId => text()();
+  TextColumn get communityId => text()();
+  TextColumn get mode => text()();
+  TextColumn get dataMode => text()();
+  IntColumn get scopeEpoch => integer()();
+  IntColumn get epoch => integer()();
+  IntColumn get lastSequence => integer()();
+  TextColumn get cursor => text()();
+  BlobColumn get encryptedProjections => blob()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {accountId, mode};
+}
+
 /// Durable inbox items with local read flag (reading never implies ACK).
 class InboxItems extends Table {
   TextColumn get itemId => text()();

@@ -19,7 +19,7 @@ abstract interface class JagaRepository {
     required String currentPassword,
     required String newPassword,
   });
-  Future<AppResult<BootstrapSnapshot>> bootstrap();
+  Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode});
 
   // --- Guest / Public Catalog (available without login) ---
   Stream<List<VolcanoView>> watchPublicVolcanoes();
@@ -49,7 +49,7 @@ abstract interface class JagaRepository {
   bool get supportsRoadReports => true;
   Stream<SyncView> watchSync();
   Stream<List<InboxItemView>> watchInbox();
-  Future<AppResult<SyncRunResult>> syncNow();
+  Future<AppResult<SyncRunResult>> syncNow({AppMode? mode});
   Future<AppResult<void>> markInboxRead(String itemId);
 
   // --- Unified Offline/Online Field Actions (JAGA2 signed events) ---
