@@ -4820,6 +4820,37 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     assert_eq!(status, StatusCode::OK, "review drill: {drill_review}");
     assert_eq!(drill_review["data"]["mode"], "drill");
 
+    let mismatched_operation = rt01_coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.drill_op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "transport",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (status, mismatched) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_coord.access_token),
+        Some(json!({"events": [mismatched_operation]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mismatched["data"]["receipts"][0]["result"], "rejected");
+    assert_eq!(
+        mismatched["data"]["receipts"][0]["code"],
+        "OPERATION_NOT_FOUND"
+    );
+
     let signed_drill_id = Uuid::new_v4();
     let signed_drill = rt01_coord.sign_event(json!({
         "schema_version": 2,

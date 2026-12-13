@@ -2820,6 +2820,24 @@ async fn handle_need_observed(
         return Ok(EventOutcome::rejected("INVALID_SOURCE_METHOD"));
     }
 
+    let is_paper = payload.source_method == "paper_transcribed";
+    if is_paper && !matches!(payload.observed_state.as_str(), "reported" | "unknown") {
+        return Ok(EventOutcome::rejected("FORBIDDEN"));
+    }
+    if let (true, Some(operation_id)) = (is_paper, body.operation_id) {
+        let operation_in_scope: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE community_id = $1 AND mode = $2 AND id = $3 FOR SHARE)",
+        )
+        .bind(member.community_id)
+        .bind(&body.mode)
+        .bind(operation_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !operation_in_scope {
+            return Ok(EventOutcome::rejected("OPERATION_NOT_FOUND"));
+        }
+    }
+
     let res_row: Option<(Uuid, Uuid)> = sqlx::query_as(
         r#"
         SELECT r.household_id, h.area_id
@@ -2837,11 +2855,6 @@ async fn handle_need_observed(
     let Some((household_id, area_id)) = res_row else {
         return Ok(EventOutcome::rejected("SUBJECT_NOT_FOUND"));
     };
-
-    let is_paper = payload.source_method == "paper_transcribed";
-    if is_paper && !matches!(payload.observed_state.as_str(), "reported" | "unknown") {
-        return Ok(EventOutcome::rejected("FORBIDDEN"));
-    }
 
     // Role & scope enforcement aligned with online roster policy; unverified observations never
     // silently promote official verification or auto-escalate priority bands.
