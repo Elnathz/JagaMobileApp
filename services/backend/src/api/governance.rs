@@ -1071,6 +1071,147 @@ pub async fn resolve_review_case(
                 "Resolusi konflik keberadaan wajib memilih bukti observasi yang sah.".to_string(),
             ));
         }
+    } else if case.kind == "paper_transcription" && case.subject_kind == "resident" {
+        let is_rejected = matches!(
+            disposition.to_ascii_lowercase().as_str(),
+            "reject" | "rejected" | "dismiss" | "dismissed"
+        );
+        let transcription_id = existing_evidence
+            .iter()
+            .rev()
+            .find(|e| {
+                e.evidence_kind == "transcription"
+                    && (is_rejected || selected_ids.contains(&e.evidence_id))
+            })
+            .map(|e| e.evidence_id)
+            .ok_or_else(|| {
+                AppError::InvalidInput(
+                    "Resolusi transkripsi kertas memerlukan bukti yang sah.".to_string(),
+                )
+            })?;
+
+        #[derive(sqlx::FromRow)]
+        struct ReviewTranscriptionRow {
+            operation_id: Option<Uuid>,
+            operation_in_scope: bool,
+            area_id: Uuid,
+            need_code: Option<String>,
+            observed_at: OffsetDateTime,
+        }
+
+        let tx_row = sqlx::query_as::<_, ReviewTranscriptionRow>(
+            r#"
+            SELECT t.operation_id, (t.operation_id IS NULL OR o.id IS NOT NULL) AS operation_in_scope,
+                   t.area_id, t.need_code, t.observed_at
+            FROM paper_transcriptions t
+            LEFT JOIN operations o
+                ON o.id = t.operation_id AND o.community_id = t.community_id AND o.mode = t.mode
+            WHERE t.id = $1 AND t.community_id = $2 AND t.mode = $3
+              AND t.review_case_id = $4 AND t.subject_kind = 'resident' AND t.subject_id = $5
+            "#,
+        )
+        .bind(transcription_id)
+        .bind(case.community_id)
+        .bind(&case.mode)
+        .bind(case.id)
+        .bind(case.subject_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::InvalidInput("Bukti transkripsi kertas tidak sesuai dengan kasus.".to_string())
+        })?;
+
+        scope_area_id = Some(tx_row.area_id);
+        scope_operation_id = tx_row.operation_id.filter(|_| tx_row.operation_in_scope);
+        if (!is_rejected && !tx_row.operation_in_scope)
+            || req
+                .operation_id
+                .is_some_and(|id| Some(id) != scope_operation_id)
+        {
+            return Err(AppError::InvalidInput(
+                "Operasi tidak sesuai dengan bukti transkripsi kertas.".to_string(),
+            ));
+        }
+
+        // The resident_needs projection belongs to operational mode only.
+        if !is_rejected && case.mode == "operational" {
+            if let Some(need_code) = tx_row.need_code {
+                let existing_need: Option<(Uuid, i64)> = sqlx::query_as(
+                    r#"
+                    SELECT id, version
+                    FROM resident_needs
+                    WHERE community_id = $1
+                      AND resident_id = $2
+                      AND need_code = $3
+                      AND state IN ('reported', 'verified', 'unknown')
+                    FOR UPDATE
+                    "#,
+                )
+                .bind(member.community_id)
+                .bind(case.subject_id)
+                .bind(&need_code)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+                let need_ver = if let Some((need_id, cur_ver)) = existing_need {
+                    let next_ver = cur_ver + 1;
+                    sqlx::query(
+                        r#"
+                        UPDATE resident_needs
+                        SET source_method = 'paper_transcribed',
+                            state = 'verified',
+                            observed_at = GREATEST(observed_at, $2),
+                            reviewed_by = $3,
+                            reviewed_at = NOW(),
+                            version = $4
+                        WHERE id = $1
+                        "#,
+                    )
+                    .bind(need_id)
+                    .bind(tx_row.observed_at)
+                    .bind(member.account_id)
+                    .bind(next_ver)
+                    .execute(&mut *tx)
+                    .await?;
+                    next_ver
+                } else {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO resident_needs (
+                            id, community_id, resident_id, need_code, source_method, state,
+                            observed_at, reviewed_by, reviewed_at
+                        )
+                        VALUES ($1, $2, $3, $4, 'paper_transcribed', 'verified', $5, $6, NOW())
+                        "#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(member.community_id)
+                    .bind(case.subject_id)
+                    .bind(&need_code)
+                    .bind(tx_row.observed_at)
+                    .bind(member.account_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    1
+                };
+
+                let _ = append_scoped_change_tx(
+                    &mut tx,
+                    ScopedChangeLogEntry {
+                        community_id: member.community_id,
+                        mode: &case.mode,
+                        entity_kind: "resident",
+                        entity_id: case.subject_id,
+                        op: "upsert",
+                        entity_version: Some(need_ver),
+                        scope_area_id: Some(tx_row.area_id),
+                        scope_operation_id,
+                        scope_site_id: None,
+                    },
+                )
+                .await?;
+            }
+        }
     }
 
     let updated_case = sqlx::query_as::<_, ReviewCaseRow>(
@@ -3056,6 +3197,290 @@ pub async fn list_followup_cases(
         StatusCode::OK,
         Json(wrap_response(
             dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreatePaperTranscriptionRequest {
+    pub mode: String,
+    pub subject_id: Uuid,
+    pub operation_id: Option<Uuid>,
+    pub need_code: String,
+    pub observed_state: String,
+    pub original_observer_label: String,
+    pub observed_at: String,
+    pub evidence_ref: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PaperTranscriptionDto {
+    pub transcription_id: Uuid,
+    pub review_case_id: Uuid,
+    pub mode: String,
+    pub subject_id: Uuid,
+    pub area_id: Uuid,
+    pub need_code: String,
+    pub observed_state: String,
+    pub status: String,
+}
+
+pub async fn create_paper_transcription(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Json(req): Json<CreatePaperTranscriptionRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<PaperTranscriptionDto>>), AppError> {
+    if !matches!(req.mode.as_str(), "operational" | "drill") {
+        return Err(AppError::InvalidInput(
+            "mode harus 'operational' atau 'drill'.".to_string(),
+        ));
+    }
+    if !matches!(
+        req.need_code.as_str(),
+        "mobility_support"
+            | "assistive_device"
+            | "escort"
+            | "transport"
+            | "medication_continuity"
+            | "health_worker_support"
+            | "communication_access"
+            | "unaccompanied_child"
+            | "pregnancy_support"
+            | "other_functional"
+    ) {
+        return Err(AppError::InvalidInput("need_code tidak valid.".to_string()));
+    }
+    if !matches!(req.observed_state.as_str(), "reported" | "unknown") {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Transkripsi kertas hanya dapat mencatat status 'reported' atau 'unknown' dan wajib melalui review."
+                .to_string(),
+        ));
+    }
+    let observer_label = req.original_observer_label.trim();
+    if observer_label.is_empty() || observer_label.chars().count() > 160 {
+        return Err(AppError::InvalidInput(
+            "original_observer_label wajib diisi (1-160 karakter).".to_string(),
+        ));
+    }
+    let observed_at = OffsetDateTime::parse(
+        req.observed_at.trim(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|_| AppError::InvalidInput("observed_at harus berformat RFC3339.".to_string()))?;
+
+    if let Some(ref raw_ref) = req.evidence_ref {
+        let parsed = Uuid::parse_str(raw_ref.trim()).map_err(|_| {
+            AppError::InvalidInput("evidence_ref harus berupa canonical UUID v4.".to_string())
+        })?;
+        if parsed.get_version_num() != 4 || raw_ref.trim() != parsed.hyphenated().to_string() {
+            return Err(AppError::InvalidInput(
+                "evidence_ref harus berupa canonical lowercase UUID v4.".to_string(),
+            ));
+        }
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let area_id: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT h.area_id
+        FROM residents r
+        JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+        WHERE r.community_id = $1 AND r.id = $2
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(req.subject_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(area_id) = area_id else {
+        return Err(AppError::NotFound);
+    };
+
+    match member.role.as_str() {
+        "resident" => {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Warga tidak dapat mengirim transkripsi kertas.".to_string(),
+            ));
+        }
+        "coordinator" => {
+            if !member.can_manage_area(Some(area_id)) {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Koordinator RT hanya dapat mengakses area miliknya.".to_string(),
+                ));
+            }
+        }
+        _ => {
+            if !member
+                .has_scoped_capability_exec(
+                    &mut *tx,
+                    "transcribe_paper",
+                    Some(&req.mode),
+                    Some(area_id),
+                    None,
+                    req.operation_id,
+                )
+                .await?
+            {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Memerlukan grant transcribe_paper yang aktif dan sesuai scope.".to_string(),
+                ));
+            }
+        }
+    }
+
+    if let Some(operation_id) = req.operation_id {
+        let operation_in_scope: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(operation_id)
+        .bind(member.community_id)
+        .bind(&req.mode)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !operation_in_scope {
+            return Err(AppError::NotFound);
+        }
+    }
+
+    let transcription_id = Uuid::new_v4();
+    let review_case_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"
+        INSERT INTO review_cases (
+            id, community_id, mode, kind, subject_kind, subject_id, status
+        )
+        VALUES ($1, $2, $3, 'paper_transcription', 'resident', $4, 'OPEN')
+        "#,
+    )
+    .bind(review_case_id)
+    .bind(member.community_id)
+    .bind(&req.mode)
+    .bind(req.subject_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO paper_transcriptions (
+            id, community_id, mode, subject_kind, subject_id, operation_id, area_id,
+            need_code, observed_state, source_method, original_observer_label,
+            observed_at, transcribed_by, evidence_ref, review_case_id
+        )
+        VALUES ($1, $2, $3, 'resident', $4, $5, $6, $7, $8, 'paper_transcribed', $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(transcription_id)
+    .bind(member.community_id)
+    .bind(&req.mode)
+    .bind(req.subject_id)
+    .bind(req.operation_id)
+    .bind(area_id)
+    .bind(&req.need_code)
+    .bind(&req.observed_state)
+    .bind(observer_label)
+    .bind(observed_at)
+    .bind(member.account_id)
+    .bind(req.evidence_ref.as_deref().map(str::trim))
+    .bind(review_case_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO review_evidence (review_id, evidence_kind, evidence_id)
+        VALUES ($1, 'transcription', $2)
+        ON CONFLICT DO NOTHING
+        "#,
+    )
+    .bind(review_case_id)
+    .bind(transcription_id)
+    .execute(&mut *tx)
+    .await?;
+
+    // Only operational transcriptions can add provisional entries to resident_needs.
+    if req.mode == "operational" {
+        sqlx::query(
+            r#"
+            INSERT INTO resident_needs (
+                id, community_id, resident_id, need_code, source_method, state,
+                observed_at, reviewed_by, reviewed_at
+            )
+            VALUES ($1, $2, $3, $4, 'paper_transcribed', $5, $6, NULL, NULL)
+            ON CONFLICT (resident_id, need_code)
+            WHERE state IN ('reported', 'verified', 'unknown') DO NOTHING
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(req.subject_id)
+        .bind(&req.need_code)
+        .bind(&req.observed_state)
+        .bind(observed_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+        VALUES ($1, $2, $3, 'paper_transcription.submit', 'review_case', $4, $5, 'applied')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(review_case_id)
+    .bind(format!("need={}; observer={observer_label}", req.need_code))
+    .execute(&mut *tx)
+    .await?;
+
+    let seq = append_scoped_change_tx(
+        &mut tx,
+        ScopedChangeLogEntry {
+            community_id: member.community_id,
+            mode: &req.mode,
+            entity_kind: "review_case",
+            entity_id: review_case_id,
+            op: "upsert",
+            entity_version: Some(1),
+            scope_area_id: Some(area_id),
+            scope_operation_id: req.operation_id,
+            scope_site_id: None,
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+    state.notify_invalidate(
+        member.community_id,
+        &req.mode,
+        seq,
+        "review_case",
+        Some(area_id),
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(wrap_response(
+            PaperTranscriptionDto {
+                transcription_id,
+                review_case_id,
+                mode: req.mode,
+                subject_id: req.subject_id,
+                area_id,
+                need_code: req.need_code,
+                observed_state: req.observed_state,
+                status: "OPEN".to_string(),
+            },
             state.magma_mode,
             Some(member.scope_epoch),
         )),
