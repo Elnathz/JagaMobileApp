@@ -2199,24 +2199,24 @@ async fn handle_whereabouts_reported(
     ))
 }
 
+/// Validates that `evidence_ref` is strictly a canonical lowercase RFC-4122 UUID v4
+/// (system/app-generated opaque identifier carrying zero free-text or PII).
 pub fn is_valid_opaque_evidence_ref(raw: &str) -> bool {
-    if raw.len() < 3 || raw.len() > 64 {
-        return false;
-    }
-    if !raw
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+    if raw.len() != 36
+        || !raw
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
     {
         return false;
     }
-    // Must be a structured opaque code with at least one delimiter (e.g. `ev-01`, `doc:ref-1`)
-    // and at least one ASCII letter so single words ("Siti") and phone numbers ("0812-3456") fail.
-    let has_delimiter = raw.contains('-') || raw.contains('_') || raw.contains(':');
-    let has_alpha = raw.chars().any(|c| c.is_ascii_alphabetic());
-    let valid_segments = raw
-        .split(['-', '_', ':'])
-        .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric()));
-    has_delimiter && has_alpha && valid_segments
+    match Uuid::parse_str(raw) {
+        Ok(u) => {
+            u.get_version_num() == 4
+                && u.get_variant() == uuid::Variant::RFC4122
+                && u.hyphenated().to_string() == raw
+        }
+        Err(_) => false,
+    }
 }
 
 async fn handle_whereabouts_verified(
@@ -3005,7 +3005,7 @@ async fn handle_contingency_observed(
 
     let authorized = if member.role == "resident" {
         false
-    } else if member.role == "coordinator" {
+    } else if member.is_desa_coordinator() {
         true
     } else {
         member
@@ -3118,26 +3118,17 @@ async fn handle_handover_observed(
         return Ok(EventOutcome::rejected("INVALID_ACK_CODE"));
     }
 
-    let row: Option<(Uuid, Option<Uuid>, Option<Uuid>, String)> = sqlx::query_as(
-        r#"
-        SELECT incoming_actor_id, operation_id, site_id, status
-        FROM handovers
-        WHERE id = $1 AND community_id = $2
-        FOR UPDATE
-        "#,
-    )
-    .bind(payload.handover_id)
-    .bind(member.community_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-
-    let Some((incoming_actor_id, operation_id, site_id, cur_status)) = row else {
+    let Some((row, mode)) =
+        super::governance::lock_handover(tx, member, payload.handover_id).await?
+    else {
         return Ok(EventOutcome::rejected("HANDOVER_NOT_FOUND"));
     };
-    if incoming_actor_id != member.account_id {
+    if mode != body.mode || !row.can_ack(tx, member, &mode).await? {
         return Ok(EventOutcome::rejected("FORBIDDEN"));
     }
-    if cur_status == "ACKNOWLEDGED" {
+    let operation_id = row.operation_id;
+    let site_id = row.site_id;
+    if row.status == "ACKNOWLEDGED" {
         return Ok(EventOutcome::accepted_noop(
             "HANDOVER_ALREADY_ACKNOWLEDGED",
             None,
@@ -3376,6 +3367,7 @@ pub async fn pull_sync_changes(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
@@ -3406,6 +3398,7 @@ pub async fn pull_sync_changes(
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record')
                                 AND ($5::UUID IS NULL OR c.scope_area_id = $5)
                                 AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)

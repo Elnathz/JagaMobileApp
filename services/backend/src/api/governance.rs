@@ -275,14 +275,14 @@ pub async fn map_contingency_journal(
         ));
     }
 
-    let op_mode: Option<String> =
-        sqlx::query_scalar("SELECT mode FROM operations WHERE id = $1 AND community_id = $2")
+    let op_info: Option<(String, String)> =
+        sqlx::query_as("SELECT mode, status FROM operations WHERE id = $1 AND community_id = $2")
             .bind(req.operation_id)
             .bind(member.community_id)
             .fetch_optional(&mut *tx)
             .await?;
 
-    let Some(op_mode) = op_mode else {
+    let Some((op_mode, op_status)) = op_info else {
         return Err(AppError::NotFound);
     };
     if op_mode != mode {
@@ -290,11 +290,35 @@ pub async fn map_contingency_journal(
             "Mode operasi ({op_mode}) tidak cocok dengan mode jurnal kontingensi ({mode})."
         )));
     }
+    if op_status == "CLOSED" {
+        return Err(AppError::Conflict(
+            "OPERATION_CLOSED",
+            "Jurnal kontingensi tidak dapat dipetakan ke operasi yang sudah ditutup.".to_string(),
+        ));
+    }
 
     if !member.is_desa_coordinator() {
+        let rt_area_id = if member.is_rt_coordinator() {
+            let Some(rt_area) = member.area_id else {
+                return Err(AppError::Forbidden(
+                    "FORBIDDEN",
+                    "Koordinator RT tanpa area tidak berwenang memetakan jurnal kontingensi."
+                        .to_string(),
+                ));
+            };
+            Some(rt_area)
+        } else if member.role == "volunteer" {
+            None
+        } else {
+            return Err(AppError::Forbidden(
+                "FORBIDDEN",
+                "Tidak berwenang memetakan jurnal kontingensi.".to_string(),
+            ));
+        };
+
         let journal_in_scope: bool = actor_id == member.account_id
             || match member.area_id {
-                Some(rt_area) => {
+                Some(caller_area) => {
                     sqlx::query_scalar(
                         r#"
                     SELECT EXISTS(
@@ -308,32 +332,56 @@ pub async fn map_contingency_journal(
                     )
                     .bind(member.community_id)
                     .bind(actor_id)
-                    .bind(rt_area)
+                    .bind(caller_area)
                     .fetch_one(&mut *tx)
                     .await?
                 }
                 None => false,
             };
-        let has_op_grant = member
-            .has_scoped_capability_exec(
-                &mut *tx,
-                "contingency_record",
-                Some(&mode),
-                member.area_id,
-                None,
-                Some(req.operation_id),
+
+        let has_op_grant: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM staff_grants g
+                WHERE g.community_id = $1
+                  AND g.membership_id = $2
+                  AND g.mode = $3
+                  AND g.revoked_at IS NULL
+                  AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                  AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                  AND g.capability IN ('contingency_record', 'manage_operation')
+                  AND (g.operation_id IS NULL OR g.operation_id = $4)
+                  AND ($5::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $5)
+                  AND (
+                      g.site_id IS NULL
+                      OR EXISTS (
+                          SELECT 1 FROM operation_sites os
+                          WHERE os.community_id = g.community_id
+                            AND os.operation_id = $4
+                            AND os.site_id = g.site_id
+                      )
+                  )
+                  AND (
+                      COALESCE(g.area_id, $5::UUID) IS NULL
+                      OR EXISTS (
+                          SELECT 1 FROM operation_targets ot
+                          WHERE ot.community_id = g.community_id
+                            AND ot.operation_id = $4
+                            AND ot.area_id_snapshot = COALESCE(g.area_id, $5::UUID)
+                            AND ot.excluded_at IS NULL
+                      )
+                  )
             )
-            .await?
-            || member
-                .has_scoped_capability_exec(
-                    &mut *tx,
-                    "manage_operation",
-                    Some(&mode),
-                    member.area_id,
-                    None,
-                    Some(req.operation_id),
-                )
-                .await?;
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(member.membership_id)
+        .bind(&mode)
+        .bind(req.operation_id)
+        .bind(rt_area_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
         if !journal_in_scope || !has_op_grant {
             return Err(AppError::Forbidden(
                 "FORBIDDEN",
@@ -1117,16 +1165,16 @@ pub struct ListHandoversQuery {
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
-struct HandoverRow {
+pub(super) struct HandoverRow {
     id: Uuid,
     community_id: Uuid,
-    operation_id: Option<Uuid>,
-    site_id: Option<Uuid>,
+    pub(super) operation_id: Option<Uuid>,
+    pub(super) site_id: Option<Uuid>,
     outgoing_actor_id: Uuid,
     incoming_actor_id: Uuid,
     pending_manifest: Value,
     unresolved_case_ids: Vec<Uuid>,
-    status: String,
+    pub(super) status: String,
     created_at: OffsetDateTime,
     acknowledged_at: Option<OffsetDateTime>,
 }
@@ -1164,6 +1212,20 @@ impl HandoverRow {
     }
 }
 
+const MAX_HANDOVER_CASES: usize = 50;
+const MAX_HANDOVER_MANIFEST_ITEMS: usize = 50;
+const MAX_HANDOVER_MANIFEST_BYTES: usize = 16 * 1024;
+const MAX_HANDOVER_NOTE_CHARS: usize = 160;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverManifestItem {
+    pub kind: String,
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateHandoverRequest {
     pub operation_id: Option<Uuid>,
@@ -1178,6 +1240,1138 @@ pub struct CreateHandoverRequest {
 pub struct AckHandoverRequest {
     pub status: Option<String>,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct HandoverListRow {
+    #[sqlx(flatten)]
+    row: HandoverRow,
+    mode: String,
+}
+
+/// The membership and target being checked for handover authority.
+struct HandoverAuthorityQuery<'a> {
+    community_id: Uuid,
+    membership_id: Uuid,
+    role: &'a str,
+    area_id: Option<Uuid>,
+    mode: &'a str,
+    operation_id: Option<Uuid>,
+    site_id: Option<Uuid>,
+}
+
+/// Returns true when the queried membership currently holds shift authority over the handover
+/// target `(operation_id, site_id)` in `mode`.
+///
+/// Rules:
+/// - Desa coordinator holds community-wide handover authority.
+/// - Task assignments (`tasks`) never grant shift/site/operation handover authority.
+/// - Every non-null grant dimension (`operation_id`, `site_id`, `area_id`) must match the actual
+///   handed-over resource (never merely `member.area_id`).
+/// - An area-bounded grant or RT coordinator only covers a site with proven active targets/stays
+///   in that area, and only covers an operation-wide (`site_id = None`) handover when all active
+///   targets of that operation belong exclusively to that area and capability is `manage_operation`.
+async fn handover_target_authority<'e, E>(
+    exec: E,
+    q: HandoverAuthorityQuery<'_>,
+) -> Result<bool, AppError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let HandoverAuthorityQuery {
+        community_id,
+        membership_id,
+        role,
+        area_id,
+        mode,
+        operation_id,
+        site_id,
+    } = q;
+    if role == "coordinator" && area_id.is_none() {
+        return Ok(true);
+    }
+    if role == "resident" || (operation_id.is_none() && site_id.is_none()) {
+        return Ok(false);
+    }
+    let rt_area_id = if role == "coordinator" {
+        let Some(rt_area) = area_id else {
+            return Ok(false);
+        };
+        Some(rt_area)
+    } else if role == "volunteer" {
+        None
+    } else {
+        return Ok(false);
+    };
+
+    let allowed: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM staff_grants g
+            WHERE g.community_id = $1
+              AND g.membership_id = $2
+              AND g.mode = $3
+              AND g.revoked_at IS NULL
+              AND (g.expires_at IS NULL OR g.expires_at > NOW())
+              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+              AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+              AND ($6::UUID IS NOT NULL OR g.capability = 'manage_operation')
+              AND ($4::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $4)
+              AND (g.operation_id IS NULL OR ($5::UUID IS NOT NULL AND g.operation_id = $5))
+              AND (g.site_id IS NULL OR ($6::UUID IS NOT NULL AND g.site_id = $6))
+              AND (
+                  COALESCE(g.area_id, $4::UUID) IS NULL
+                  OR (
+                      $6::UUID IS NOT NULL
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM shelter_stays ss
+                              JOIN operations ss_op
+                                ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                              JOIN operation_targets ot
+                                ON ot.community_id = ss.community_id
+                               AND ot.operation_id = ss.operation_id
+                               AND ot.resident_id = ss.resident_id
+                              WHERE ss.community_id = $1
+                                AND ss.site_id = $6
+                                AND ss_op.mode = $3
+                                AND ($5::UUID IS NULL OR ss.operation_id = $5)
+                                AND ot.area_id_snapshot = COALESCE(g.area_id, $4::UUID)
+                                AND ot.excluded_at IS NULL
+                          )
+                          OR (
+                              $5::UUID IS NOT NULL
+                              AND EXISTS (
+                                  SELECT 1 FROM operation_sites os
+                                  WHERE os.community_id = $1
+                                    AND os.operation_id = $5
+                                    AND os.site_id = $6
+                              )
+                              AND EXISTS (
+                                  SELECT 1 FROM operation_targets ot
+                                  WHERE ot.community_id = $1
+                                    AND ot.operation_id = $5
+                                    AND ot.area_id_snapshot = COALESCE(g.area_id, $4::UUID)
+                                    AND ot.excluded_at IS NULL
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM operation_targets ot2
+                                  WHERE ot2.community_id = $1
+                                    AND ot2.operation_id = $5
+                                    AND ot2.area_id_snapshot <> COALESCE(g.area_id, $4::UUID)
+                                    AND ot2.excluded_at IS NULL
+                              )
+                          )
+                      )
+                  )
+                  OR (
+                      $6::UUID IS NULL
+                      AND $5::UUID IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1 FROM operation_targets ot
+                          WHERE ot.community_id = $1
+                            AND ot.operation_id = $5
+                            AND ot.area_id_snapshot = COALESCE(g.area_id, $4::UUID)
+                            AND ot.excluded_at IS NULL
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM operation_targets ot2
+                          WHERE ot2.community_id = $1
+                            AND ot2.operation_id = $5
+                            AND ot2.area_id_snapshot <> COALESCE(g.area_id, $4::UUID)
+                            AND ot2.excluded_at IS NULL
+                      )
+                  )
+              )
+        )
+        "#,
+    )
+    .bind(community_id)
+    .bind(membership_id)
+    .bind(mode)
+    .bind(rt_area_id)
+    .bind(operation_id)
+    .bind(site_id)
+    .fetch_one(exec)
+    .await?;
+    Ok(allowed)
+}
+
+fn parse_and_validate_handover_manifest(
+    raw: Option<Value>,
+) -> Result<(Value, Vec<HandoverManifestItem>), AppError> {
+    let Some(val) = raw else {
+        return Ok((Value::Array(Vec::new()), Vec::new()));
+    };
+    let Value::Array(arr) = val else {
+        return Err(AppError::InvalidInput(
+            "pending_manifest harus berupa array JSON.".to_string(),
+        ));
+    };
+    if arr.len() > MAX_HANDOVER_MANIFEST_ITEMS {
+        return Err(AppError::InvalidInput(format!(
+            "pending_manifest maksimal {MAX_HANDOVER_MANIFEST_ITEMS} item."
+        )));
+    }
+    let raw_bytes = serde_json::to_vec(&arr).map_err(|_| {
+        AppError::InvalidInput("pending_manifest mengandung JSON tidak valid.".to_string())
+    })?;
+    if raw_bytes.len() > MAX_HANDOVER_MANIFEST_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "Ukuran pending_manifest melebihi batas {MAX_HANDOVER_MANIFEST_BYTES} byte."
+        )));
+    }
+
+    let mut normalized = Vec::with_capacity(arr.len());
+    for item_val in arr {
+        let parsed: HandoverManifestItem = serde_json::from_value(item_val).map_err(|_| {
+            AppError::InvalidInput(
+                "Setiap item pending_manifest wajib memiliki field {kind, id: UUID, note?} yang valid."
+                    .to_string(),
+            )
+        })?;
+        let kind = parsed.kind.trim();
+        if !matches!(
+            kind,
+            "site"
+                | "help_request"
+                | "task"
+                | "visitor"
+                | "recovery_case"
+                | "review_case"
+                | "followup_case"
+        ) {
+            return Err(AppError::InvalidInput(format!(
+                "kind pending_manifest '{}' tidak didukung.",
+                parsed.kind
+            )));
+        }
+        let note = match parsed.note {
+            Some(n) => {
+                let trimmed = n.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    if trimmed.chars().count() > MAX_HANDOVER_NOTE_CHARS
+                        || trimmed.chars().any(char::is_control)
+                    {
+                        return Err(AppError::InvalidInput(format!(
+                            "note pada pending_manifest maksimal {MAX_HANDOVER_NOTE_CHARS} karakter tanpa karakter kontrol."
+                        )));
+                    }
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+        normalized.push(HandoverManifestItem {
+            kind: kind.to_string(),
+            id: parsed.id,
+            note,
+        });
+    }
+    let canonical = serde_json::to_value(&normalized)
+        .map_err(|_| AppError::InvalidInput("Gagal menormalisasi pending_manifest.".to_string()))?;
+    Ok((canonical, normalized))
+}
+
+struct HandoverPartyContext<'a> {
+    community_id: Uuid,
+    account_id: Uuid,
+    membership_id: Uuid,
+    role: &'a str,
+    area_id: Option<Uuid>,
+}
+
+impl HandoverPartyContext<'_> {
+    fn is_desa(&self) -> bool {
+        self.role == "coordinator" && self.area_id.is_none()
+    }
+
+    fn rt_area(&self) -> Option<Uuid> {
+        if self.role == "coordinator" {
+            self.area_id
+        } else {
+            None
+        }
+    }
+
+    fn is_volunteer(&self) -> bool {
+        self.role == "volunteer"
+    }
+}
+
+/// Returns one visibility decision per case, in input order. An empty kind is used
+/// only for legacy unresolved_case_ids, whose API accepts untyped case references.
+async fn handover_case_access<'e, E>(
+    exec: E,
+    party: &HandoverPartyContext<'_>,
+    mode: &str,
+    handover_op_id: Option<Uuid>,
+    handover_site_id: Option<Uuid>,
+    case_ids: &[Uuid],
+    kinds: &[&str],
+) -> Result<Vec<bool>, AppError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    if case_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let allowed = sqlx::query_scalar(
+        r#"
+        SELECT (
+            (u.kind IN ('', 'recovery_case') AND EXISTS(
+                SELECT 1 FROM recovery_cases rc
+                WHERE rc.community_id = $1
+                  AND rc.mode = $2
+                  AND rc.id = u.cid
+                  AND ($4::UUID IS NULL OR rc.source_operation_id = $4)
+                  AND (
+                      $5::UUID IS NULL
+                      OR EXISTS (
+                          SELECT 1 FROM shelter_stays ss
+                          WHERE ss.community_id = rc.community_id
+                            AND ss.operation_id = rc.source_operation_id
+                            AND ss.site_id = $5
+                            AND (
+                                (rc.subject_kind = 'resident' AND ss.resident_id = rc.subject_id)
+                                OR (
+                                    rc.subject_kind = 'household'
+                                    AND EXISTS (
+                                        SELECT 1 FROM residents r
+                                        WHERE r.community_id = rc.community_id
+                                          AND r.id = ss.resident_id
+                                          AND r.household_id = rc.subject_id
+                                    )
+                                )
+                            )
+                      )
+                  )
+                  AND (
+                      $6::BOOL
+                      OR ($7::UUID IS NOT NULL AND (rc.area_id = $7 OR rc.assignee_membership_id = $9))
+                      OR (
+                          ($7::UUID IS NOT NULL OR $8::BOOL)
+                          AND (
+                              rc.assignee_membership_id = $9
+                              OR EXISTS (
+                                  SELECT 1 FROM staff_grants g
+                                  WHERE g.community_id = rc.community_id
+                                    AND g.membership_id = $9
+                                    AND g.mode = rc.mode
+                                    AND g.revoked_at IS NULL
+                                    AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                    AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                                    AND g.capability IN ('manage_recovery', 'manage_operation', 'review_conflict')
+                                    AND ($7::UUID IS NULL OR rc.area_id = $7)
+                                    AND (g.area_id IS NULL OR g.area_id = rc.area_id)
+                                    AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
+                                    AND (
+                                        g.site_id IS NULL
+                                        OR EXISTS (
+                                            SELECT 1 FROM shelter_stays ss
+                                            WHERE ss.community_id = rc.community_id
+                                              AND ss.operation_id = rc.source_operation_id
+                                              AND ss.site_id = g.site_id
+                                              AND (
+                                                  (rc.subject_kind = 'resident' AND ss.resident_id = rc.subject_id)
+                                                  OR (
+                                                      rc.subject_kind = 'household'
+                                                      AND EXISTS (
+                                                          SELECT 1 FROM residents r
+                                                          WHERE r.community_id = rc.community_id
+                                                            AND r.id = ss.resident_id
+                                                            AND r.household_id = rc.subject_id
+                                                      )
+                                                  )
+                                              )
+                                        )
+                                    )
+                              )
+                          )
+                      )
+                  )
+            ))
+            OR (u.kind IN ('', 'followup_case') AND EXISTS(
+                SELECT 1 FROM followup_cases fc
+                WHERE fc.community_id = $1
+                  AND fc.mode = $2
+                  AND fc.id = u.cid
+                  AND EXISTS (
+                      SELECT 1 FROM operations op
+                      WHERE op.community_id = fc.community_id AND op.mode = fc.mode
+                        AND ($4::UUID IS NULL OR op.id = $4)
+                        AND (
+                            op.id = fc.context_id
+                            OR EXISTS (
+                                SELECT 1 FROM tasks t
+                                WHERE t.community_id = fc.community_id AND t.mode = fc.mode
+                                  AND t.id = fc.task_id AND t.cycle_id = fc.context_id
+                                  AND t.operation_id = op.id
+                            )
+                        )
+                        AND ($5::UUID IS NULL OR EXISTS (
+                            SELECT 1 FROM shelter_stays ss
+                            JOIN residents sr ON sr.community_id = ss.community_id AND sr.id = ss.resident_id
+                            WHERE ss.community_id = fc.community_id AND ss.operation_id = op.id
+                              AND ss.site_id = $5 AND ss.checked_out_at IS NULL
+                              AND ((fc.subject_kind = 'resident' AND sr.id = fc.subject_id)
+                                OR (fc.subject_kind = 'household' AND sr.household_id = fc.subject_id))
+                        ) OR (fc.subject_kind = 'visitor' AND EXISTS (
+                            SELECT 1 FROM visitors v
+                            WHERE v.community_id = fc.community_id AND v.id = fc.subject_id
+                              AND v.operation_id = op.id AND v.site_id = $5
+                        )))
+                  )
+                  AND (
+                      $6::BOOL
+                      OR fc.pic_membership_id = $9
+                      OR (
+                          $7::UUID IS NOT NULL
+                          AND (
+                              (fc.subject_kind = 'resident' AND EXISTS (
+                                  SELECT 1 FROM residents r
+                                  JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                                  WHERE r.community_id = fc.community_id AND r.id = fc.subject_id AND h.area_id = $7
+                              ))
+                              OR (fc.subject_kind = 'household' AND EXISTS (
+                                  SELECT 1 FROM households h
+                                  WHERE h.community_id = fc.community_id AND h.id = fc.subject_id AND h.area_id = $7
+                              ))
+                          )
+                      )
+                      OR (
+                          $8::BOOL
+                          AND fc.task_id IS NOT NULL
+                          AND EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = fc.community_id
+                                AND t.id = fc.task_id AND t.mode = fc.mode
+                                AND t.assignee_membership_id = $9
+                          )
+                      )
+                  )
+            ))
+            OR (
+                u.kind IN ('', 'review_case') AND ($6::BOOL OR $7::UUID IS NOT NULL)
+                AND EXISTS(
+                    SELECT 1 FROM review_cases rev
+                    WHERE rev.community_id = $1
+                      AND rev.mode = $2
+                      AND rev.id = u.cid
+                      AND EXISTS (
+                          SELECT 1 FROM operations op
+                          WHERE op.community_id = rev.community_id AND op.mode = rev.mode
+                            AND ($4::UUID IS NULL OR op.id = $4)
+                            AND (
+                                (rev.subject_kind = 'visitor' AND EXISTS (
+                                    SELECT 1 FROM visitors v
+                                    WHERE v.community_id = rev.community_id AND v.id = rev.subject_id
+                                      AND v.operation_id = op.id AND ($5::UUID IS NULL OR v.site_id = $5)
+                                ))
+                                OR EXISTS (
+                                    SELECT 1 FROM review_evidence ev
+                                    JOIN whereabouts_observations obs ON obs.id = ev.evidence_id
+                                    WHERE ev.review_id = rev.id AND ev.evidence_kind = 'observation'
+                                      AND obs.community_id = rev.community_id AND obs.operation_id = op.id
+                                      AND ($5::UUID IS NULL OR obs.site_id = $5)
+                                )
+                                OR ($5::UUID IS NULL AND rev.subject_kind = 'contingency_journal' AND EXISTS (
+                                    SELECT 1 FROM journal_mappings jm
+                                    JOIN contingency_journals cj ON cj.id = jm.journal_id
+                                    WHERE cj.id = rev.subject_id AND cj.community_id = rev.community_id
+                                      AND cj.mode = rev.mode AND jm.operation_id = op.id
+                                ))
+                            )
+                      )
+                      AND (
+                          $6::BOOL
+                          OR rev.assigned_reviewer_id = $10
+                          OR (
+                              $7::UUID IS NOT NULL
+                              AND (
+                                  (rev.subject_kind IN ('resident', 'person_operation_state') AND EXISTS (
+                                      SELECT 1 FROM residents r
+                                      JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+                                      WHERE r.community_id = rev.community_id AND r.id = rev.subject_id AND h.area_id = $7
+                                  ))
+                                  OR (rev.subject_kind = 'household' AND EXISTS (
+                                      SELECT 1 FROM households h
+                                      WHERE h.community_id = rev.community_id AND h.id = rev.subject_id AND h.area_id = $7
+                                  ))
+                              )
+                          )
+                      )
+                )
+            )
+        ) AS allowed
+        FROM UNNEST($3::uuid[], $11::text[]) WITH ORDINALITY AS u(cid, kind, position)
+        ORDER BY u.position
+        "#,
+    )
+    .bind(party.community_id)
+    .bind(mode)
+    .bind(case_ids)
+    .bind(handover_op_id)
+    .bind(handover_site_id)
+    .bind(party.is_desa())
+    .bind(party.rt_area())
+    .bind(party.is_volunteer())
+    .bind(party.membership_id)
+    .bind(party.account_id)
+    .bind(kinds)
+    .fetch_all(exec)
+    .await?;
+
+    Ok(allowed)
+}
+
+async fn handover_manifest_access(
+    conn: &mut sqlx::PgConnection,
+    party: &HandoverPartyContext<'_>,
+    mode: &str,
+    handover_op_id: Option<Uuid>,
+    handover_site_id: Option<Uuid>,
+    items: &[HandoverManifestItem],
+) -> Result<Vec<bool>, AppError> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kinds: Vec<String> = items.iter().map(|i| i.kind.clone()).collect();
+    let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
+
+    let allowed = sqlx::query_scalar(
+        r#"
+        SELECT (
+            (
+                u.kind = 'site'
+                AND ($5::UUID IS NULL OR u.eid = $5)
+                AND EXISTS (
+                    SELECT 1 FROM sites s
+                    WHERE s.community_id = $1
+                      AND s.id = u.eid
+                      AND (
+                          $4::UUID IS NULL
+                          OR EXISTS (
+                              SELECT 1 FROM operation_sites os
+                              WHERE os.community_id = s.community_id
+                                AND os.operation_id = $4
+                                AND os.site_id = s.id
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM shelter_stays ss
+                              WHERE ss.community_id = s.community_id
+                                AND ss.operation_id = $4
+                                AND ss.site_id = s.id
+                          )
+                      )
+                )
+            )
+            OR (
+                u.kind = 'visitor'
+                AND EXISTS (
+                    SELECT 1
+                    FROM visitors v
+                    LEFT JOIN operations op
+                      ON op.community_id = v.community_id AND op.id = v.operation_id
+                    LEFT JOIN contingency_journals cj
+                      ON cj.community_id = v.community_id AND cj.id = v.journal_id
+                    WHERE v.community_id = $1
+                      AND v.id = u.eid
+                      AND COALESCE(op.mode, cj.mode) = $2
+                      AND (op.mode IS NULL OR cj.mode IS NULL OR op.mode = cj.mode)
+                      AND ($4::UUID IS NULL OR v.operation_id = $4)
+                      AND ($5::UUID IS NULL OR v.site_id = $5)
+                      AND (
+                          $6::BOOL
+                          OR v.observer_id = $10
+                          OR (
+                              $7::UUID IS NOT NULL
+                              AND (
+                                  EXISTS (
+                                      SELECT 1 FROM shelter_stays ss
+                                      JOIN operations ss_op
+                                        ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                                      JOIN operation_targets ot
+                                        ON ot.community_id = ss.community_id
+                                       AND ot.operation_id = ss.operation_id
+                                       AND ot.resident_id = ss.resident_id
+                                      WHERE ss.community_id = v.community_id
+                                        AND ss.site_id = v.site_id
+                                        AND ss_op.mode = $2
+                                        AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
+                                        AND ot.area_id_snapshot = $7
+                                        AND ot.excluded_at IS NULL
+                                  )
+                                  OR (
+                                      v.operation_id IS NOT NULL
+                                      AND EXISTS (
+                                          SELECT 1 FROM operation_targets ot
+                                          WHERE ot.community_id = v.community_id
+                                            AND ot.operation_id = v.operation_id
+                                            AND ot.area_id_snapshot = $7
+                                            AND ot.excluded_at IS NULL
+                                      )
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM operation_targets ot2
+                                          WHERE ot2.community_id = v.community_id
+                                            AND ot2.operation_id = v.operation_id
+                                            AND ot2.area_id_snapshot <> $7
+                                            AND ot2.excluded_at IS NULL
+                                      )
+                                  )
+                              )
+                          )
+                          OR (
+                              ($7::UUID IS NOT NULL OR $8::BOOL)
+                              AND EXISTS (
+                                  SELECT 1 FROM staff_grants g
+                                  WHERE g.community_id = v.community_id
+                                    AND g.membership_id = $9
+                                    AND g.mode = $2
+                                    AND g.revoked_at IS NULL
+                                    AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                    AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                                    AND g.capability IN (
+                                        'verify_whereabouts',
+                                        'contingency_record',
+                                        'manage_operation',
+                                        'review_conflict',
+                                        'manage_sites'
+                                    )
+                                    AND ($7::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $7)
+                                    AND (g.operation_id IS NULL OR g.operation_id = v.operation_id)
+                                    AND (g.site_id IS NULL OR g.site_id = v.site_id)
+                                    AND (
+                                        g.area_id IS NULL
+                                        OR EXISTS (
+                                            SELECT 1 FROM shelter_stays ss
+                                            JOIN operations ss_op
+                                              ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                                            JOIN operation_targets ot
+                                              ON ot.community_id = ss.community_id
+                                             AND ot.operation_id = ss.operation_id
+                                             AND ot.resident_id = ss.resident_id
+                                            WHERE ss.community_id = v.community_id
+                                              AND ss.site_id = v.site_id
+                                              AND ss_op.mode = $2
+                                              AND (v.operation_id IS NULL OR ss.operation_id = v.operation_id)
+                                              AND ot.area_id_snapshot = g.area_id
+                                              AND ot.excluded_at IS NULL
+                                        )
+                                        OR (
+                                            v.operation_id IS NOT NULL
+                                            AND EXISTS (
+                                                SELECT 1 FROM operation_targets ot
+                                                WHERE ot.community_id = v.community_id
+                                                  AND ot.operation_id = v.operation_id
+                                                  AND ot.area_id_snapshot = g.area_id
+                                                  AND ot.excluded_at IS NULL
+                                            )
+                                            AND NOT EXISTS (
+                                                SELECT 1 FROM operation_targets ot2
+                                                WHERE ot2.community_id = v.community_id
+                                                  AND ot2.operation_id = v.operation_id
+                                                  AND ot2.area_id_snapshot <> g.area_id
+                                                  AND ot2.excluded_at IS NULL
+                                            )
+                                        )
+                                    )
+                              )
+                          )
+                      )
+                )
+            )
+            OR (
+                u.kind = 'help_request'
+                AND EXISTS (
+                    SELECT 1
+                    FROM help_requests hr
+                    LEFT JOIN households h ON h.community_id = hr.community_id AND h.id = hr.household_id
+                    LEFT JOIN residents r ON r.community_id = hr.community_id AND r.id = hr.resident_id
+                    LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                    WHERE hr.community_id = $1
+                      AND hr.mode = $2
+                      AND hr.id = u.eid
+                      AND ($4::UUID IS NULL OR hr.operation_id = $4)
+                      AND ($5::UUID IS NULL OR EXISTS (
+                          SELECT 1 FROM shelter_stays ss
+                          JOIN operations op ON op.community_id = ss.community_id AND op.id = ss.operation_id
+                          JOIN residents sr ON sr.community_id = ss.community_id AND sr.id = ss.resident_id
+                          WHERE ss.community_id = hr.community_id AND ss.operation_id = hr.operation_id
+                            AND op.mode = hr.mode AND ss.site_id = $5 AND ss.checked_out_at IS NULL
+                            AND ((hr.subject_kind = 'resident' AND sr.id = hr.resident_id)
+                              OR (hr.subject_kind = 'household' AND sr.household_id = hr.household_id))
+                      ))
+                      AND (
+                          $6::BOOL
+                          OR ($7::UUID IS NOT NULL AND COALESCE(h.area_id, h_res.area_id) = $7)
+                          OR (
+                              $8::BOOL
+                              AND (
+                                  EXISTS (
+                                      SELECT 1 FROM tasks t
+                                      WHERE t.community_id = hr.community_id
+                                        AND t.request_id = hr.id AND t.mode = hr.mode
+                                        AND t.assignee_membership_id = $9
+                                        AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                  )
+                                  OR EXISTS (
+                                      SELECT 1 FROM staff_grants g
+                                      WHERE g.community_id = hr.community_id
+                                        AND g.membership_id = $9
+                                        AND g.mode = hr.mode
+                                        AND g.revoked_at IS NULL
+                                        AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                        AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                                        AND g.capability IN (
+                                            'verify_whereabouts',
+                                            'transcribe_paper',
+                                            'contingency_record',
+                                            'review_priority',
+                                            'manage_operation'
+                                        )
+                                        AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
+                                        AND g.site_id IS NULL
+                                        AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
+                                  )
+                              )
+                          )
+                      )
+                )
+            )
+            OR (
+                u.kind = 'task'
+                AND EXISTS (
+                    SELECT 1
+                    FROM tasks t
+                    LEFT JOIN households h ON h.community_id = t.community_id AND h.id = t.household_id
+                    LEFT JOIN residents r ON r.community_id = t.community_id AND r.id = t.resident_id
+                    LEFT JOIN households h_res ON h_res.community_id = r.community_id AND h_res.id = r.household_id
+                    WHERE t.community_id = $1
+                      AND t.mode = $2
+                      AND t.id = u.eid
+                      AND ($4::UUID IS NULL OR t.operation_id = $4)
+                      AND ($5::UUID IS NULL OR EXISTS (
+                          SELECT 1 FROM shelter_stays ss
+                          JOIN operations op ON op.community_id = ss.community_id AND op.id = ss.operation_id
+                          JOIN residents sr ON sr.community_id = ss.community_id AND sr.id = ss.resident_id
+                          WHERE ss.community_id = t.community_id AND ss.operation_id = t.operation_id
+                            AND op.mode = t.mode AND ss.site_id = $5 AND ss.checked_out_at IS NULL
+                            AND ((t.subject_kind = 'resident' AND sr.id = t.resident_id)
+                              OR (t.subject_kind = 'household' AND sr.household_id = t.household_id))
+                      ))
+                      AND (
+                          $6::BOOL
+                          OR ($7::UUID IS NOT NULL AND COALESCE(h.area_id, h_res.area_id) = $7)
+                          OR (
+                              $8::BOOL AND t.assignee_membership_id = $9
+                              AND ($12::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $12)
+                          )
+                      )
+                )
+            )
+        ) AS allowed
+        FROM UNNEST($3::text[], $11::uuid[]) WITH ORDINALITY AS u(kind, eid, position)
+        ORDER BY u.position
+        "#,
+    )
+    .bind(party.community_id)
+    .bind(mode)
+    .bind(&kinds)
+    .bind(handover_op_id)
+    .bind(handover_site_id)
+    .bind(party.is_desa())
+    .bind(party.rt_area())
+    .bind(party.is_volunteer())
+    .bind(party.membership_id)
+    .bind(party.account_id)
+    .bind(&ids)
+    .bind(party.area_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(allowed)
+}
+
+impl<'a> From<&'a ActiveMember> for HandoverPartyContext<'a> {
+    fn from(member: &'a ActiveMember) -> Self {
+        Self {
+            community_id: member.community_id,
+            account_id: member.account_id,
+            membership_id: member.membership_id,
+            role: &member.role,
+            area_id: member.area_id,
+        }
+    }
+}
+
+struct HandoverContents<'a> {
+    mode: &'a str,
+    operation_id: Option<Uuid>,
+    site_id: Option<Uuid>,
+    items: &'a [HandoverManifestItem],
+    cases: &'a [Uuid],
+}
+
+impl HandoverContents<'_> {
+    async fn access(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        party: &HandoverPartyContext<'_>,
+    ) -> Result<(Vec<bool>, Vec<bool>), AppError> {
+        let mut item_access = handover_manifest_access(
+            conn,
+            party,
+            self.mode,
+            self.operation_id,
+            self.site_id,
+            self.items,
+        )
+        .await?;
+        if self.site_id.is_none() {
+            for (item, allowed) in self.items.iter().zip(&mut item_access) {
+                if item.kind == "site" && *allowed {
+                    *allowed = handover_target_authority(
+                        &mut *conn,
+                        HandoverAuthorityQuery {
+                            community_id: party.community_id,
+                            membership_id: party.membership_id,
+                            role: party.role,
+                            area_id: party.area_id,
+                            mode: self.mode,
+                            operation_id: self.operation_id,
+                            site_id: Some(item.id),
+                        },
+                    )
+                    .await?;
+                }
+            }
+        }
+        let typed_cases: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(
+                    item.kind.as_str(),
+                    "recovery_case" | "review_case" | "followup_case"
+                )
+            })
+            .collect();
+        let mut case_ids: Vec<_> = typed_cases.iter().map(|(_, item)| item.id).collect();
+        let mut kinds: Vec<_> = typed_cases
+            .iter()
+            .map(|(_, item)| item.kind.as_str())
+            .collect();
+        case_ids.extend_from_slice(self.cases);
+        kinds.resize(case_ids.len(), "");
+        let mut case_access = handover_case_access(
+            &mut *conn,
+            party,
+            self.mode,
+            self.operation_id,
+            self.site_id,
+            &case_ids,
+            &kinds,
+        )
+        .await?;
+        let unresolved_access = case_access.split_off(typed_cases.len());
+        for ((index, _), allowed) in typed_cases.into_iter().zip(case_access) {
+            item_access[index] = allowed;
+        }
+        Ok((item_access, unresolved_access))
+    }
+
+    async fn all_visible(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        party: &HandoverPartyContext<'_>,
+    ) -> Result<bool, AppError> {
+        let (items, cases) = self.access(conn, party).await?;
+        Ok(items.into_iter().chain(cases).all(|allowed| allowed))
+    }
+}
+
+impl HandoverRow {
+    fn contents<'a>(
+        &'a self,
+        mode: &'a str,
+        items: &'a [HandoverManifestItem],
+    ) -> HandoverContents<'a> {
+        HandoverContents {
+            mode,
+            operation_id: self.operation_id,
+            site_id: self.site_id,
+            items,
+            cases: &self.unresolved_case_ids,
+        }
+    }
+
+    async fn target_authority(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        member: &ActiveMember,
+        mode: &str,
+    ) -> Result<bool, AppError> {
+        handover_target_authority(
+            conn,
+            HandoverAuthorityQuery {
+                community_id: member.community_id,
+                membership_id: member.membership_id,
+                role: &member.role,
+                area_id: member.area_id,
+                mode,
+                operation_id: self.operation_id,
+                site_id: self.site_id,
+            },
+        )
+        .await
+    }
+
+    fn parsed_items(&self) -> Option<Vec<HandoverManifestItem>> {
+        if self.unresolved_case_ids.len() > MAX_HANDOVER_CASES {
+            return None;
+        }
+        // Old handovers may contain untyped JSON. Their metadata is still safe to show.
+        parse_and_validate_handover_manifest(Some(self.pending_manifest.clone()))
+            .ok()
+            .map(|(_, items)| items)
+    }
+
+    async fn visible_dto(
+        mut self,
+        conn: &mut sqlx::PgConnection,
+        member: &ActiveMember,
+        mode: &str,
+    ) -> Result<HandoverDto, AppError> {
+        let Some(items) = self.parsed_items() else {
+            self.pending_manifest = Value::Array(Vec::new());
+            self.unresolved_case_ids.clear();
+            return Ok(self.into_dto());
+        };
+        if items.is_empty() && self.unresolved_case_ids.is_empty() {
+            self.pending_manifest = Value::Array(Vec::new());
+            return Ok(self.into_dto());
+        }
+
+        if self.target_authority(conn, member, mode).await? {
+            let (item_access, case_access) = self
+                .contents(mode, &items)
+                .access(conn, &member.into())
+                .await?;
+            let visible: Vec<_> = items
+                .into_iter()
+                .zip(item_access)
+                .filter_map(|(item, allowed)| allowed.then_some(item))
+                .collect();
+            self.pending_manifest = serde_json::json!(visible);
+            self.unresolved_case_ids = self
+                .unresolved_case_ids
+                .into_iter()
+                .zip(case_access)
+                .filter_map(|(id, allowed)| allowed.then_some(id))
+                .collect();
+        } else {
+            self.pending_manifest = Value::Array(Vec::new());
+            self.unresolved_case_ids.clear();
+        }
+        Ok(self.into_dto())
+    }
+
+    pub(super) async fn can_ack(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        member: &ActiveMember,
+        mode: &str,
+    ) -> Result<bool, AppError> {
+        if self.incoming_actor_id != member.account_id
+            || !self.target_authority(conn, member, mode).await?
+        {
+            return Ok(false);
+        }
+        let Some(items) = self.parsed_items() else {
+            return Ok(false);
+        };
+        self.contents(mode, &items)
+            .all_visible(conn, &member.into())
+            .await
+    }
+}
+
+pub(super) async fn lock_handover(
+    conn: &mut sqlx::PgConnection,
+    member: &ActiveMember,
+    id: Uuid,
+) -> Result<Option<(HandoverRow, String)>, AppError> {
+    let found = sqlx::query_as::<_, HandoverListRow>(
+        r#"
+        SELECT h.*, COALESCE(o.mode, 'operational') AS mode
+        FROM handovers h
+        LEFT JOIN operations o ON o.community_id = h.community_id AND o.id = h.operation_id
+        WHERE h.id = $1 AND h.community_id = $2
+          AND (h.operation_id IS NULL OR o.id IS NOT NULL)
+        FOR UPDATE OF h
+        "#,
+    )
+    .bind(id)
+    .bind(member.community_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.map(|r| (r.row, r.mode)))
+}
+
+struct HandoverSelection<'a> {
+    status: Option<&'a str>,
+    operation_id: Option<Uuid>,
+    id: Option<Uuid>,
+    mode: Option<&'a str>,
+    limit: i64,
+}
+
+// Match metadata visibility across list and sync. Participants can retain history,
+// while RT oversight requires both a participating membership and a target in that RT.
+async fn load_visible_handovers(
+    conn: &mut sqlx::PgConnection,
+    member: &ActiveMember,
+    selection: HandoverSelection<'_>,
+) -> Result<Vec<HandoverListRow>, AppError> {
+    let rows = sqlx::query_as::<_, HandoverListRow>(
+        r#"
+        SELECT h.*, COALESCE(o.mode, 'operational') AS mode
+        FROM handovers h
+        LEFT JOIN operations o ON o.community_id = h.community_id AND o.id = h.operation_id
+        WHERE h.community_id = $1
+          AND (h.operation_id IS NULL OR o.id IS NOT NULL)
+          AND ($2::text IS NULL OR h.status = $2)
+          AND ($3::uuid IS NULL OR h.operation_id = $3)
+          AND ($8::uuid IS NULL OR h.id = $8)
+          AND ($9::text IS NULL OR COALESCE(o.mode, 'operational') = $9)
+          AND (
+              $4::bool
+              OR $5 IN (h.outgoing_actor_id, h.incoming_actor_id)
+              OR (
+                      $6::UUID IS NOT NULL
+                      AND (h.operation_id IS NOT NULL OR h.site_id IS NOT NULL)
+                      AND (
+                          (
+                              h.site_id IS NOT NULL
+                              AND (
+                                  EXISTS (
+                                      SELECT 1 FROM shelter_stays ss
+                                      JOIN operations ss_op
+                                        ON ss_op.community_id = ss.community_id AND ss_op.id = ss.operation_id
+                                      JOIN operation_targets ot
+                                        ON ot.community_id = ss.community_id
+                                       AND ot.operation_id = ss.operation_id
+                                       AND ot.resident_id = ss.resident_id
+                                      WHERE ss.community_id = h.community_id
+                                        AND ss.site_id = h.site_id
+                                        AND ss_op.mode = COALESCE(o.mode, 'operational')
+                                        AND (h.operation_id IS NULL OR ss.operation_id = h.operation_id)
+                                        AND ot.area_id_snapshot = $6
+                                        AND ot.excluded_at IS NULL
+                                  )
+                                  OR (
+                                      h.operation_id IS NOT NULL
+                                      AND EXISTS (
+                                          SELECT 1 FROM operation_sites os
+                                          WHERE os.community_id = h.community_id
+                                            AND os.operation_id = h.operation_id
+                                            AND os.site_id = h.site_id
+                                      )
+                                      AND EXISTS (
+                                          SELECT 1 FROM operation_targets ot
+                                          WHERE ot.community_id = h.community_id
+                                            AND ot.operation_id = h.operation_id
+                                            AND ot.area_id_snapshot = $6
+                                            AND ot.excluded_at IS NULL
+                                      )
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM operation_targets ot2
+                                          WHERE ot2.community_id = h.community_id
+                                            AND ot2.operation_id = h.operation_id
+                                            AND ot2.area_id_snapshot <> $6
+                                            AND ot2.excluded_at IS NULL
+                                      )
+                                  )
+                              )
+                          )
+                          OR (
+                              h.site_id IS NULL
+                              AND h.operation_id IS NOT NULL
+                              AND EXISTS (
+                                  SELECT 1 FROM operation_targets ot
+                                  WHERE ot.community_id = h.community_id
+                                    AND ot.operation_id = h.operation_id
+                                    AND ot.area_id_snapshot = $6
+                                    AND ot.excluded_at IS NULL
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM operation_targets ot2
+                                  WHERE ot2.community_id = h.community_id
+                                    AND ot2.operation_id = h.operation_id
+                                    AND ot2.area_id_snapshot <> $6
+                                    AND ot2.excluded_at IS NULL
+                              )
+                          )
+                      )
+                      AND EXISTS (
+                          SELECT 1 FROM memberships m
+                          WHERE m.community_id = h.community_id
+                            AND m.account_id IN (h.outgoing_actor_id, h.incoming_actor_id)
+                            AND m.area_id = $6
+                            AND m.active = TRUE
+                      )
+              )
+          )
+        ORDER BY h.created_at DESC, h.id DESC
+        LIMIT $7
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(selection.status)
+    .bind(selection.operation_id)
+    .bind(member.is_desa_coordinator())
+    .bind(member.account_id)
+    .bind(if member.is_rt_coordinator() { member.area_id } else { None })
+    .bind(selection.limit)
+    .bind(selection.id)
+    .bind(selection.mode)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows)
+}
+
+pub(super) async fn handover_sync_projection(
+    db: &sqlx::PgPool,
+    member: &ActiveMember,
+    mode: &str,
+    id: Uuid,
+) -> Result<Option<Value>, AppError> {
+    if member.role == "resident" {
+        return Ok(None);
+    }
+    let mut conn = db.acquire().await?;
+    let rows = load_visible_handovers(
+        &mut conn,
+        member,
+        HandoverSelection {
+            status: None,
+            operation_id: None,
+            id: Some(id),
+            mode: Some(mode),
+            limit: 1,
+        },
+    )
+    .await?;
+    match rows.into_iter().next() {
+        Some(row) => Ok(Some(serde_json::json!(
+            row.row.visible_dto(&mut conn, member, &row.mode).await?
+        ))),
+        None => Ok(None),
+    }
 }
 
 pub async fn list_handovers(
@@ -1210,54 +2404,28 @@ pub async fn list_handovers(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
-    let is_desa_coord = member.is_desa_coordinator();
-    let rt_area_id = if member.is_rt_coordinator() {
-        member.area_id
-    } else {
-        None
-    };
-
-    let rows = sqlx::query_as::<_, HandoverRow>(
-        r#"
-        SELECT
-            h.id, h.community_id, h.operation_id, h.site_id,
-            h.outgoing_actor_id, h.incoming_actor_id,
-            h.pending_manifest, h.unresolved_case_ids,
-            h.status, h.created_at, h.acknowledged_at
-        FROM handovers h
-        WHERE h.community_id = $1
-          AND ($2::text IS NULL OR h.status = $2)
-          AND ($3::uuid IS NULL OR h.operation_id = $3)
-          AND (
-              $4::bool
-              OR h.outgoing_actor_id = $5
-              OR h.incoming_actor_id = $5
-              OR (
-                  $6::uuid IS NOT NULL
-                  AND EXISTS (
-                      SELECT 1 FROM memberships m
-                      WHERE m.community_id = h.community_id
-                        AND m.account_id = h.outgoing_actor_id
-                        AND m.area_id = $6
-                        AND m.active = TRUE
-                  )
-              )
-          )
-        ORDER BY h.created_at DESC
-        LIMIT $7
-        "#,
+    let mut conn = state.db.acquire().await?;
+    let rows = load_visible_handovers(
+        &mut conn,
+        &member,
+        HandoverSelection {
+            status: status.as_deref(),
+            operation_id: query.operation_id,
+            id: None,
+            mode: None,
+            limit,
+        },
     )
-    .bind(member.community_id)
-    .bind(status.as_deref())
-    .bind(query.operation_id)
-    .bind(is_desa_coord)
-    .bind(member.account_id)
-    .bind(rt_area_id)
-    .bind(limit)
-    .fetch_all(&state.db)
     .await?;
-
-    let dtos = rows.into_iter().map(HandoverRow::into_dto).collect();
+    let mut dtos = Vec::with_capacity(rows.len());
+    for entry in rows {
+        dtos.push(
+            entry
+                .row
+                .visible_dto(&mut conn, &member, &entry.mode)
+                .await?,
+        );
+    }
     Ok((
         StatusCode::OK,
         Json(wrap_response(
@@ -1279,25 +2447,35 @@ pub async fn create_handover(
             "Warga tidak dapat membuat handover shift.".to_string(),
         ));
     }
-
+    if req.operation_id.is_none() && req.site_id.is_none() {
+        return Err(AppError::InvalidInput(
+            "Handover wajib menyertakan minimal operation_id atau site_id.".to_string(),
+        ));
+    }
     if req.incoming_actor_id == member.account_id {
         return Err(AppError::InvalidInput(
             "incoming_actor_id tidak boleh sama dengan pengirim handover.".to_string(),
         ));
     }
-
-    let manifest = req.pending_manifest.unwrap_or_else(|| Value::Array(vec![]));
-    if !manifest.is_array() {
-        return Err(AppError::InvalidInput(
-            "pending_manifest harus berupa array JSON.".to_string(),
-        ));
+    if req.unresolved_case_ids.len() > MAX_HANDOVER_CASES {
+        return Err(AppError::InvalidInput(format!(
+            "unresolved_case_ids maksimal {MAX_HANDOVER_CASES} item."
+        )));
     }
+    let mut seen_cases = std::collections::HashSet::with_capacity(req.unresolved_case_ids.len());
+    let unique_case_ids: Vec<Uuid> = req
+        .unresolved_case_ids
+        .into_iter()
+        .filter(|cid| seen_cases.insert(*cid))
+        .collect();
+
+    let (manifest, manifest_items) = parse_and_validate_handover_manifest(req.pending_manifest)?;
 
     let mut tx = state.db.begin().await?;
 
-    let incoming: Option<(Uuid, String)> = sqlx::query_as(
+    let incoming: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
         r#"
-        SELECT id, role
+        SELECT id, role, area_id
         FROM memberships
         WHERE community_id = $1
           AND account_id = $2
@@ -1310,7 +2488,7 @@ pub async fn create_handover(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((incoming_membership_id, incoming_role)) = incoming else {
+    let Some((incoming_membership_id, incoming_role, incoming_area_id)) = incoming else {
         return Err(AppError::InvalidInput(
             "Penerima handover bukan anggota aktif komunitas ini.".to_string(),
         ));
@@ -1347,160 +2525,107 @@ pub async fn create_handover(
         if !site_exists {
             return Err(AppError::NotFound);
         }
-    }
-
-    if !member.is_desa_coordinator() {
-        let has_grant: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM staff_grants g
-                WHERE g.community_id = $1
-                  AND g.membership_id = $2
-                  AND g.mode = $3
-                  AND g.revoked_at IS NULL
-                  AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                  AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
-                  AND (g.area_id IS NULL OR g.area_id = $4)
-                  AND (g.operation_id IS NULL OR ($5::UUID IS NOT NULL AND g.operation_id = $5))
-                  AND (g.site_id IS NULL OR ($6::UUID IS NOT NULL AND g.site_id = $6))
-            )
-            OR (
-                $5::UUID IS NOT NULL
-                AND $6::UUID IS NULL
-                AND EXISTS(
-                    SELECT 1 FROM tasks t
-                    WHERE t.community_id = $1
-                      AND t.operation_id = $5
-                      AND t.assignee_membership_id = $2
-                      AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+        // A site only belongs to a handover when it is actually part of the operation
+        // (registered operation site or a real stay). A site from the same community but a
+        // different operation must not be attachable to this shift handover.
+        if let Some(op_id) = req.operation_id {
+            let site_in_op: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM operation_sites os
+                    WHERE os.community_id = $1 AND os.operation_id = $2 AND os.site_id = $3
                 )
+                OR EXISTS(
+                    SELECT 1 FROM shelter_stays ss
+                    WHERE ss.community_id = $1 AND ss.operation_id = $2 AND ss.site_id = $3
+                )
+                "#,
             )
-            "#,
-        )
-        .bind(member.community_id)
-        .bind(member.membership_id)
-        .bind(&mode)
-        .bind(member.area_id)
-        .bind(req.operation_id)
-        .bind(req.site_id)
-        .fetch_one(&mut *tx)
-        .await?;
-
-        if !has_grant {
-            return Err(AppError::Forbidden(
-                "FORBIDDEN",
-                "Tidak berwenang membuat handover untuk operasi atau posko ini.".to_string(),
-            ));
+            .bind(member.community_id)
+            .bind(op_id)
+            .bind(site_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !site_in_op {
+                return Err(AppError::InvalidInput(
+                    "site_id tidak terhubung dengan operation_id yang dipilih.".to_string(),
+                ));
+            }
         }
     }
 
-    for &case_id in &req.unresolved_case_ids {
-        let rt_area_id = if member.is_rt_coordinator() {
-            member.area_id
-        } else {
-            None
-        };
-        let valid_case: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM recovery_cases rc
-                WHERE rc.community_id = $1
-                  AND rc.mode = $2
-                  AND rc.id = $3
-                  AND ($4::UUID IS NULL OR rc.source_operation_id = $4)
-                  AND (
-                      $5::BOOL
-                      OR ($6::UUID IS NOT NULL AND rc.area_id = $6)
-                      OR rc.assignee_membership_id = $7
-                      OR EXISTS (
-                          SELECT 1 FROM staff_grants g
-                          WHERE g.community_id = rc.community_id
-                            AND g.membership_id = $7
-                            AND g.mode = rc.mode
-                            AND g.revoked_at IS NULL
-                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
-                            AND (g.area_id IS NULL OR g.area_id = rc.area_id)
-                            AND (g.operation_id IS NULL OR g.operation_id = rc.source_operation_id)
-                            AND (
-                                g.site_id IS NULL
-                                OR EXISTS (
-                                    SELECT 1 FROM shelter_stays ss
-                                    WHERE ss.community_id = rc.community_id
-                                      AND ss.operation_id = rc.source_operation_id
-                                      AND ss.site_id = g.site_id
-                                      AND (
-                                          (rc.subject_kind = 'resident' AND ss.resident_id = rc.subject_id)
-                                          OR (
-                                              rc.subject_kind = 'household'
-                                              AND EXISTS (
-                                                  SELECT 1 FROM residents r
-                                                  WHERE r.community_id = rc.community_id
-                                                    AND r.id = ss.resident_id
-                                                    AND r.household_id = rc.subject_id
-                                              )
-                                          )
-                                      )
-                                )
-                            )
-                      )
-                  )
-            )
-            OR EXISTS(
-                SELECT 1 FROM followup_cases fc
-                WHERE fc.community_id = $1
-                  AND fc.mode = $2
-                  AND fc.id = $3
-                  AND ($4::UUID IS NULL OR fc.context_id = $4)
-                  AND (
-                      $5::BOOL
-                      OR fc.pic_membership_id = $7
-                      OR (
-                          $6::UUID IS NOT NULL
-                          AND (
-                              (fc.subject_kind = 'resident' AND EXISTS (SELECT 1 FROM residents r JOIN households h ON h.id = r.household_id WHERE r.id = fc.subject_id AND h.area_id = $6))
-                              OR (fc.subject_kind = 'household' AND EXISTS (SELECT 1 FROM households h WHERE h.id = fc.subject_id AND h.area_id = $6))
-                          )
-                      )
-                  )
-            )
-            OR EXISTS(
-                SELECT 1 FROM review_cases rev
-                WHERE rev.community_id = $1
-                  AND rev.mode = $2
-                  AND rev.id = $3
-                  AND (
-                      $5::BOOL
-                      OR rev.assigned_reviewer_id = $8
-                      OR (
-                          $6::UUID IS NOT NULL
-                          AND (
-                              (rev.subject_kind = 'resident' AND EXISTS (SELECT 1 FROM residents r JOIN households h ON h.id = r.household_id WHERE r.id = rev.subject_id AND h.area_id = $6))
-                              OR (rev.subject_kind = 'household' AND EXISTS (SELECT 1 FROM households h WHERE h.id = rev.subject_id AND h.area_id = $6))
-                          )
-                      )
-                  )
-            )
-            "#,
-        )
-        .bind(member.community_id)
-        .bind(&mode)
-        .bind(case_id)
-        .bind(req.operation_id)
-        .bind(member.is_desa_coordinator())
-        .bind(rt_area_id)
-        .bind(member.membership_id)
-        .bind(member.account_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let outgoing_authorized = handover_target_authority(
+        &mut *tx,
+        HandoverAuthorityQuery {
+            community_id: member.community_id,
+            membership_id: member.membership_id,
+            role: &member.role,
+            area_id: member.area_id,
+            mode: &mode,
+            operation_id: req.operation_id,
+            site_id: req.site_id,
+        },
+    )
+    .await?;
+    if !outgoing_authorized {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Tidak berwenang membuat handover untuk operasi atau posko ini.".to_string(),
+        ));
+    }
 
-        if !valid_case {
-            return Err(AppError::Forbidden(
-                "FORBIDDEN",
-                "unresolved_case_ids mengandung kasus di luar scope handover atau tidak ditemukan."
-                    .to_string(),
-            ));
-        }
+    // The incoming officer must already hold authority over the handed-over target. Otherwise
+    // `incoming_actor_id` would become a permanent read/ack bypass around operation/site scope.
+    let incoming_authorized = handover_target_authority(
+        &mut *tx,
+        HandoverAuthorityQuery {
+            community_id: member.community_id,
+            membership_id: incoming_membership_id,
+            role: &incoming_role,
+            area_id: incoming_area_id,
+            mode: &mode,
+            operation_id: req.operation_id,
+            site_id: req.site_id,
+        },
+    )
+    .await?;
+    if !incoming_authorized {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Penerima handover tidak memiliki otoritas pada operasi atau posko ini.".to_string(),
+        ));
+    }
+
+    let sender_party = HandoverPartyContext {
+        community_id: member.community_id,
+        account_id: member.account_id,
+        membership_id: member.membership_id,
+        role: &member.role,
+        area_id: member.area_id,
+    };
+    let recipient_party = HandoverPartyContext {
+        community_id: member.community_id,
+        account_id: req.incoming_actor_id,
+        membership_id: incoming_membership_id,
+        role: &incoming_role,
+        area_id: incoming_area_id,
+    };
+
+    let contents = HandoverContents {
+        mode: &mode,
+        operation_id: req.operation_id,
+        site_id: req.site_id,
+        items: &manifest_items,
+        cases: &unique_case_ids,
+    };
+    if !contents.all_visible(&mut tx, &sender_party).await?
+        || !contents.all_visible(&mut tx, &recipient_party).await?
+    {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Isi handover tidak sesuai dengan cakupan operasi, posko, atau akses petugas."
+                .to_string(),
+        ));
     }
 
     let handover_id = Uuid::new_v4();
@@ -1526,7 +2651,7 @@ pub async fn create_handover(
     .bind(member.account_id)
     .bind(req.incoming_actor_id)
     .bind(&manifest)
-    .bind(&req.unresolved_case_ids)
+    .bind(&unique_case_ids)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1567,7 +2692,7 @@ pub async fn create_handover(
             kind: "assignment",
             audience_role: None,
             audience_membership_id: Some(incoming_membership_id),
-            audience_area_id: member.area_id,
+            audience_area_id: incoming_area_id,
             ref_entity_kind: "handover",
             ref_entity_id: handover_id,
             change_seq: Some(seq),
@@ -1608,31 +2733,13 @@ pub async fn ack_handover(
 
     let mut tx = state.db.begin().await?;
 
-    let row = sqlx::query_as::<_, HandoverRow>(
-        r#"
-        SELECT
-            id, community_id, operation_id, site_id,
-            outgoing_actor_id, incoming_actor_id,
-            pending_manifest, unresolved_case_ids,
-            status, created_at, acknowledged_at
-        FROM handovers
-        WHERE id = $1 AND community_id = $2
-        FOR UPDATE
-        "#,
-    )
-    .bind(handover_id)
-    .bind(member.community_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let Some(row) = row else {
-        return Err(AppError::NotFound);
-    };
-
-    if row.incoming_actor_id != member.account_id {
+    let (row, mode) = lock_handover(&mut tx, &member, handover_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !row.can_ack(&mut tx, &member, &mode).await? {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
-            "Hanya penerima handover yang berhak melakukan konfirmasi.".to_string(),
+            "Penerima tidak lagi memiliki akses ke serah terima atau isi di dalamnya.".to_string(),
         ));
     }
 
@@ -1660,16 +2767,6 @@ pub async fn ack_handover(
     .bind(next_status)
     .fetch_one(&mut *tx)
     .await?;
-
-    let mode = if let Some(op_id) = updated.operation_id {
-        sqlx::query_scalar::<_, String>("SELECT mode FROM operations WHERE id = $1")
-            .bind(op_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or_else(|| "operational".to_string())
-    } else {
-        "operational".to_string()
-    };
 
     let reason = req
         .reason

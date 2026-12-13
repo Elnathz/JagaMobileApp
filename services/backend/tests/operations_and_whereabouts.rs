@@ -814,7 +814,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a_id,
             "method": "officer_physical",
-            "evidence_ref": "checkin-posko-a"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, rv1) = send_req(
@@ -848,7 +848,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a_id,
             "method": "officer_physical",
-            "evidence_ref": "checkin-rt01"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, rv2) = send_req(
@@ -930,7 +930,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_b_id,
             "method": "officer_physical",
-            "evidence_ref": "posko-b-offline"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (_, rconf) = send_req(
@@ -974,7 +974,7 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
         "expected_version": 4,
         "payload": {
             "site_id": site_a_id,
-            "evidence_ref": "keluar-posko-a"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, rco) = send_req(
@@ -1053,7 +1053,8 @@ async fn t12_t13_t14_t17_whereabouts_stays_visitors_and_conflict_resolution() {
             "decision": "MATCH",
             "resident_id": fix.res_extra,
             "reason": "Terverifikasi sebagai warga RT 03",
-            "amend_into_operation": true
+            "amend_into_operation": true,
+            "expected_operation_version": 2
         })),
     )
     .await;
@@ -1466,7 +1467,7 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a,
             "method": "officer_physical",
-            "evidence_ref": "ev-01"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, res_no_grant) = send_req(
@@ -1499,8 +1500,26 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
     assert_eq!(st, StatusCode::CREATED, "grant rt01: {g_resp}");
     let rt01_granted = login_and_provision(&app, "rt01_grant_chk", pw, 92).await;
 
-    // 3. Reject PII in evidence_ref (single word, name with space, phone numbers)
-    for bad_ref in ["Budi Santoso", "Siti", "081234567890", "0812-3456-7890"] {
+    // 3. Reject free text, prefixed names/slugs, phone numbers, nil/uppercase UUIDs in evidence_ref
+    for bad_ref in [
+        "Budi Santoso",
+        "Siti",
+        "ev-siti-01",
+        "ref-budi-02",
+        "ref-siti-aminah",
+        "ba-budi-santoso-01",
+        "ev-01",
+        "081234567890",
+        "0812-3456-7890",
+        "ref-081234567890",
+        "doc-081234567890",
+        "doc:0812-3456-7890",
+        "ref_6281234567890",
+        "ev-08123456",
+        "wa:08123456789",
+        "00000000-0000-0000-0000-000000000000",
+        "550E8400-E29B-41D4-A716-446655440000",
+    ] {
         let ev_pii = rt01_granted.sign_event(json!({
             "schema_version": 2,
             "event_id": Uuid::new_v4(),
@@ -1556,7 +1575,7 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
             "verified_kind": "VERIFIED_SHELTER",
             "site_id": site_a,
             "method": "officer_physical",
-            "evidence_ref": "ev-posko-001"
+            "evidence_ref": Uuid::new_v4().to_string()
         }
     }));
     let (st, res_ok) = send_req(
@@ -1605,6 +1624,1960 @@ async fn rt_coordinator_requires_grant_and_evidence_ref_rejects_pii() {
         res_co_pii["data"]["receipts"][0]["code"],
         "INVALID_EVIDENCE_REF"
     );
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn access_matrix_sites_operations_visitors_map_bootstrap_and_mode_occupancy() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 03'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let hh03_id: Uuid = sqlx::query_scalar(
+        "SELECT household_id FROM residents WHERE community_id = $1 AND id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt03)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+
+    // Create 3 sites: 1 public, 1 private for RT01 (site_a), 1 private for RT03 (site_b)
+    let (st, s_pub) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Publik Umum",
+            "state": "open",
+            "capacity": 80,
+            "public_visible": true,
+            "source": "desa"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "s_pub: {s_pub}");
+    let site_pub = Uuid::parse_str(s_pub["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (st, s_a) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Privat RT01",
+            "state": "open",
+            "capacity": 40,
+            "public_visible": false,
+            "source": "desa"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "s_a: {s_a}");
+    let site_a = Uuid::parse_str(s_a["data"]["id"].as_str().unwrap()).unwrap();
+
+    let (st, s_b) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sites",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "kind": "SHELTER",
+            "label": "Posko Privat RT03",
+            "state": "open",
+            "capacity": 40,
+            "public_visible": false,
+            "source": "desa"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "s_b: {s_b}");
+    let site_b = Uuid::parse_str(s_b["data"]["id"].as_str().unwrap()).unwrap();
+
+    // Seed Op1 (operational, RT01 target only, linked to site_a) and Op2 (operational, RT03 target only, linked to site_b)
+    // plus OpDrill (drill, RT01 target, linked to site_a) to verify mode-separated occupancy on site_a!
+    let op1 = Uuid::new_v4();
+    let op2 = Uuid::new_v4();
+    let op_drill = Uuid::new_v4();
+    for (oid, mode, status, aref, res_id, hh_id, area_id, sid) in [
+        (
+            op1,
+            "operational",
+            "OPEN",
+            "SK-MX-OP1",
+            fix.res_rt01,
+            fix.hh01_id,
+            rt01_id,
+            site_a,
+        ),
+        (
+            op2,
+            "operational",
+            "CLOSED",
+            "SK-MX-OP2",
+            fix.res_rt03,
+            hh03_id,
+            rt03_id,
+            site_b,
+        ),
+        (
+            op_drill,
+            "drill",
+            "OPEN",
+            "SK-MX-DRILL",
+            fix.res_rt01,
+            fix.hh01_id,
+            rt01_id,
+            site_a,
+        ),
+    ] {
+        sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, created_by) VALUES ($1, $2, $3, $4, $5, 'BPBD', NOW(), $6, $7)")
+            .bind(oid)
+            .bind(fix.community_id)
+            .bind(mode)
+            .bind(fix.volcano_id)
+            .bind(aref)
+            .bind(status)
+            .bind(fix.coord.account_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(sid)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)")
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .bind(hh_id)
+            .bind(area_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'VERIFIED_SHELTER')")
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        let obs_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())")
+            .bind(obs_id)
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .bind(sid)
+            .bind(fix.coord.account_id)
+            .bind(Uuid::new_v4())
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())")
+            .bind(Uuid::new_v4())
+            .bind(fix.community_id)
+            .bind(oid)
+            .bind(res_id)
+            .bind(sid)
+            .bind(obs_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    // Seed Visitor A at (op1, site_a) and Visitor B at (op2, site_b)
+    let vis_a = Uuid::new_v4();
+    let vis_b = Uuid::new_v4();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Posko A', 'vis-a-01', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_a)
+        .bind(fix.community_id)
+        .bind(op1)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Posko B', 'vis-b-01', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_b)
+        .bind(fix.community_id)
+        .bind(op2)
+        .bind(site_b)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Create actors: RT01 coord, volunteer without grant (area RT01), volunteer without grant (area NULL), volunteer with grant on site_a
+    let mut actor_tokens = std::collections::HashMap::new();
+    let mut vol_site_a_mem = Uuid::nil();
+    for (uname, role, area_opt) in [
+        ("mx_rt01", "coordinator", Some(rt01_id)),
+        ("mx_vol_nogrant_rt", "volunteer", Some(rt01_id)),
+        ("mx_vol_nogrant_null", "volunteer", None),
+        ("mx_vol_site_a", "volunteer", None),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area_opt)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        if uname == "mx_vol_site_a" {
+            vol_site_a_mem = mem;
+        }
+        let (_, lg) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        actor_tokens.insert(
+            uname,
+            lg["data"]["access_token"].as_str().unwrap().to_string(),
+        );
+    }
+
+    // Grant verify_whereabouts strictly on site_a (operational) to mx_vol_site_a
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(vol_site_a_mem)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let desa_tok = fix.coord.access_token.as_str();
+    let rt01_tok = actor_tokens["mx_rt01"].as_str();
+    let vol_ng_rt_tok = actor_tokens["mx_vol_nogrant_rt"].as_str();
+    let vol_ng_null_tok = actor_tokens["mx_vol_nogrant_null"].as_str();
+    let vol_sa_tok = actor_tokens["mx_vol_site_a"].as_str();
+    let res_tok = fix.resident.access_token.as_str();
+
+    let id_set = |arr: &[Value], key: &str| -> std::collections::HashSet<String> {
+        arr.iter()
+            .filter_map(|v| v[key].as_str().map(ToString::to_string))
+            .collect()
+    };
+
+    // === 1. list_sites & mode-separated occupancy ===
+    let (st, desa_sites_op) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ds_op_arr = desa_sites_op["data"].as_array().unwrap();
+    let ds_ids = id_set(ds_op_arr, "id");
+    assert!(ds_ids.contains(&site_pub.to_string()));
+    assert!(ds_ids.contains(&site_a.to_string()));
+    assert!(ds_ids.contains(&site_b.to_string()));
+    // Mode separation: site_a has 1 stay in operational AND 1 stay in drill -> operational MUST report 1, NOT 2!
+    let site_a_op_dto = ds_op_arr
+        .iter()
+        .find(|s| s["id"] == site_a.to_string())
+        .unwrap();
+    assert_eq!(site_a_op_dto["active_stays_warning"], 1);
+    let (st, desa_sites_drill) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=drill",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let site_a_dr_dto = desa_sites_drill["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == site_a.to_string())
+        .unwrap();
+    assert_eq!(site_a_dr_dto["active_stays_warning"], 1);
+
+    // RT01 sees public + site_a (RT01), NOT private site_b (RT03)
+    let (st, rt_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_sids = id_set(rt_sites["data"].as_array().unwrap(), "id");
+    assert!(rt_sids.contains(&site_pub.to_string()));
+    assert!(rt_sids.contains(&site_a.to_string()));
+    assert!(
+        !rt_sids.contains(&site_b.to_string()),
+        "RT01 must not see private site_b: {rt_sids:?}"
+    );
+
+    // Volunteers without grant (both with RT area and area NULL) see 0 private sites (even when passing ?public_visible=false!)
+    for (lbl, tok) in [
+        ("vol_ng_rt", vol_ng_rt_tok),
+        ("vol_ng_null", vol_ng_null_tok),
+    ] {
+        let (st, vs) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/sites?mode=operational&public_visible=false",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{lbl}: {vs}");
+        assert_eq!(
+            vs["data"].as_array().unwrap().len(),
+            0,
+            "{lbl} must not see private sites: {vs}"
+        );
+    }
+
+    // Volunteer with grant on site_a sees public + site_a, NOT private site_b
+    let (st, vsa) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vsa_ids = id_set(vsa["data"].as_array().unwrap(), "id");
+    assert!(vsa_ids.contains(&site_a.to_string()));
+    assert!(
+        !vsa_ids.contains(&site_b.to_string()),
+        "site_a grant must not open site_b"
+    );
+
+    // Guest sees ONLY public site; resident gets 403 on private /api/v1/sites
+    let (st, pub_sites) = send_req(&app, Method::GET, "/api/v1/public/sites", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let pub_ids = id_set(pub_sites["data"].as_array().unwrap(), "id");
+    assert!(pub_ids.contains(&site_pub.to_string()));
+    assert!(!pub_ids.contains(&site_a.to_string()));
+    assert!(!pub_ids.contains(&site_b.to_string()));
+    let (st, _) = send_req(&app, Method::GET, "/api/v1/sites", Some(res_tok), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // === 2. list_operations ===
+    let (st, desa_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let d_op_ids = id_set(desa_ops["data"].as_array().unwrap(), "id");
+    assert!(d_op_ids.contains(&op1.to_string()) && d_op_ids.contains(&op2.to_string()));
+
+    let (st, rt_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_op_ids = id_set(rt_ops["data"].as_array().unwrap(), "id");
+    assert!(rt_op_ids.contains(&op1.to_string()));
+    assert!(
+        !rt_op_ids.contains(&op2.to_string()),
+        "RT01 must not see RT03-only op2"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok] {
+        let (st, v_ops) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/operations?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v_ops["data"].as_array().unwrap().len(), 0);
+    }
+
+    let (st, vsa_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vsa_op_ids = id_set(vsa_ops["data"].as_array().unwrap(), "id");
+    assert!(vsa_op_ids.contains(&op1.to_string()));
+    assert!(!vsa_op_ids.contains(&op2.to_string()));
+
+    // === 3. get_site_occupancy ===
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_b}/occupancy?mode=operational"),
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_b}/occupancy?mode=operational"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 must not read site_b occupancy"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_a}/occupancy?mode=operational"),
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_b}/occupancy?mode=operational"),
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // === 4. list_visitors (WITHOUT optional site_id/operation_id query filters!) ===
+    let (st, d_vis) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let d_vids = id_set(d_vis["data"].as_array().unwrap(), "id");
+    assert!(d_vids.contains(&vis_a.to_string()) && d_vids.contains(&vis_b.to_string()));
+
+    let (st, rt_vis) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_vids = id_set(rt_vis["data"].as_array().unwrap(), "id");
+    assert!(rt_vids.contains(&vis_a.to_string()));
+    assert!(
+        !rt_vids.contains(&vis_b.to_string()),
+        "RT01 must not see RT03 visitor"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/visitors?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    let (st, vsa_vis) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol site_a visitors: {vsa_vis}");
+    let vsa_vids = id_set(vsa_vis["data"].as_array().unwrap(), "id");
+    assert!(vsa_vids.contains(&vis_a.to_string()));
+    assert!(
+        !vsa_vids.contains(&vis_b.to_string()),
+        "site_a grant must not open site_b visitor"
+    );
+
+    // === 5. get_operational_map ===
+    let (st, d_map) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op1}"),
+        Some(desa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dm_sids = id_set(d_map["data"]["sites"].as_array().unwrap(), "site_id");
+    assert!(dm_sids.contains(&site_a.to_string()) && dm_sids.contains(&site_b.to_string()));
+
+    let (st, rt_map) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op1}"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rtm_sids = id_set(rt_map["data"]["sites"].as_array().unwrap(), "site_id");
+    assert!(rtm_sids.contains(&site_a.to_string()));
+    assert!(
+        !rtm_sids.contains(&site_b.to_string()),
+        "RT01 map must not include private site_b"
+    );
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op2}"),
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 must not view map for RT03-only op2"
+    );
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok, res_tok] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/map/operational?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "unscoped user must be forbidden on operational map"
+        );
+    }
+
+    let (st, vsa_map) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/map/operational?mode=operational&operation_id={op1}"),
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vsa_map: {vsa_map}");
+    let vsam_sids = id_set(vsa_map["data"]["sites"].as_array().unwrap(), "site_id");
+    assert!(vsam_sids.contains(&site_a.to_string()));
+    assert!(!vsam_sids.contains(&site_b.to_string()));
+
+    // === 6. bootstrap snapshot ===
+    let (st, rt_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(rt01_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rtb_sids = id_set(
+        rt_boot["data"]["snapshot"]["sites"].as_array().unwrap(),
+        "id",
+    );
+    let rtb_oids = id_set(
+        rt_boot["data"]["snapshot"]["operations"]
+            .as_array()
+            .unwrap(),
+        "id",
+    );
+    let rtb_vids = id_set(
+        rt_boot["data"]["snapshot"]["visitors"].as_array().unwrap(),
+        "id",
+    );
+    assert!(rtb_sids.contains(&site_a.to_string()) && !rtb_sids.contains(&site_b.to_string()));
+    assert!(rtb_oids.contains(&op1.to_string()) && !rtb_oids.contains(&op2.to_string()));
+    assert!(rtb_vids.contains(&vis_a.to_string()) && !rtb_vids.contains(&vis_b.to_string()));
+
+    for tok in [vol_ng_rt_tok, vol_ng_null_tok] {
+        let (st, vb) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/bootstrap?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let vb_sids = id_set(vb["data"]["snapshot"]["sites"].as_array().unwrap(), "id");
+        assert!(vb_sids.contains(&site_pub.to_string()));
+        assert!(!vb_sids.contains(&site_a.to_string()) && !vb_sids.contains(&site_b.to_string()));
+        assert_eq!(
+            vb["data"]["snapshot"]["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            vb["data"]["snapshot"]["visitors"].as_array().unwrap().len(),
+            0
+        );
+    }
+
+    let (st, vsa_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(vol_sa_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vsab_sids = id_set(
+        vsa_boot["data"]["snapshot"]["sites"].as_array().unwrap(),
+        "id",
+    );
+    let vsab_oids = id_set(
+        vsa_boot["data"]["snapshot"]["operations"]
+            .as_array()
+            .unwrap(),
+        "id",
+    );
+    let vsab_vids = id_set(
+        vsa_boot["data"]["snapshot"]["visitors"].as_array().unwrap(),
+        "id",
+    );
+    assert!(vsab_sids.contains(&site_a.to_string()) && !vsab_sids.contains(&site_b.to_string()));
+    assert!(vsab_oids.contains(&op1.to_string()) && !vsab_oids.contains(&op2.to_string()));
+    assert!(vsab_vids.contains(&vis_a.to_string()) && !vsab_vids.contains(&vis_b.to_string()));
+
+    let (st, res_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(res_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rb_sids = id_set(
+        res_boot["data"]["snapshot"]["sites"].as_array().unwrap(),
+        "id",
+    );
+    assert!(rb_sids.contains(&site_pub.to_string()));
+    assert!(!rb_sids.contains(&site_a.to_string()) && !rb_sids.contains(&site_b.to_string()));
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn shared_site_multi_op_occupancy_task_only_mixed_rt_op_and_deterministic_map_regression() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 03'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let hh03_id: Uuid = sqlx::query_scalar(
+        "SELECT household_id FROM residents WHERE community_id = $1 AND id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt03)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    // Create sites:
+    // - site_shared (private): shared by op_rt01 (RT01) AND op_rt03_open (RT03)
+    // - site_pub (public): has an active stay in op_rt03_open
+    // - site_mix_rt01 (private) & site_mix_rt03 (private): attached to mixed-RT op_mix
+    let mut created_sites = Vec::new();
+    for (label, pub_vis) in [
+        ("Posko Bersama Lintas Op", false),
+        ("Posko Publik Lintas Op", true),
+        ("Posko Mix Khusus RT01", false),
+        ("Posko Mix Khusus RT03", false),
+    ] {
+        let (st, s_res) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/sites",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "kind": "SHELTER",
+                "label": label,
+                "state": "open",
+                "capacity": 50,
+                "public_visible": pub_vis,
+                "source": "desa"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "create site {label}: {s_res}");
+        created_sites.push(Uuid::parse_str(s_res["data"]["id"].as_str().unwrap()).unwrap());
+    }
+    let site_shared = created_sites[0];
+    let site_pub = created_sites[1];
+    let site_mix_rt01 = created_sites[2];
+    let site_mix_rt03 = created_sites[3];
+
+    // Add a second RT03 resident so op_rt03_open can have 1 stay at site_shared AND 1 stay at site_pub
+    let res_rt03_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 Kedua', 'ADULT', TRUE)",
+    )
+    .bind(res_rt03_b)
+    .bind(fix.community_id)
+    .bind(hh03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Seed op_rt01 (CLOSED, operational, RT01 target staying at site_shared)
+    // and op_rt03_open (OPEN, operational, RT03 targets staying at site_shared and site_pub)
+    let op_rt01 = Uuid::new_v4();
+    let op_rt03_open = Uuid::new_v4();
+    let op_mix = Uuid::new_v4();
+    for (oid, st_str, aref) in [
+        (op_rt01, "CLOSED", "SK-SHARED-OP1"),
+        (op_rt03_open, "OPEN", "SK-SHARED-OP2-OPEN"),
+        (op_mix, "DRAFT", "SK-MIXED-RT01-RT03"),
+    ] {
+        sqlx::query(
+            "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, opened_at, created_by) VALUES ($1, $2, 'operational', $3, $4, 'BPBD', NOW(), $5, CASE WHEN $5 = 'OPEN' THEN NOW() ELSE NULL END, $6)",
+        )
+        .bind(oid)
+        .bind(fix.community_id)
+        .bind(fix.volcano_id)
+        .bind(aref)
+        .bind(st_str)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    for (oid, sid) in [
+        (op_rt01, site_shared),
+        (op_rt03_open, site_shared),
+        (op_rt03_open, site_pub),
+        (op_mix, site_mix_rt01),
+        (op_mix, site_mix_rt03),
+    ] {
+        sqlx::query(
+            "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(sid)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    for (oid, res_id, hh_id, area_id, sid) in [
+        (op_rt01, fix.res_rt01, fix.hh01_id, rt01_id, site_shared),
+        (op_rt03_open, fix.res_rt03, hh03_id, rt03_id, site_shared),
+        (op_rt03_open, res_rt03_b, hh03_id, rt03_id, site_pub),
+        (op_mix, fix.res_rt01, fix.hh01_id, rt01_id, site_mix_rt01),
+        (op_mix, fix.res_rt03, hh03_id, rt03_id, site_mix_rt03),
+    ] {
+        sqlx::query(
+            "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .bind(hh_id)
+        .bind(area_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'VERIFIED_SHELTER')",
+        )
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        let obs_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())",
+        )
+        .bind(obs_id)
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .bind(sid)
+        .bind(fix.coord.account_id)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(res_id)
+        .bind(sid)
+        .bind(obs_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Visitors on site_shared: 1 in op_rt01, 1 in op_rt03_open, plus 1 on site_pub in op_rt03_open
+    for (oid, sid, code) in [
+        (op_rt01, site_shared, "vis-shared-op1"),
+        (op_rt03_open, site_shared, "vis-shared-op2"),
+        (op_rt03_open, site_pub, "vis-pub-op2"),
+    ] {
+        sqlx::query(
+            "INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Uji', $5, $6, NOW(), 'UNMATCHED')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(oid)
+        .bind(sid)
+        .bind(code)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Create actors:
+    // - sh_rt01: RT01 coordinator
+    // - sh_vol_op1: volunteer with multi-dimensional grant (site_shared + op_rt01 + rt01_id)
+    // - sh_vol_bad_dim: volunteer with mismatched grant (site_shared + op_rt01 + rt03_id -> op_rt01 has no RT03!)
+    // - sh_vol_task_only: volunteer with ONLY an active assigned task on fix.res_rt01 in op_rt01 (no staff_grants)
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut toks = std::collections::HashMap::new();
+    let mut mems = std::collections::HashMap::new();
+    for (uname, role, area_opt) in [
+        ("sh_rt01", "coordinator", Some(rt01_id)),
+        ("sh_vol_op1", "volunteer", None),
+        ("sh_vol_bad_dim", "volunteer", None),
+        ("sh_vol_task_only", "volunteer", None),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)",
+        )
+        .bind(mem)
+        .bind(acc)
+        .bind(fix.community_id)
+        .bind(role)
+        .bind(area_opt)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        mems.insert(uname, mem);
+        let (_, lg) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        toks.insert(
+            uname,
+            lg["data"]["access_token"].as_str().unwrap().to_string(),
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5, $6, $7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(mems["sh_vol_op1"])
+    .bind(site_shared)
+    .bind(op_rt01)
+    .bind(rt01_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5, $6, $7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(mems["sh_vol_bad_dim"])
+    .bind(site_shared)
+    .bind(op_rt01)
+    .bind(rt03_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'resident', $3, $4, $5, 'ASSIGNED', $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(op_rt01)
+    .bind(mems["sh_vol_task_only"])
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // 1. Desa coordinator sees combined occupancy = 2 across op_rt01 + op_rt03_open when operation_id is omitted
+    let (st, desa_occ_all) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(desa_occ_all["data"]["verified_occupancy"], 2);
+    assert_eq!(desa_occ_all["data"]["unlisted_visitors_count"], 2);
+
+    // 2. Volunteer with grant (site_shared + op_rt01 + RT01):
+    //    - with operation_id=op_rt01 -> 200 OK, occupancy=1, visitors=1
+    //    - WITHOUT operation_id -> 200 OK, ONLY op_rt01's occupancy=1, visitors=1 (NEVER leaks op_rt03_open!)
+    //    - with operation_id=op_rt03_open -> 403 FORBIDDEN!
+    let (st, v1_occ_op1) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational&operation_id={op_rt01}"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol op1 occupancy: {v1_occ_op1}");
+    assert_eq!(v1_occ_op1["data"]["verified_occupancy"], 1);
+    assert_eq!(v1_occ_op1["data"]["unlisted_visitors_count"], 1);
+
+    let (st, v1_occ_no_op) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "vol op1 occupancy without op_id: {v1_occ_no_op}"
+    );
+    assert_eq!(
+        v1_occ_no_op["data"]["verified_occupancy"], 1,
+        "must not leak op_rt03_open occupancy on shared site"
+    );
+    assert_eq!(
+        v1_occ_no_op["data"]["unlisted_visitors_count"], 1,
+        "must not leak op_rt03_open visitors on shared site"
+    );
+    assert_eq!(v1_occ_no_op["data"]["historical_arrivals_count"], 1);
+
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/sites/{site_shared}/occupancy?mode=operational&operation_id={op_rt03_open}"
+        ),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "op1 grant must be forbidden from op_rt03_open occupancy"
+    );
+
+    // list_sites for sh_vol_op1: active_stays_warning on site_shared is 1 (not 2!), and 0 on site_pub!
+    let (st, v1_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v1_s_arr = v1_sites["data"].as_array().unwrap();
+    let v1_shared_dto = v1_s_arr
+        .iter()
+        .find(|s| s["id"] == site_shared.to_string())
+        .unwrap();
+    assert_eq!(v1_shared_dto["active_stays_warning"], 1);
+    let v1_pub_dto = v1_s_arr
+        .iter()
+        .find(|s| s["id"] == site_pub.to_string())
+        .unwrap();
+    assert_eq!(
+        v1_pub_dto["active_stays_warning"], 0,
+        "public site visibility must not expose unauthorized occupancy warning"
+    );
+
+    // 3. Mismatched AND-grant (site_shared + op_rt01 + RT03) -> site_id match alone MUST NOT bypass area dimension!
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_bad_dim"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, bad_dim_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational&public_visible=false",
+        Some(&toks["sh_vol_bad_dim"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bad_dim_sites["data"].as_array().unwrap().len(), 0);
+
+    // 4. Task-only volunteer (no staff_grants) requesting occupancy with or without operation_id -> 403 FORBIDDEN!
+    for url in [
+        format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        format!("/api/v1/sites/{site_shared}/occupancy?mode=operational&operation_id={op_rt01}"),
+    ] {
+        let (st, _) = send_req(
+            &app,
+            Method::GET,
+            &url,
+            Some(&toks["sh_vol_task_only"]),
+            None,
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "task-only volunteer must not read site occupancy aggregate: {url}"
+        );
+    }
+    let (st, task_sites) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sites?mode=operational",
+        Some(&toks["sh_vol_task_only"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ts_shared = task_sites["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == site_shared.to_string())
+        .expect("task-only volunteer sees site location metadata");
+    assert_eq!(
+        ts_shared["active_stays_warning"], 0,
+        "task-only volunteer must not receive site occupancy warning"
+    );
+
+    // 5. Mixed-RT operation (op_mix: RT01 + RT03 targets, site_mix_rt01 + site_mix_rt03):
+    //    RT01 coordinator must only see RT01 target counts (1) and site_mix_rt01 (not site_mix_rt03)!
+    let (st, desa_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let desa_mix = desa_ops["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == op_mix.to_string())
+        .unwrap();
+    assert_eq!(desa_mix["initial_targets_count"], 2);
+    assert_eq!(desa_mix["active_targets_count"], 2);
+    assert_eq!(desa_mix["site_ids"].as_array().unwrap().len(), 2);
+
+    let (st, rt01_ops) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/operations?mode=operational",
+        Some(&toks["sh_rt01"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt01_mix = rt01_ops["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == op_mix.to_string())
+        .expect("RT01 sees mixed op metadata");
+    assert_eq!(
+        rt01_mix["initial_targets_count"], 1,
+        "RT01 must not see RT03 target count in OperationDto"
+    );
+    assert_eq!(rt01_mix["active_targets_count"], 1);
+    let rt01_mix_sites: Vec<String> = rt01_mix["site_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rt01_mix_sites, vec![site_mix_rt01.to_string()]);
+
+    // 6. Operational map when OPEN operation (op_rt03_open) is outside RT01 / sh_vol_op1 scope:
+    //    must return operation_id = null, area_aggregates = [], and 0 marker occupancy/visitors (never cross-op fallback!)
+    for (lbl, tok) in [
+        ("rt01", toks["sh_rt01"].as_str()),
+        ("vol_op1", toks["sh_vol_op1"].as_str()),
+    ] {
+        let (st, mp) = send_req(
+            &app,
+            Method::GET,
+            "/api/v1/map/operational?mode=operational",
+            Some(tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{lbl} map: {mp}");
+        assert!(
+            mp["data"]["operation_id"].is_null(),
+            "{lbl} must not bind out-of-scope OPEN op_rt03_open"
+        );
+        assert_eq!(mp["data"]["area_aggregates"].as_array().unwrap().len(), 0);
+        for marker in mp["data"]["sites"].as_array().unwrap() {
+            assert_eq!(
+                marker["verified_occupancy"], 0,
+                "{lbl} map marker must not fall back to cross-op occupancy: {marker}"
+            );
+            assert_eq!(
+                marker["unlisted_visitors_count"], 0,
+                "{lbl} map marker must not fall back to cross-op visitors: {marker}"
+            );
+        }
+    }
+
+    // 7. Expired & revoked grants MUST fail closed (403 on occupancy, 0 private sites)
+    sqlx::query(
+        "UPDATE staff_grants SET expires_at = NOW() - INTERVAL '5 minutes' WHERE membership_id = $1",
+    )
+    .bind(mems["sh_vol_op1"])
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "expired grant must be forbidden from site occupancy"
+    );
+
+    sqlx::query(
+        "UPDATE staff_grants SET expires_at = NOW() + INTERVAL '1 hour', revoked_at = NOW() WHERE membership_id = $1",
+    )
+    .bind(mems["sh_vol_op1"])
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, _) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&toks["sh_vol_op1"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "revoked grant must be forbidden from site occupancy"
+    );
+
+    // 8. Visitor with operation_id = NULL on a site with a drill stay MUST NOT leak into operational mode!
+    let op_drill = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, opened_at, created_by) VALUES ($1, $2, 'drill', $3, 'SK-DRILL-VIS', 'BPBD', NOW(), 'OPEN', NOW(), $4)",
+    )
+    .bind(op_drill)
+    .bind(fix.community_id)
+    .bind(fix.volcano_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+    )
+    .bind(fix.community_id)
+    .bind(op_drill)
+    .bind(fix.res_rt01)
+    .bind(fix.hh01_id)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let drill_obs = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())",
+    )
+    .bind(drill_obs)
+    .bind(fix.community_id)
+    .bind(op_drill)
+    .bind(fix.res_rt01)
+    .bind(site_shared)
+    .bind(fix.coord.account_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(op_drill)
+    .bind(fix.res_rt01)
+    .bind(site_shared)
+    .bind(drill_obs)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let drill_journal_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO contingency_journals (id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status) VALUES ($1, $2, 'drill', 'SK-DRILL-JRN', 'BPBD', NOW(), $3, 'PROVISIONAL')",
+    )
+    .bind(drill_journal_id)
+    .bind(fix.community_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let null_op_vis_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO visitors (id, community_id, operation_id, journal_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, NULL, $3, $4, 'Tamu Drill Tanpa Op', 'vis-null-op', $5, NOW(), 'UNMATCHED')",
+    )
+    .bind(null_op_vis_id)
+    .bind(fix.community_id)
+    .bind(drill_journal_id)
+    .bind(site_shared)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, rt_vis_op) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/visitors?mode=operational",
+        Some(&toks["sh_rt01"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_vis_ids: Vec<&str> = rt_vis_op["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["id"].as_str())
+        .collect();
+    assert!(
+        !rt_vis_ids.contains(&null_op_vis_id.to_string().as_str()),
+        "visitor with operation_id=NULL must not leak into operational visitors list"
+    );
+
+    let (st, desa_occ_after_null_vis) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sites/{site_shared}/occupancy?mode=operational"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        desa_occ_after_null_vis["data"]["unlisted_visitors_count"], 2,
+        "visitor with operation_id=NULL must not be counted in operational occupancy"
+    );
+
+    temp.cleanup().await;
+}
+
+/// Regression tests 1-4 for `POST /api/v1/visitors/{id}/match`:
+/// 1. Operational grant cannot match a drill contingency-journal visitor with `operation_id = NULL`.
+/// 2. RT01 area-only grant cannot match a visitor in an RT03 site/operation.
+/// 3. `review_conflict` without `manage_operation` can MATCH/NO_MATCH but cannot `amend_into_operation = true`.
+/// 4. Amending into a CLOSED operation is rejected (409), while a valid amend increments `operations.version`
+///    and emits `operation` + `person_operation_state` change log rows.
+#[tokio::test]
+async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_changelog() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+
+    let site_a = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko A Match', 'open', 30, TRUE, 'test')",
+    )
+    .bind(site_a)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    let res_rt03_extra = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 Match', TRUE)",
+    )
+    .bind(rt03_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-M-001', TRUE)",
+    )
+    .bind(hh03_id)
+    .bind(fix.community_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for (rid, name) in [
+        (res_rt03, "Warga RT03 Match"),
+        (res_rt03_extra, "Warga Tambahan Amend"),
+    ] {
+        sqlx::query(
+            "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ADULT', TRUE)",
+        )
+        .bind(rid)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .bind(name)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let site_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko RT03 Match', 'open', 20, FALSE, 'test')",
+    )
+    .bind(site_rt03)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let op_rt03_id = Uuid::new_v4();
+    let volcano_id = fix.volcano_id;
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, version, created_by) VALUES ($1, $2, 'operational', $3, 'SK-M-RT03', 'BPBD', NOW(), 'OPEN', 1, $4)",
+    )
+    .bind(op_rt03_id)
+    .bind(fix.community_id)
+    .bind(volcano_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .bind(site_rt03)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .bind(res_rt03)
+    .bind(hh03_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'UNKNOWN')",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .bind(res_rt03)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut mems = std::collections::HashMap::new();
+    for (uname, role, area) in [
+        ("vol_op_drill_chk", "volunteer", Some(rt01_id)),
+        ("vol_rt01_area_only", "volunteer", Some(rt01_id)),
+        ("vol_rev_only_match", "volunteer", None),
+        ("vol_mgr_match", "volunteer", None),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        mems.insert(uname, mem);
+    }
+
+    // Grant operational review_conflict on fix.site_a for vol_op_drill_chk, plus a drill grant on site_a for drill test
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_conflict', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_op_drill_chk"])
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let vol_drill_tok_acc = Uuid::new_v4();
+    let vol_drill_tok_mem = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_drill_only', $2, FALSE)")
+        .bind(vol_drill_tok_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'volunteer', $4, TRUE)")
+        .bind(vol_drill_tok_mem)
+        .bind(vol_drill_tok_acc)
+        .bind(fix.community_id)
+        .bind(rt01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'drill', 'review_conflict', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(vol_drill_tok_mem)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Area-only RT01 grant for vol_rt01_area_only
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_conflict', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_rt01_area_only"])
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // review_conflict-only grant on op_rt03_id + site_rt03
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, operation_id, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_conflict', $4, $5, $6)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_rev_only_match"])
+        .bind(op_rt03_id)
+        .bind(site_rt03)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // manage_operation grant on op_rt03_id + site_rt03
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, operation_id, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_operation', $4, $5, $6)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_mgr_match"])
+        .bind(op_rt03_id)
+        .bind(site_rt03)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let mut toks = std::collections::HashMap::new();
+    for (idx, uname) in [
+        "vol_op_drill_chk",
+        "vol_drill_only",
+        "vol_rt01_area_only",
+        "vol_rev_only_match",
+        "vol_mgr_match",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dev = login_and_provision(&app, uname, pw, 220 + idx as u8).await;
+        toks.insert(*uname, dev.access_token);
+    }
+
+    // Test 1: Drill contingency journal visitor with operation_id = NULL
+    let drill_journal_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO contingency_journals (id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status) VALUES ($1, $2, 'drill', 'SK-DRILL-MATCH', 'BPBD', NOW(), $3, 'PROVISIONAL')")
+        .bind(drill_journal_id)
+        .bind(fix.community_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let vis_drill_null_op = Uuid::new_v4();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, journal_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, NULL, $3, $4, 'Tamu Drill Journal', 'vis-drl-m1', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_drill_null_op)
+        .bind(fix.community_id)
+        .bind(drill_journal_id)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, op_on_drill) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_drill_null_op}/match"),
+        Some(&toks["vol_op_drill_chk"]),
+        Some(json!({ "decision": "NO_MATCH", "reason": "Coba token operational" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "operational grant must not mutate drill journal visitor: {op_on_drill}"
+    );
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_drill_null_op}/match"),
+        Some(&toks["vol_drill_only"]),
+        Some(json!({"decision": "MATCH", "resident_id": fix.res_rt01, "reason": "Periksa penugasan posko"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, drill_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_drill_null_op}/match"),
+        Some(&toks["vol_drill_only"]),
+        Some(json!({ "decision": "NO_MATCH", "reason": "Token drill sah" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "drill grant must succeed: {drill_ok}");
+
+    // Test 2 & 3 & 4: RT03 visitor on op_rt03_id + site_rt03
+    let vis_rt03_a = Uuid::new_v4();
+    let vis_rt03_b = Uuid::new_v4();
+    for (vid, code) in [(vis_rt03_a, "vis-rt03-a"), (vis_rt03_b, "vis-rt03-b")] {
+        sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu RT03', $5, $6, NOW(), 'UNMATCHED')")
+            .bind(vid)
+            .bind(fix.community_id)
+            .bind(op_rt03_id)
+            .bind(site_rt03)
+            .bind(code)
+            .bind(fix.coord.account_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    // Test 2: RT01 area-only grant rejected for RT03 visitor
+    let (st, rt01_on_rt03) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_a}/match"),
+        Some(&toks["vol_rt01_area_only"]),
+        Some(json!({ "decision": "NO_MATCH", "reason": "Area RT01 lintas ke RT03" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 area-only grant must not match RT03 visitor: {rt01_on_rt03}"
+    );
+
+    // Test 3: `review_conflict` without `manage_operation` cannot `amend_into_operation = true`
+    let match_path = format!("/api/v1/visitors/{vis_rt03_a}/match");
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &match_path,
+        Some(&toks["vol_rev_only_match"]),
+        Some(json!({"decision": "MATCH", "resident_id": fix.res_rt01, "reason": "Cek cakupan warga"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    for fields in [
+        json!({"resident_id": res_rt03}),
+        json!({"amend_into_operation": true}),
+    ] {
+        let mut request = json!({"decision": "NO_MATCH", "reason": "Identitas belum cocok"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (st, _) = send_req(
+            &app,
+            Method::POST,
+            &match_path,
+            Some(&toks["vol_rev_only_match"]),
+            Some(request),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    let (st, rev_amend_forb) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_a}/match"),
+        Some(&toks["vol_rev_only_match"]),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03_extra,
+            "reason": "Coba amend hanya dengan review_conflict",
+            "amend_into_operation": true,
+            "expected_operation_version": 1
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "review_conflict must not amend operation_targets: {rev_amend_forb}"
+    );
+    let (st, _) = send_req(
+        &app, Method::POST, &match_path, Some(&toks["vol_rev_only_match"]),
+        Some(json!({"decision": "MATCH", "resident_id": res_rt03, "reason": "Target belum terkait posko"})),
+    ).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let arrival = Uuid::new_v4();
+    sqlx::query("INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, kind, site_id, method, observer_id, observed_at) VALUES ($1, $2, $3, $4, 'VERIFIED_SHELTER', $5, 'officer_physical', $6, NOW())")
+        .bind(arrival).bind(fix.community_id).bind(op_rt03_id).bind(res_rt03).bind(site_rt03)
+        .bind(fix.coord.account_id).execute(&temp.pool).await.unwrap();
+    sqlx::query("INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())")
+        .bind(Uuid::new_v4()).bind(fix.community_id).bind(op_rt03_id).bind(res_rt03).bind(site_rt03)
+        .bind(arrival).execute(&temp.pool).await.unwrap();
+
+    // Matching in scope does not require an operation version.
+    let (st, rev_match_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_a}/match"),
+        Some(&toks["vol_rev_only_match"]),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03,
+            "reason": "Match tanpa amend target",
+            "amend_into_operation": false
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "review_conflict MATCH without amend: {rev_match_ok}"
+    );
+
+    // Test 4a: Valid amend via `manage_operation` increments `operations.version` and emits `operation` + `person_operation_state` changes
+    for (version, expected_status) in [
+        (None, StatusCode::UNPROCESSABLE_ENTITY),
+        (Some(2), StatusCode::CONFLICT),
+    ] {
+        let mut request = json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03_extra,
+            "reason": "Tambah target operasi",
+            "amend_into_operation": true
+        });
+        if let Some(version) = version {
+            request["expected_operation_version"] = json!(version);
+        }
+        let (st, body) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/v1/visitors/{vis_rt03_b}/match"),
+            Some(&toks["vol_mgr_match"]),
+            Some(request),
+        )
+        .await;
+        assert_eq!(st, expected_status, "{body}");
+        if st == StatusCode::CONFLICT {
+            assert_eq!(body["error"]["code"], "VERSION_CONFLICT");
+        }
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT v.status = 'UNMATCHED' AND o.version = 1
+               AND NOT EXISTS (SELECT 1 FROM visitor_matches WHERE visitor_id = v.id)
+               AND NOT EXISTS (SELECT 1 FROM operation_targets WHERE operation_id = o.id AND resident_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM target_amendments WHERE operation_id = o.id AND resident_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM person_operation_state WHERE operation_id = o.id AND resident_id = $2)
+               AND NOT EXISTS (SELECT 1 FROM audit_records WHERE entity_id = v.id)
+               AND NOT EXISTS (SELECT 1 FROM changes WHERE entity_id IN (o.id, v.id, $2))
+             FROM visitors v JOIN operations o ON o.id = v.operation_id WHERE v.id = $1",
+        )
+        .bind(vis_rt03_b)
+        .bind(res_rt03_extra)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+        assert!(untouched);
+    }
+    let (st, mgr_amend_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_b}/match"),
+        Some(&toks["vol_mgr_match"]),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03_extra,
+            "reason": "Amend sah lewat manage_operation",
+            "amend_into_operation": true,
+            "expected_operation_version": 1
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "manage_operation MATCH + amend: {mgr_amend_ok}"
+    );
+    assert!(!mgr_amend_ok["data"]["target_amendment_id"].is_null());
+
+    let new_op_ver: i64 = sqlx::query_scalar("SELECT version FROM operations WHERE id = $1")
+        .bind(op_rt03_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        new_op_ver, 2,
+        "operation version must increment on visitor amend"
+    );
+
+    let op_change_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM changes WHERE community_id = $1 AND entity_kind = 'operation' AND entity_id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(op_change_count, 1, "operation change event must be emitted");
+
+    let pos_change_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM changes WHERE community_id = $1 AND entity_kind = 'person_operation_state' AND entity_id = $2 AND scope_operation_id = $3",
+    )
+    .bind(fix.community_id)
+    .bind(res_rt03_extra)
+    .bind(op_rt03_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pos_change_count, 1,
+        "person_operation_state change event must be emitted"
+    );
+
+    // Test 4b: Amending visitor into a CLOSED operation must return 409 OPERATION_CLOSED
+    let vis_closed = Uuid::new_v4();
+    let res_closed_extra = Uuid::new_v4();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga Closed Op', 'ADULT', TRUE)")
+        .bind(res_closed_extra)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE operations SET status = 'CLOSED', closed_at = NOW() WHERE id = $1")
+        .bind(op_rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Op Tutup', 'vis-closed', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_closed)
+        .bind(fix.community_id)
+        .bind(op_rt03_id)
+        .bind(site_rt03)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let (st, closed_amend_err) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_closed}/match"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_closed_extra,
+            "reason": "Coba amend ke operasi tertutup",
+            "amend_into_operation": true,
+            "expected_operation_version": 2
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "amend on CLOSED op must fail 409: {closed_amend_err}"
+    );
+    assert_eq!(closed_amend_err["error"]["code"], "OPERATION_CLOSED");
 
     temp.cleanup().await;
 }

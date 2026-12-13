@@ -730,6 +730,120 @@ async fn t301_t311_t316_guides_bootstrap_reviews_contingency_and_handovers() {
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
+    // Incoming officer must already hold authority on the handover target: a volunteer with
+    // no grant cannot be the recipient (403).
+    let (st, ho_no_scope) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.volunteer.account_id,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "unscoped recipient must be rejected: {ho_no_scope}"
+    );
+
+    // A recipient with a grant on a DIFFERENT site is still out of scope for this handover.
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let other_acc = Uuid::new_v4();
+    let other_mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_wrong_scope', $2, FALSE)",
+    )
+    .bind(other_acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, 'volunteer', NULL, NULL, TRUE)",
+    )
+    .bind(other_mem)
+    .bind(other_acc)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(other_mem)
+    .bind(fix.site_b)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let (st, ho_wrong_scope) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": other_acc,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "recipient scoped to another site must be rejected: {ho_wrong_scope}"
+    );
+
+    // P2: a site that exists in the community but is not part of the chosen operation is 422.
+    let (st, ho_site_mismatch) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.drill_op_id,
+            "site_id": fix.site_b,
+            "incoming_actor_id": fix.volunteer.account_id,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "site must belong to the operation: {ho_site_mismatch}"
+    );
+
+    // Grant the volunteer the handed-over site+operation, then the handover is legitimate.
+    let vol_mem_id: Uuid = sqlx::query_scalar(
+        "SELECT m.id FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.username_norm = 'vol_m3' AND m.community_id = $1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(vol_mem_id)
+    .bind(fix.site_a)
+    .bind(fix.op_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
     let (st, created_ho) = send_req(
         &app,
         Method::POST,
@@ -739,7 +853,7 @@ async fn t301_t311_t316_guides_bootstrap_reviews_contingency_and_handovers() {
             "operation_id": fix.op_id,
             "site_id": fix.site_a,
             "incoming_actor_id": fix.volunteer.account_id,
-            "pending_manifest": [{"kind": "help_request", "note": "follow up logistik"}]
+            "pending_manifest": [{"kind": "site", "id": fix.site_a, "note": "follow up logistik"}]
         })),
     )
     .await;
@@ -885,6 +999,26 @@ async fn t306_qr_relay_preserves_signer_and_enforces_original_privileges() {
     assert_eq!(esc_res["data"]["receipts"][0]["code"], "FORBIDDEN");
 
     // 4. Handover acknowledged via HANDOVER_OBSERVED JAGA2 event
+    let vol_mem_id: Uuid = sqlx::query_scalar(
+        "SELECT m.id FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.username_norm = 'vol_m3' AND m.community_id = $1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(vol_mem_id)
+    .bind(fix.site_a)
+    .bind(fix.op_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
     let (st, created_ho) = send_req(
         &app,
         Method::POST,
@@ -898,7 +1032,7 @@ async fn t306_qr_relay_preserves_signer_and_enforces_original_privileges() {
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(st, StatusCode::CREATED, "handover create: {created_ho}");
     let ho_id = Uuid::parse_str(created_ho["data"]["id"].as_str().unwrap()).unwrap();
 
     let ho_ev = fix.volunteer.sign_event(json!({
@@ -1214,12 +1348,32 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .unwrap();
     let pa_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ASSISTANCE_PRIORITY', ARRAY['elderly'], FALSE, 'staff_verified')",
+        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, override_reason, override_expires_at, assessor_id, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ROUTINE', ARRAY['elderly'], TRUE, 'Catatan sensitif keluarga untuk koordinator', NOW() + INTERVAL '7 days', $5, 'staff_verified')",
     )
     .bind(pa_id)
     .bind(fix.community_id)
     .bind(fix.res_rt01)
     .bind(pa_rule_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let vol_mem_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM memberships WHERE community_id = $1 AND account_id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(fix.volunteer.account_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_priority', $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(vol_mem_id)
+    .bind(area_rt01_id)
+    .bind(fix.coord.account_id)
     .execute(&temp.pool)
     .await
     .unwrap();
@@ -1247,6 +1401,10 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     assert!(!snap["residents"].as_array().unwrap().is_empty());
     assert_eq!(snap["priority_assessments"].as_array().unwrap().len(), 1);
     assert_eq!(snap["priority_assessments"][0]["id"], pa_id.to_string());
+    assert_eq!(
+        snap["priority_assessments"][0]["override_reason"],
+        "Catatan sensitif keluarga untuk koordinator"
+    );
     assert_eq!(snap["acknowledgements"].as_array().unwrap().len(), 1);
     assert_eq!(snap["acknowledgements"][0]["id"], ack_id.to_string());
     assert!(!snap["person_operation_state"]
@@ -1282,6 +1440,32 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
             .unwrap()[0]["id"],
         ack_id.to_string()
     );
+    assert!(
+        res_boot["data"]["snapshot"]["priority_assessments"][0]["override_reason"].is_null(),
+        "resident must not receive raw override_reason"
+    );
+
+    // Volunteer with grant receives priority_assessment without raw free-text override_reason
+    let (st, vol_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.volunteer.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol boot: {vol_boot}");
+    let vol_pas = vol_boot["data"]["snapshot"]["priority_assessments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(vol_pas.len(), 1);
+    assert_eq!(vol_pas[0]["id"], pa_id.to_string());
+    assert_eq!(vol_pas[0]["is_override"], true);
+    assert!(
+        vol_pas[0]["override_reason"].is_null(),
+        "volunteer snapshot must redact override_reason: {vol_pas:?}"
+    );
+    let vol_cursor = vol_boot["data"]["cursor"].as_str().unwrap().to_string();
 
     // Commit a new change AFTER bootstrap at seq2 = seq1 + 1
     let seq2 = seq1 + 1;
@@ -1318,7 +1502,27 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .await
     .unwrap();
 
-    // Sync pull from bootstrap cursor yields ONLY seq2 (no gaps, no duplicates)
+    let seq3 = seq2 + 1;
+    sqlx::query(
+        "UPDATE community_seq SET next_seq = $2 WHERE community_id = $1 AND mode = 'operational'",
+    )
+    .bind(fix.community_id)
+    .bind(seq3 + 1)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id) VALUES ($1, 'operational', $2, 'priority_assessment', $3, 'upsert', 1, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(seq3)
+    .bind(pa_id)
+    .bind(area_rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Sync pull from bootstrap cursor yields seq2 and seq3 (no gaps, no duplicates)
     let (st, pull_body) = send_req(
         &app,
         Method::GET,
@@ -1329,9 +1533,34 @@ async fn bootstrap_snapshot_and_sync_pull_cursor_continuity() {
     .await;
     assert_eq!(st, StatusCode::OK, "sync pull: {pull_body}");
     let items = pull_body["data"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.len(), 2);
     assert_eq!(items[0]["seq"], seq2);
     assert_eq!(items[0]["entity_id"], hr_new.to_string());
+    assert_eq!(items[1]["seq"], seq3);
+    assert_eq!(
+        items[1]["entity"]["override_reason"],
+        "Catatan sensitif keluarga untuk koordinator"
+    );
+
+    // Volunteer sync/pull also redacts override_reason on hydrated priority_assessment
+    let (st, vol_pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?mode=operational&cursor={vol_cursor}"),
+        Some(&fix.volunteer.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vol sync pull: {vol_pull}");
+    let vol_items = vol_pull["data"]["items"].as_array().unwrap();
+    let vol_pa_item = vol_items
+        .iter()
+        .find(|i| i["entity_kind"] == "priority_assessment")
+        .expect("volunteer sees priority_assessment delta");
+    assert!(
+        vol_pa_item["entity"]["override_reason"].is_null(),
+        "volunteer sync pull must redact override_reason: {vol_pa_item}"
+    );
 
     temp.cleanup().await;
 }
@@ -2330,6 +2559,1727 @@ async fn rt_coordinator_cannot_access_cross_area_reviews_journals_or_handovers()
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ho_list["data"].as_array().unwrap().len(), 0);
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn bootstrap_and_sync_pull_null_area_inbox_active_op_and_site_grant_profile_minimization() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let hh01_id: Uuid = sqlx::query_scalar("SELECT household_id FROM residents WHERE id = $1")
+        .bind(fix.res_rt01)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    let volcano_id: Uuid = sqlx::query_scalar("SELECT volcano_id FROM operations WHERE id = $1")
+        .bind(fix.op_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+
+    // Create RT 03 + household + resident, plus a second RT 01 household + resident (res_rt01_other)
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    let hh01_other_id = Uuid::new_v4();
+    let res_rt01_other = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 Boot', TRUE)",
+    )
+    .bind(rt03_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for (hid, aid, code) in [
+        (hh03_id, rt03_id, "RT03-BOOT-001"),
+        (hh01_other_id, rt01_id, "RT01-BOOT-002"),
+    ] {
+        sqlx::query(
+            "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, $4, TRUE)",
+        )
+        .bind(hid)
+        .bind(fix.community_id)
+        .bind(aid)
+        .bind(code)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Both fix.res_rt01 and res_rt01_other have age_band, assessed_at, and priority_assessments, and both stay at fix.site_a!
+    sqlx::query("UPDATE residents SET age_band = 'ELDERLY', assessed_at = NOW() WHERE id = $1")
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO residents (id, community_id, household_id, display_name, age_band, assessed_at, active) VALUES ($1, $2, $3, 'Warga SiteA Tanpa Tugas', 'ELDERLY', NOW(), TRUE), ($4, $2, $5, 'Warga RT03 OpenOp', 'ADULT', NOW(), TRUE)",
+    )
+    .bind(res_rt01_other)
+    .bind(fix.community_id)
+    .bind(hh01_other_id)
+    .bind(res_rt03)
+    .bind(hh03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO priority_rule_sets (id, community_id, rule_version, status, effective_at, rules) VALUES ($1, $2, 'v1-min-test', 'approved', NOW(), '{}'::jsonb)",
+    )
+    .bind(rule_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for rid in [fix.res_rt01, res_rt01_other] {
+        sqlx::query(
+            "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, assessor_id, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ASSISTANCE_PRIORITY', ARRAY['mobility_support'], FALSE, $5, 'staff_verified')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(rid)
+        .bind(rule_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Add both fix.res_rt01 and res_rt01_other as active shelter_stays at fix.site_a on fix.op_id
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (operation_id, resident_id) DO NOTHING",
+    )
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(res_rt01_other)
+    .bind(hh01_other_id)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'VERIFIED_SHELTER') ON CONFLICT (operation_id, resident_id) DO UPDATE SET status = 'VERIFIED_SHELTER'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(res_rt01_other)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for rid in [fix.res_rt01, res_rt01_other] {
+        let obs_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())",
+        )
+        .bind(obs_id)
+        .bind(fix.community_id)
+        .bind(fix.op_id)
+        .bind(rid)
+        .bind(fix.site_a)
+        .bind(fix.coord.account_id)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW()) ON CONFLICT DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(fix.op_id)
+        .bind(rid)
+        .bind(fix.site_a)
+        .bind(obs_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // Close fix.op_id and open a new op_rt03_open that ONLY targets res_rt03 (outside RT01 & Site A scope!)
+    sqlx::query("UPDATE operations SET status = 'CLOSED', closed_at = NOW() WHERE id = $1")
+        .bind(fix.op_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let op_rt03_open = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, opened_at, created_by) VALUES ($1, $2, 'operational', $3, 'SK-RT03-OPEN', 'BPBD', NOW(), 'OPEN', NOW(), $4)",
+    )
+    .bind(op_rt03_open)
+    .bind(fix.community_id)
+    .bind(volcano_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_open)
+    .bind(res_rt03)
+    .bind(hh03_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Seed actors:
+    // - rt01_coord (role coordinator, area RT01)
+    // - vol_null_nogrant (role volunteer, area NULL, no grants/tasks)
+    // - vol_site_a_task1 (role volunteer, area NULL, verify_whereabouts grant on site_a + active task ONLY on fix.res_rt01)
+    // - vol_manage_sites_a (role volunteer, area NULL, manage_sites grant on site_a, no tasks)
+    // - res_null_area (role resident, area NULL, household_id = hh01_id)
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut mems = std::collections::HashMap::new();
+    let mut toks = std::collections::HashMap::new();
+    for (uname, role, area_opt, hh_opt) in [
+        ("boot_rt01_c", "coordinator", Some(rt01_id), None),
+        ("boot_vol_null_ng", "volunteer", None, None),
+        ("boot_vol_site_a", "volunteer", None, None),
+        ("boot_vol_ms_a", "volunteer", None, None),
+        ("boot_res_null_area", "resident", None, Some(hh01_id)),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)",
+        )
+        .bind(acc)
+        .bind(uname)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
+        )
+        .bind(mem)
+        .bind(acc)
+        .bind(fix.community_id)
+        .bind(role)
+        .bind(area_opt)
+        .bind(hh_opt)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        mems.insert(uname, mem);
+        let (_, lg) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            Some(json!({ "username": uname, "password": pw })),
+        )
+        .await;
+        toks.insert(
+            uname,
+            lg["data"]["access_token"].as_str().unwrap().to_string(),
+        );
+    }
+
+    sqlx::query(
+        "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'verify_whereabouts', $4, $5), ($6, $2, $7, 'operational', 'manage_sites', $4, $5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(mems["boot_vol_site_a"])
+    .bind(fix.site_a)
+    .bind(fix.coord.account_id)
+    .bind(Uuid::new_v4())
+    .bind(mems["boot_vol_ms_a"])
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'resident', $3, $4, $5, 'ASSIGNED', $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(fix.op_id)
+    .bind(mems["boot_vol_site_a"])
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Clear pre-seeded inbox items so counts are crisp and deterministic
+    sqlx::query("DELETE FROM inbox_items WHERE community_id = $1")
+        .bind(fix.community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Seed inbox items:
+    // - inb_rt03_vol (role=volunteer, area=RT03)
+    // - inb_rt03_coord (role=coordinator, area=RT03)
+    // - inb_rt03_any (role=NULL, area=RT03)
+    // - inb_global_vol (role=volunteer, area=NULL)
+    // - inb_direct_vol (membership=boot_vol_null_ng, area=RT03)
+    let inb_rt03_vol = Uuid::new_v4();
+    let inb_rt03_coord = Uuid::new_v4();
+    let inb_rt03_any = Uuid::new_v4();
+    let inb_global_vol = Uuid::new_v4();
+    let inb_direct_vol = Uuid::new_v4();
+    for (iid, role_opt, mem_opt, area_opt) in [
+        (inb_rt03_vol, Some("volunteer"), None, Some(rt03_id)),
+        (inb_rt03_coord, Some("coordinator"), None, Some(rt03_id)),
+        (inb_rt03_any, None, None, Some(rt03_id)),
+        (inb_global_vol, Some("volunteer"), None, None),
+        (
+            inb_direct_vol,
+            None,
+            Some(mems["boot_vol_null_ng"]),
+            Some(rt03_id),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO inbox_items (id, community_id, mode, kind, audience_role, audience_membership_id, audience_area_id, ref_entity_kind, ref_entity_id, change_seq) VALUES ($1, $2, 'operational', 'review', $3, $4, $5, 'operation', $6, 1)",
+        )
+        .bind(iid)
+        .bind(fix.community_id)
+        .bind(role_opt)
+        .bind(mem_opt)
+        .bind(area_opt)
+        .bind(op_rt03_open)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    // 1. Desa coordinator sees RT03 coordinator/broadcast inbox items (2), all areas, and active_operation_id = op_rt03_open
+    let (st, desa_b) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        desa_b["data"]["active_operation_id"],
+        op_rt03_open.to_string()
+    );
+    assert_eq!(desa_b["data"]["counts"]["unread_inbox_items"], 2);
+    let desa_inb_ids: Vec<String> = desa_b["data"]["snapshot"]["inbox_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(desa_inb_ids.contains(&inb_rt03_coord.to_string()));
+    assert!(desa_inb_ids.contains(&inb_rt03_any.to_string()));
+
+    // 2. Volunteer with area_id = NULL (boot_vol_null_ng):
+    //    - MUST NOT see inb_rt03_vol or inb_rt03_any (neither in snapshot nor unread count!)
+    //    - Sees ONLY inb_global_vol + inb_direct_vol (count = 2)
+    //    - MUST NOT receive RT areas in snapshot.areas
+    //    - active_operation_id MUST be null!
+    let (st, vn_b) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&toks["boot_vol_null_ng"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(vn_b["data"]["active_operation_id"].is_null());
+    assert_eq!(vn_b["data"]["counts"]["unread_inbox_items"], 2);
+    let vn_inb_ids: Vec<String> = vn_b["data"]["snapshot"]["inbox_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(vn_inb_ids.contains(&inb_global_vol.to_string()));
+    assert!(vn_inb_ids.contains(&inb_direct_vol.to_string()));
+    assert!(!vn_inb_ids.contains(&inb_rt03_vol.to_string()));
+    assert!(!vn_inb_ids.contains(&inb_rt03_any.to_string()));
+    assert_eq!(
+        vn_b["data"]["snapshot"]["areas"].as_array().unwrap().len(),
+        0,
+        "unscoped volunteer with area_id=NULL must not receive community RT list"
+    );
+
+    // 3. RT01 coordinator & resident with area_id = NULL:
+    //    - RT01 coordinator gets 0 RT03 inbox items, active_operation_id = null, only RT01 area
+    //    - Resident with area_id = NULL (household in RT01) gets 0 RT03 inbox items and only RT01 area
+    let (st, rt_b) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&toks["boot_rt01_c"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(rt_b["data"]["active_operation_id"].is_null());
+    assert_eq!(rt_b["data"]["counts"]["unread_inbox_items"], 0);
+    assert_eq!(
+        rt_b["data"]["snapshot"]["inbox_items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let rt_areas = rt_b["data"]["snapshot"]["areas"].as_array().unwrap();
+    assert_eq!(rt_areas.len(), 1);
+    assert_eq!(rt_areas[0]["id"], rt01_id.to_string());
+
+    let (st, res_b) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&toks["boot_res_null_area"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res_b["data"]["counts"]["unread_inbox_items"], 0);
+    assert_eq!(
+        res_b["data"]["snapshot"]["inbox_items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let res_areas = res_b["data"]["snapshot"]["areas"].as_array().unwrap();
+    assert_eq!(res_areas.len(), 1);
+    assert_eq!(res_areas[0]["id"], rt01_id.to_string());
+
+    // 4. Data minimization for site grants:
+    //    - manage_sites-only volunteer on Site A receives 0 residents and 0 priority_assessments!
+    let (st, ms_b) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&toks["boot_vol_ms_a"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ms_b["data"]["snapshot"]["residents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "manage_sites grant must not expose resident roster"
+    );
+    assert_eq!(
+        ms_b["data"]["snapshot"]["priority_assessments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    //    - verify_whereabouts volunteer on Site A WITH task ONLY on fix.res_rt01:
+    //      * res_rt01_other (at Site A, no task): minimum lookup ONLY (age_band=null, assessed_at=null, priority_band=null, absent from priority_assessments!)
+    //      * fix.res_rt01 (assigned task): retains age_band & priority_band (and priority_assessments entry with override_reason=null)
+    let (st, vsa_b) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&toks["boot_vol_site_a"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vsa bootstrap: {vsa_b}");
+    let vsa_res = vsa_b["data"]["snapshot"]["residents"].as_array().unwrap();
+    let r_assigned = vsa_res
+        .iter()
+        .find(|r| r["id"] == fix.res_rt01.to_string())
+        .expect("assigned task resident present");
+    assert_eq!(r_assigned["age_band"], "ELDERLY");
+    assert_eq!(r_assigned["priority_band"], "ASSISTANCE_PRIORITY");
+
+    let r_unassigned = vsa_res
+        .iter()
+        .find(|r| r["id"] == res_rt01_other.to_string())
+        .expect("Site A target lookup present");
+    assert_eq!(r_unassigned["display_name"], "Warga SiteA Tanpa Tugas");
+    assert!(
+        r_unassigned["age_band"].is_null(),
+        "site grant without task must redact age_band: {r_unassigned}"
+    );
+    assert!(
+        r_unassigned["assessed_at"].is_null(),
+        "site grant without task must redact assessed_at: {r_unassigned}"
+    );
+    assert!(
+        r_unassigned["priority_band"].is_null(),
+        "site grant without task must redact priority_band: {r_unassigned}"
+    );
+
+    let vsa_pas = vsa_b["data"]["snapshot"]["priority_assessments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        vsa_pas.len(),
+        1,
+        "only task-assigned resident priority_assessment allowed: {vsa_pas:?}"
+    );
+    assert_eq!(vsa_pas[0]["resident_id"], fix.res_rt01.to_string());
+
+    // 5. Sync pull delta for res_rt01_other also redacts age_band/priority_band for site-grant volunteer
+    let vsa_cursor = vsa_b["data"]["cursor"].as_str().unwrap().to_string();
+    let next_seq: i64 = sqlx::query_scalar(
+        "INSERT INTO community_seq (community_id, mode, epoch, next_seq) VALUES ($1, 'operational', 1, 2) ON CONFLICT (community_id, mode) DO UPDATE SET next_seq = community_seq.next_seq + 1 RETURNING next_seq - 1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_site_id) VALUES ($1, 'operational', $2, 'resident', $3, 'upsert', 2, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(next_seq)
+    .bind(res_rt01_other)
+    .bind(fix.site_a)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, vsa_pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={vsa_cursor}"),
+        Some(&toks["boot_vol_site_a"]),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vsa pull: {vsa_pull}");
+    let pulled_res = &vsa_pull["data"]["items"][0]["entity"];
+    assert_eq!(pulled_res["id"], res_rt01_other.to_string());
+    assert!(pulled_res["age_band"].is_null());
+    assert!(pulled_res["priority_band"].is_null());
+
+    temp.cleanup().await;
+}
+
+/// Regression for review: an `IssueGrantRequest` with `area_id`/`site_id`/`operation_id`
+/// all NULL used to be accepted for volunteers, and each NULL dimension then behaved as a
+/// community-wide wildcard in every read predicate. Issuance must now fail closed.
+#[tokio::test]
+async fn issue_grant_rejects_volunteer_grant_without_any_scope() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let vol_mem: Uuid = sqlx::query_scalar(
+        "SELECT m.id FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE a.username_norm = 'vol_m3' AND m.community_id = $1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    // All three scope dimensions NULL -> 422 INVALID_INPUT.
+    let (st, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_mem,
+            "capability": "verify_whereabouts",
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unscoped volunteer grant must be rejected: {body}"
+    );
+    assert_eq!(body["error"]["code"], "INVALID_INPUT");
+
+    // Control: one explicit scope dimension is still accepted.
+    let (st, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/grants",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "membership_id": vol_mem,
+            "capability": "verify_whereabouts",
+            "site_id": fix.site_a,
+            "mode": "operational"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CREATED,
+        "scoped grant must still work: {body}"
+    );
+
+    temp.cleanup().await;
+}
+
+/// Regression for review: a grant row already present in the database with every scope
+/// dimension NULL (legacy data / direct SQL) must never act as a community-wide wildcard.
+/// Bootstrap and sync/pull must both keep resident roster and priority profile scoped.
+#[tokio::test]
+async fn legacy_unscoped_volunteer_grant_does_not_widen_bootstrap_or_sync_pull() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    // Give res_rt01 a priority profile so a grant-wildcard leak would be observable.
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO priority_rule_sets (id, community_id, rule_version, status, effective_at, rules) VALUES ($1, $2, 'v1-legacy-null', 'approved', NOW(), '{}'::jsonb)",
+    )
+    .bind(rule_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band, reason_codes, is_override, assessor_id, source) VALUES ($1, $2, $3, $4, 'ASSISTANCE_PRIORITY', 'ASSISTANCE_PRIORITY', ARRAY['mobility_support'], FALSE, $5, 'staff_verified')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .bind(rule_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    // Volunteer with area_id = NULL and NO tasks: the only thing that could open data is
+    // the legacy all-NULL grant row inserted directly below (issuance now rejects it).
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let acc = Uuid::new_v4();
+    let mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'legacy_vol_null', $2, FALSE)",
+    )
+    .bind(acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id, household_id, active) VALUES ($1, $2, $3, 'volunteer', NULL, NULL, TRUE)",
+    )
+    .bind(mem)
+    .bind(acc)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for capability in ["verify_whereabouts", "review_priority"] {
+        sqlx::query(
+            "INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, granted_by) VALUES ($1, $2, $3, 'operational', $4, $5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mem)
+        .bind(capability)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let (st, login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "legacy_vol_null", "password": pw })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok = login["data"]["access_token"].as_str().unwrap().to_string();
+
+    // Bootstrap: no roster, no households, no priority profile, no active operation.
+    let (st, boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        boot["data"]["active_operation_id"].is_null(),
+        "all-NULL grant must not open operation scope: {boot}"
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["residents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "all-NULL grant must not open community roster: {boot}"
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["households"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["priority_assessments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "all-NULL review_priority grant must not open priority profile: {boot}"
+    );
+    assert_eq!(
+        boot["data"]["snapshot"]["areas"].as_array().unwrap().len(),
+        0
+    );
+
+    // sync/pull: a resident change inside RT01 must not be emitted either.
+    let cursor = boot["data"]["cursor"].as_str().unwrap().to_string();
+    let next_seq: i64 = sqlx::query_scalar(
+        "INSERT INTO community_seq (community_id, mode, epoch, next_seq) VALUES ($1, 'operational', 1, 2) ON CONFLICT (community_id, mode) DO UPDATE SET next_seq = community_seq.next_seq + 1 RETURNING next_seq - 1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id) VALUES ($1, 'operational', $2, 'resident', $3, 'upsert', 2, $4)",
+    )
+    .bind(fix.community_id)
+    .bind(next_seq)
+    .bind(fix.res_rt01)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "pull: {pull}");
+    let leaked = pull["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| {
+            item["entity_kind"] == "resident" && item["entity_id"] == fix.res_rt01.to_string()
+        });
+    assert!(
+        !leaked,
+        "all-NULL grant must not emit resident change across scope: {pull}"
+    );
+
+    // Sanity: the seeded fixture really had a roster/profile the grant could have exposed.
+    let (st, coord_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!coord_boot["data"]["snapshot"]["residents"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!coord_boot["data"]["snapshot"]["priority_assessments"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    temp.cleanup().await;
+}
+
+/// Incremental sync/pull must hydrate `person_operation_state` for the operation carried by the
+/// change row. Before the fix it selected the newest state for the resident across all
+/// operations, so a change for Operation 1 could return Operation 2's state.
+#[tokio::test]
+async fn sync_pull_hydrates_person_operation_state_of_the_change_operation() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let (hh_id, area_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT household_id_snapshot, area_id_snapshot FROM operation_targets WHERE community_id = $1 AND operation_id = $2 AND resident_id = $3",
+    )
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+
+    // Second operation for the same resident with a NEWER state row.
+    let op2 = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO operations (
+            id, community_id, mode, volcano_id, authority_ref, authority_source,
+            authority_issued_at, status, created_by
+        )
+        SELECT $1, $2, mode, volcano_id, 'SK-M3-OP-002', 'BPBD Simulasi', NOW(), 'DRAFT', created_by
+        FROM operations WHERE community_id = $2 AND id = $3
+        "#,
+    )
+    .bind(op2)
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot) VALUES ($1, $2, $3, $4, $5, TRUE)",
+    )
+    .bind(fix.community_id)
+    .bind(op2)
+    .bind(fix.res_rt01)
+    .bind(hh_id)
+    .bind(area_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "UPDATE person_operation_state SET status = 'VERIFIED_SHELTER', as_of = NOW() - INTERVAL '2 hours' WHERE operation_id = $1 AND resident_id = $2",
+    )
+    .bind(fix.op_id)
+    .bind(fix.res_rt01)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status, as_of) VALUES ($1, $2, $3, 'VERIFIED_DEPARTED', NOW())",
+    )
+    .bind(fix.community_id)
+    .bind(op2)
+    .bind(fix.res_rt01)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "coordinator bootstrap: {boot}");
+    let cursor = boot["data"]["cursor"].as_str().unwrap().to_string();
+
+    let mut seqs = Vec::new();
+    for scope in [Some(fix.op_id), None] {
+        let seq: i64 = sqlx::query_scalar(
+            "INSERT INTO community_seq (community_id, mode, epoch, next_seq) VALUES ($1, 'operational', 1, 2) ON CONFLICT (community_id, mode) DO UPDATE SET next_seq = community_seq.next_seq + 1 RETURNING next_seq - 1",
+        )
+        .bind(fix.community_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id, scope_operation_id) VALUES ($1, 'operational', $2, 'person_operation_state', $3, 'upsert', 2, $4, $5)",
+        )
+        .bind(fix.community_id)
+        .bind(seq)
+        .bind(fix.res_rt01)
+        .bind(area_id)
+        .bind(scope)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+        seqs.push(seq);
+    }
+
+    let (st, pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={cursor}"),
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "pull: {pull}");
+    let items = pull["data"]["items"].as_array().unwrap();
+    let find = |seq: i64| {
+        items
+            .iter()
+            .find(|item| item["seq"].as_i64() == Some(seq))
+            .unwrap_or_else(|| panic!("missing change seq {seq} in {pull}"))
+    };
+
+    let op1_item = find(seqs[0]);
+    assert_eq!(
+        op1_item["entity"]["operation_id"],
+        fix.op_id.to_string(),
+        "state must come from the change operation, not the newest row: {op1_item}"
+    );
+    assert_eq!(
+        op1_item["entity"]["status"], "VERIFIED_SHELTER",
+        "operation 1 state must be returned for an operation 1 change: {op1_item}"
+    );
+
+    let unscoped_item = find(seqs[1]);
+    assert!(
+        unscoped_item["entity"].is_null(),
+        "a state change without operation scope must not hydrate any cross-operation row: {unscoped_item}"
+    );
+
+    temp.cleanup().await;
+}
+
+/// Regression tests 5-8:
+/// 5. Area-only RT01 grant cannot receive/create handover for RT03 site or multi-RT operation.
+/// 6. Task-only volunteer at Site A cannot authorize Site B or operation-wide handover.
+/// 7. Handover cannot include `unresolved_case_ids` or `pending_manifest` unreadable by recipient;
+///    revoked sender has manifest/case IDs redacted on `GET /api/v1/handovers`.
+/// 8. Assigned volunteer receives `recovery_case` via `/api/v1/sync/pull` even without grant.
+#[tokio::test]
+async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regressions() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 HO2', TRUE)")
+        .bind(rt03_id)
+        .bind(fix.community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-HO2-1', TRUE)")
+        .bind(hh03_id)
+        .bind(fix.community_id)
+        .bind(rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 HO2', 'ADULT', TRUE)")
+        .bind(res_rt03)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Make fix.op_id mixed-RT (RT01 + RT03) and bind site_a -> RT01 stay, site_b -> RT03 stay
+    sqlx::query("INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
+        .bind(fix.community_id)
+        .bind(fix.op_id)
+        .bind(res_rt03)
+        .bind(hh03_id)
+        .bind(rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3), ($1, $2, $4) ON CONFLICT DO NOTHING")
+        .bind(fix.community_id)
+        .bind(fix.op_id)
+        .bind(fix.site_a)
+        .bind(fix.site_b)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (rid, sid) in [(fix.res_rt01, fix.site_a), (res_rt03, fix.site_b)] {
+        let obs_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO whereabouts_observations (id, community_id, operation_id, resident_id, site_id, kind, method, observer_id, event_id, observed_at) VALUES ($1, $2, $3, $4, $5, 'VERIFIED_SHELTER', 'officer_physical', $6, $7, NOW())")
+            .bind(obs_id)
+            .bind(fix.community_id)
+            .bind(fix.op_id)
+            .bind(rid)
+            .bind(sid)
+            .bind(fix.coord.account_id)
+            .bind(Uuid::new_v4())
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shelter_stays (id, community_id, operation_id, resident_id, site_id, arrival_observation_id, opened_at) VALUES ($1, $2, $3, $4, $5, $6, NOW()) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4())
+            .bind(fix.community_id)
+            .bind(fix.op_id)
+            .bind(rid)
+            .bind(sid)
+            .bind(obs_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut actors = std::collections::HashMap::new();
+    for (uname, role, area) in [
+        ("vol_ho_rt01_area", "volunteer", Some(rt01_id)),
+        ("vol_ho_task_only", "volunteer", Some(rt01_id)),
+        ("vol_ho_site_a", "volunteer", None),
+        ("vol_ho_rec_assignee", "volunteer", Some(rt03_id)),
+        ("rt_ho_review", "coordinator", Some(rt01_id)),
+        ("vol_ho_cross_site", "volunteer", Some(rt01_id)),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        actors.insert(uname, (acc, mem));
+    }
+
+    // Area-only RT01 grant (`manage_operation`, area_id = RT01, site_id = NULL, operation_id = NULL)
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_operation', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(actors["vol_ho_rt01_area"].1)
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Task-only volunteer assigned to res_rt01 (stay at site_a) on fix.op_id
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(fix.res_rt01)
+        .bind(fix.op_id)
+        .bind(actors["vol_ho_task_only"].1)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Site A grant for vol_ho_site_a (manage_operation on site_a covers handover + site_a recovery cases)
+    let site_a_grant_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_operation', $4, $5, $6)")
+        .bind(site_a_grant_id)
+        .bind(fix.community_id)
+        .bind(actors["vol_ho_site_a"].1)
+        .bind(fix.site_a)
+        .bind(fix.op_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let mut devs = std::collections::HashMap::new();
+    for (idx, uname) in [
+        "vol_ho_rt01_area",
+        "vol_ho_task_only",
+        "vol_ho_site_a",
+        "vol_ho_rec_assignee",
+        "rt_ho_review",
+        "vol_ho_cross_site",
+    ]
+    .iter()
+    .enumerate()
+    {
+        devs.insert(
+            *uname,
+            login_and_provision(&app, uname, pw, 230 + idx as u8).await,
+        );
+    }
+
+    // Test 5a: Area-only RT01 grant cannot receive handover for Site B (RT03)
+    let (st, ho_rt03_site) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_b,
+            "incoming_actor_id": actors["vol_ho_rt01_area"].0,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 area-only grant must not receive RT03 site handover: {ho_rt03_site}"
+    );
+
+    // Test 5b: Area-only RT01 grant cannot receive operation-wide handover on mixed RT01+RT03 op
+    let (st, ho_mixed_op) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": null,
+            "incoming_actor_id": actors["vol_ho_rt01_area"].0,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 area-only grant must not receive multi-RT operation handover: {ho_mixed_op}"
+    );
+
+    // Test 6: Task-only volunteer cannot create or receive Site B or operation-wide handover
+    let (st, ho_task_recv) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_b,
+            "incoming_actor_id": actors["vol_ho_task_only"].0,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "task-only volunteer must not receive Site B handover: {ho_task_recv}"
+    );
+    let (st, ho_task_send) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&devs["vol_ho_task_only"].access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": null,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "task-only volunteer must not send operation-wide handover: {ho_task_send}"
+    );
+
+    // An RT01 participant's membership does not make an RT03 site part of RT01 oversight.
+    let cross_site_grant = Uuid::new_v4();
+    let (cross_site_account, cross_site_member) = actors["vol_ho_cross_site"];
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)")
+        .bind(cross_site_grant).bind(fix.community_id).bind(cross_site_member)
+        .bind(fix.site_b).bind(fix.op_id).bind(fix.coord.account_id)
+        .execute(&temp.pool).await.unwrap();
+
+    let mut ids = Vec::new();
+    for (site_id, recipient) in [
+        (fix.site_a, actors["vol_ho_rt01_area"].0),
+        (fix.site_b, cross_site_account),
+    ] {
+        let (status, body) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/handovers",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "operation_id": fix.op_id, "site_id": site_id, "incoming_actor_id": recipient,
+                "pending_manifest": [{"kind": "site", "id": site_id}]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(body["data"]["id"].clone());
+    }
+    for path in [
+        "/api/v1/handovers",
+        "/api/v1/sync/pull?mode=operational&limit=100",
+    ] {
+        let (status, body) = send_req(
+            &app,
+            Method::GET,
+            path,
+            Some(&devs["rt_ho_review"].access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (rows, id_field) = if path.contains("/sync/") {
+            (body["data"]["items"].as_array().unwrap(), "entity_id")
+        } else {
+            (body["data"].as_array().unwrap(), "id")
+        };
+        assert!(
+            rows.iter().any(|row| row[id_field] == ids[0]),
+            "missing in-scope handover on {path}"
+        );
+        assert!(
+            rows.iter().all(|row| row[id_field] != ids[1]),
+            "out-of-scope handover on {path}"
+        );
+    }
+
+    // A matching site grant must not widen the volunteer's task access.
+    let cross_area_task = Uuid::new_v4();
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'EVAC_SUPPORT', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
+        .bind(cross_area_task).bind(fix.community_id).bind(res_rt03).bind(fix.op_id)
+        .bind(cross_site_member).bind(fix.coord.account_id).execute(&temp.pool).await.unwrap();
+    let (status, tasks) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/tasks?mode=operational",
+        Some(&devs["vol_ho_cross_site"].access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tasks}");
+    assert!(tasks["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|task| task["id"] != json!(cross_area_task)));
+    let (status, body) = send_req(
+        &app, Method::POST, "/api/v1/handovers", Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id, "site_id": fix.site_b, "incoming_actor_id": cross_site_account,
+            "pending_manifest": [{"kind": "task", "id": cross_area_task}]
+        })),
+    ).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "task area scope must match the task API: {body}"
+    );
+
+    sqlx::query("UPDATE staff_grants SET revoked_at = NOW() WHERE id = $1")
+        .bind(cross_site_grant)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for path in [
+        "/api/v1/handovers",
+        "/api/v1/sync/pull?mode=operational&limit=100",
+    ] {
+        let (status, body) = send_req(
+            &app,
+            Method::GET,
+            path,
+            Some(&devs["vol_ho_cross_site"].access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let dto = if path.contains("/sync/") {
+            &body["data"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["entity_id"] == ids[1])
+                .expect("recipient history")["entity"]
+        } else {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == ids[1])
+                .expect("recipient history")
+        };
+        assert_eq!(dto["site_id"], json!(fix.site_b));
+        assert_eq!(dto["pending_manifest"], json!([]));
+        assert_eq!(dto["unresolved_case_ids"], json!([]));
+    }
+
+    // Test 7: Desa sender cannot pass RT03 recovery_case (or RT03 manifest item) to Site A recipient
+    let rec_rt03_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO recovery_cases (id, community_id, mode, source_operation_id, subject_kind, subject_id, area_id, subject_ref, category, status, created_by) VALUES ($1, $2, 'operational', $3, 'resident', $4, $5, 'res:rt03', 'mobility', 'OPEN', $6)")
+        .bind(rec_rt03_id)
+        .bind(fix.community_id)
+        .bind(fix.op_id)
+        .bind(res_rt03)
+        .bind(rt03_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, ho_bad_case) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": actors["vol_ho_site_a"].0,
+            "pending_manifest": [],
+            "unresolved_case_ids": [rec_rt03_id]
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "handover must reject unresolved_case_ids outside recipient scope: {ho_bad_case}"
+    );
+
+    let (st, ho_bad_manifest) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": actors["vol_ho_site_a"].0,
+            "pending_manifest": [{"kind": "recovery_case", "id": rec_rt03_id, "note": "Kasus RT03"}]
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "handover must reject pending_manifest item outside recipient scope: {ho_bad_manifest}"
+    );
+
+    // Valid Site A handover created by vol_ho_site_a, then grant revoked -> manifest redacted on list
+    let rec_site_a_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO recovery_cases (id, community_id, mode, source_operation_id, subject_kind, subject_id, area_id, subject_ref, category, status, created_by) VALUES ($1, $2, 'operational', $3, 'resident', $4, $5, 'res:rt01', 'mobility', 'OPEN', $6)")
+        .bind(rec_site_a_id)
+        .bind(fix.community_id)
+        .bind(fix.op_id)
+        .bind(fix.res_rt01)
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let task_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'EVAC_SUPPORT', 'resident', $3, $4, $5, 'ASSIGNED', $6)")
+        .bind(task_id).bind(fix.community_id).bind(res_rt03).bind(fix.op_id)
+        .bind(actors["vol_ho_site_a"].1).bind(fix.coord.account_id)
+        .execute(&temp.pool).await.unwrap();
+
+    for (kind, id) in [("review_case", rec_site_a_id), ("task", task_id)] {
+        let (status, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/handovers",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "operation_id": fix.op_id, "site_id": fix.site_a,
+                "incoming_actor_id": actors["vol_ho_site_a"].0,
+                "pending_manifest": [{"kind": kind, "id": id}]
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "kind and site must both match: {kind}"
+        );
+    }
+
+    sqlx::query("UPDATE tasks SET resident_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let (recipient, recipient_membership) = actors["vol_ho_site_a"];
+    let help_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, 'transport', 'OPEN', $5, $6)")
+        .bind(help_id).bind(fix.community_id).bind(fix.res_rt01).bind(fix.op_id)
+        .bind(fix.coord.account_id).bind(Uuid::new_v4()).execute(&temp.pool).await.unwrap();
+    sqlx::query("UPDATE tasks SET kind = 'ASSISTANCE', request_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(help_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // A household row does not establish the particular resident's site.
+    let sibling = Uuid::new_v4();
+    let hh: Uuid = sqlx::query_scalar("SELECT household_id FROM residents WHERE id = $1")
+        .bind(fix.res_rt01)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band) VALUES ($1, $2, $3, 'Anggota tanpa penempatan', 'ADULT')")
+        .bind(sibling).bind(fix.community_id).bind(hh).execute(&temp.pool).await.unwrap();
+    sqlx::query("UPDATE help_requests SET resident_id = $2, household_id = $3 WHERE id = $1")
+        .bind(help_id)
+        .bind(sibling)
+        .bind(hh)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET resident_id = $2, household_id = $3 WHERE id = $1")
+        .bind(task_id)
+        .bind(sibling)
+        .bind(hh)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    for (kind, id) in [("help_request", help_id), ("task", task_id)] {
+        let (status, body) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/handovers",
+            Some(&fix.coord.access_token),
+            Some(json!({
+                "operation_id": fix.op_id, "site_id": fix.site_a,
+                "incoming_actor_id": recipient,
+                "pending_manifest": [{"kind": kind, "id": id}]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{kind}: {body}");
+    }
+    sqlx::query("UPDATE help_requests SET resident_id = $2 WHERE id = $1")
+        .bind(help_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET resident_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let followup_id = Uuid::new_v4();
+    let cycle: Uuid = sqlx::query_scalar(
+        "SELECT id FROM info_cycles WHERE community_id = $1 AND mode = 'operational' LIMIT 1",
+    )
+    .bind(fix.community_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE tasks SET cycle_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(cycle)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO followup_cases (id, community_id, mode, context_id, subject_kind, subject_id, reason_kind, pic_membership_id, task_id) VALUES ($1, $2, 'operational', $3, 'resident', $4, 'unmet_need', $5, $6)")
+        .bind(followup_id).bind(fix.community_id).bind(cycle).bind(fix.res_rt01)
+        .bind(recipient_membership).bind(task_id).execute(&temp.pool).await.unwrap();
+
+    let visitor_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at) VALUES ($1, $2, $3, $4, 'Tamu', 'manifest-visitor', $5, NOW())")
+        .bind(visitor_id).bind(fix.community_id).bind(fix.op_id).bind(fix.site_a)
+        .bind(fix.coord.account_id).execute(&temp.pool).await.unwrap();
+
+    let manifest = json!([
+        {"kind":"site", "id":fix.site_a, "note":"Posko"},
+        {"kind":"task", "id":task_id, "note":"Tugas"},
+        {"kind":"help_request", "id":help_id},
+        {"kind":"followup_case", "id":followup_id},
+        {"kind":"visitor", "id":visitor_id},
+        {"kind":"recovery_case", "id":rec_site_a_id}
+    ]);
+    let (status, created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "operation_id": fix.op_id, "site_id": fix.site_a,
+            "incoming_actor_id": recipient,
+            "pending_manifest": manifest
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let handover = &created["data"]["id"];
+    for active in [true, false] {
+        if !active {
+            sqlx::query("UPDATE tasks SET assignee_membership_id = $2 WHERE id = $1")
+                .bind(task_id)
+                .bind(actors["vol_ho_task_only"].1)
+                .execute(&temp.pool)
+                .await
+                .unwrap();
+        }
+        for path in [
+            "/api/v1/handovers",
+            "/api/v1/sync/pull?mode=operational&limit=100",
+        ] {
+            let (status, result) = send_req(
+                &app,
+                Method::GET,
+                path,
+                Some(&devs["vol_ho_site_a"].access_token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let dto = if path.contains("/sync/") {
+                &result["data"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["entity_id"] == *handover)
+                    .unwrap()["entity"]
+            } else {
+                result["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["id"] == *handover)
+                    .unwrap()
+            };
+            let expected = if active {
+                manifest.clone()
+            } else {
+                json!([manifest[0], manifest[3], manifest[4], manifest[5]])
+            };
+            assert_eq!(dto["pending_manifest"], expected, "{path}");
+        }
+    }
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/handovers/{}/ack", handover.as_str().unwrap()),
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({
+            "operation_id": fix.op_id, "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [{"kind": "task", "id": task_id}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "sender lost task access");
+
+    let ho_id = Uuid::parse_str(handover.as_str().unwrap()).unwrap();
+    let signed_ack = devs["vol_ho_site_a"].sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "HANDOVER_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "handover",
+        "subject_id": ho_id,
+        "occurred_at": utc_now_str(),
+        "payload": {"handover_id": ho_id, "ack_code": "ACKNOWLEDGED"}
+    }));
+    let (status, ack) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({"events": [signed_ack]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ack}");
+    assert_eq!(ack["data"]["receipts"][0]["result"], "rejected", "{ack}");
+    assert_eq!(ack["data"]["receipts"][0]["code"], "FORBIDDEN");
+    let stored_status: String = sqlx::query_scalar("SELECT status FROM handovers WHERE id = $1")
+        .bind(ho_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored_status, "PENDING");
+
+    let (reviewer, reviewer_membership) = actors["rt_ho_review"];
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)")
+        .bind(Uuid::new_v4()).bind(fix.community_id).bind(reviewer_membership)
+        .bind(fix.site_a).bind(fix.op_id).bind(fix.coord.account_id)
+        .execute(&temp.pool).await.unwrap();
+    let review_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, assigned_reviewer_id) VALUES ($1, $2, 'operational', 'whereabouts_conflict', 'resident', $3, $4)")
+        .bind(review_id).bind(fix.community_id).bind(fix.res_rt01).bind(reviewer)
+        .execute(&temp.pool).await.unwrap();
+    let review_request = json!({
+        "operation_id": fix.op_id, "site_id": fix.site_a,
+        "incoming_actor_id": reviewer,
+        "pending_manifest": [{"kind": "review_case", "id": review_id}],
+        "unresolved_case_ids": [review_id]
+    });
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(review_request.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "subject alone does not prove the operation or site"
+    );
+    sqlx::query("INSERT INTO review_evidence (review_id, evidence_kind, evidence_id) SELECT $1, 'observation', arrival_observation_id FROM shelter_stays WHERE community_id = $2 AND operation_id = $3 AND resident_id = $4 AND site_id = $5")
+        .bind(review_id).bind(fix.community_id).bind(fix.op_id).bind(fix.res_rt01).bind(fix.site_a)
+        .execute(&temp.pool).await.unwrap();
+    let (status, result) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&fix.coord.access_token),
+        Some(review_request),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+
+    let (st, ho_valid) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&devs["vol_ho_site_a"].access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": [{"kind": "site", "id": fix.site_a, "note": "Logistik Posko A"}],
+            "unresolved_case_ids": [rec_site_a_id]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "valid Site A handover: {ho_valid}");
+
+    // Revoke outgoing sender's grant -> list_handovers redacts pending_manifest & unresolved_case_ids
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/grants/{site_a_grant_id}/revoke"),
+        Some(&fix.coord.access_token),
+        Some(json!({ "reason": "Selesai shift" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let vol_site_a_after = login_and_provision(&app, "vol_ho_site_a", pw, 236).await;
+    let (st, list_after_revoke) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/handovers",
+        Some(&vol_site_a_after.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ho_items = list_after_revoke["data"].as_array().unwrap();
+    assert_eq!(
+        ho_items.len(),
+        2,
+        "both directions remain visible as history"
+    );
+    for id in [handover, &ho_valid["data"]["id"]] {
+        let history = ho_items.iter().find(|row| row["id"] == *id).unwrap();
+        assert_eq!(history["pending_manifest"], json!([]));
+        assert_eq!(history["unresolved_case_ids"], json!([]));
+    }
+
+    // Test 8: Assigned volunteer (no grant!) receives `recovery_case` via incremental `/api/v1/sync/pull`
+    let (st, assignee_boot) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/bootstrap?mode=operational",
+        Some(&devs["vol_ho_rec_assignee"].access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let assignee_cursor = assignee_boot["data"]["cursor"].as_str().unwrap();
+
+    let (st, assigned_res) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recovery/cases/{rec_rt03_id}/actions"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "expected_version": 1,
+            "action": "ASSIGN",
+            "assignee_membership_id": actors["vol_ho_rec_assignee"].1,
+            "reason": "Tugaskan ke relawan assignee tanpa grant"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "assign recovery_case: {assigned_res}");
+
+    let (st, assignee_pull) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/pull?cursor={assignee_cursor}"),
+        Some(&devs["vol_ho_rec_assignee"].access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "assignee sync pull: {assignee_pull}");
+    let pull_items = assignee_pull["data"]["items"].as_array().unwrap();
+    assert!(
+        pull_items.iter().any(|it| {
+            it["entity_kind"] == "recovery_case"
+                && it["entity_id"] == rec_rt03_id.to_string()
+                && !it["entity"].is_null()
+        }),
+        "assigned volunteer without grant must receive recovery_case delta via sync/pull: {assignee_pull}"
+    );
 
     temp.cleanup().await;
 }
