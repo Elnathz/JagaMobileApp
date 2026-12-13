@@ -86,8 +86,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             services/backend/target
-          key: backend-${{ runner.os }}-${{ hashFiles('services/backend/Cargo.lock') }}
-          restore-keys: backend-${{ runner.os }}-
+          key: backend-${{ runner.os }}-${{ hashFiles('services/backend/Cargo.lock', 'services/backend/migrations/**') }}
+          restore-keys: backend-${{ runner.os }}-${{ hashFiles('services/backend/Cargo.lock') }}-
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
