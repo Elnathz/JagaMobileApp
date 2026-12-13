@@ -24,11 +24,14 @@ class PublicCache {
   ///
   /// Rows outside [dataMode] are dropped by the same transaction, so switching
   /// fixture <-> live invalidates the old snapshot instead of blending it.
-  Future<void> replaceSnapshot({
+  /// Returns false without changing the cache if [canCommit] becomes false; if
+  /// that happens during the write, the transaction is rolled back.
+  Future<bool> replaceSnapshot({
     required List<VolcanoView> volcanoes,
     required List<ReportVersionView> reports,
     required DataMode dataMode,
     required DateTime cachedAtUtc,
+    bool Function()? canCommit,
   }) async {
     for (final volcano in volcanoes) {
       _requireMode(volcano.dataMode, dataMode, 'volcano ${volcano.id}');
@@ -47,58 +50,70 @@ class PublicCache {
       _requireMode(report.dataMode, dataMode, 'report ${report.id}');
     }
     final cached = cachedAtUtc.toUtc();
+    if (canCommit != null && !canCommit()) return false;
 
-    await _db.transaction(() async {
-      await _db.delete(_db.publicVolcanoes).go();
-      await _db.delete(_db.publicReports).go();
-      await (_db.delete(
-        _db.publicGuides,
-      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
-      await (_db.delete(
-        _db.publicSites,
-      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+    try {
+      return await _db.transaction(() async {
+        if (canCommit != null && !canCommit()) {
+          throw const _SnapshotWriteCancelled();
+        }
+        await _db.delete(_db.publicVolcanoes).go();
+        await _db.delete(_db.publicReports).go();
+        await (_db.delete(
+          _db.publicGuides,
+        )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+        await (_db.delete(
+          _db.publicSites,
+        )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
 
-      for (final volcano in volcanoes) {
-        await _db
-            .into(_db.publicVolcanoes)
-            .insertOnConflictUpdate(
-              PublicVolcanoesCompanion.insert(
-                id: volcano.id,
-                sourceKey: volcano.sourceKey,
-                name: volcano.name,
-                dataMode: volcano.dataMode.wireName,
-                coordsVerified: Value(volcano.coordsVerified),
-                latitude: Value(volcano.latitude),
-                longitude: Value(volcano.longitude),
-                latestLevelRaw: Value(volcano.latestLevelRaw),
-                cachedAtUtc: cached,
-              ),
-            );
-      }
-      for (final report in reports) {
-        await _db
-            .into(_db.publicReports)
-            .insertOnConflictUpdate(
-              PublicReportsCompanion.insert(
-                id: report.id,
-                volcanoId: report.volcanoId,
-                volcanoName: report.volcanoName,
-                versionSeq: report.versionSeq,
-                sourceLabel: report.sourceLabel,
-                freshness: report.freshness.name,
-                isCurrent: Value(report.isCurrent),
-                dataMode: report.dataMode.wireName,
-                title: Value(report.title),
-                levelRaw: Value(report.levelRaw),
-                recommendationRaw: Value(report.recommendationRaw),
-                issuedAtUtc: Value(report.issuedAtUtc?.toUtc()),
-                updatedAtUtc: Value(report.updatedAtUtc?.toUtc()),
-                fetchedAtUtc: Value(report.fetchedAtUtc?.toUtc()),
-                officialUrl: Value(report.officialUrl),
-              ),
-            );
-      }
-    });
+        for (final volcano in volcanoes) {
+          await _db
+              .into(_db.publicVolcanoes)
+              .insertOnConflictUpdate(
+                PublicVolcanoesCompanion.insert(
+                  id: volcano.id,
+                  sourceKey: volcano.sourceKey,
+                  name: volcano.name,
+                  dataMode: volcano.dataMode.wireName,
+                  coordsVerified: Value(volcano.coordsVerified),
+                  latitude: Value(volcano.latitude),
+                  longitude: Value(volcano.longitude),
+                  latestLevelRaw: Value(volcano.latestLevelRaw),
+                  cachedAtUtc: cached,
+                ),
+              );
+        }
+        for (final report in reports) {
+          await _db
+              .into(_db.publicReports)
+              .insertOnConflictUpdate(
+                PublicReportsCompanion.insert(
+                  id: report.id,
+                  volcanoId: report.volcanoId,
+                  volcanoName: report.volcanoName,
+                  versionSeq: report.versionSeq,
+                  sourceLabel: report.sourceLabel,
+                  freshness: report.freshness.name,
+                  isCurrent: Value(report.isCurrent),
+                  dataMode: report.dataMode.wireName,
+                  title: Value(report.title),
+                  levelRaw: Value(report.levelRaw),
+                  recommendationRaw: Value(report.recommendationRaw),
+                  issuedAtUtc: Value(report.issuedAtUtc?.toUtc()),
+                  updatedAtUtc: Value(report.updatedAtUtc?.toUtc()),
+                  fetchedAtUtc: Value(report.fetchedAtUtc?.toUtc()),
+                  officialUrl: Value(report.officialUrl),
+                ),
+              );
+        }
+        if (canCommit != null && !canCommit()) {
+          throw const _SnapshotWriteCancelled();
+        }
+        return true;
+      });
+    } on _SnapshotWriteCancelled {
+      return false;
+    }
   }
 
   /// Replaces the public site snapshot atomically. Site records require a
@@ -470,4 +485,8 @@ class PublicCache {
         return FreshnessState.unavailable;
     }
   }
+}
+
+class _SnapshotWriteCancelled implements Exception {
+  const _SnapshotWriteCancelled();
 }

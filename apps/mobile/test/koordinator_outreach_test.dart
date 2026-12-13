@@ -58,6 +58,9 @@ class _RecordingRepo implements JagaRepository {
   );
 
   @override
+  void setForeground(bool isForeground) => inner.setForeground(isForeground);
+
+  @override
   void dispose() => inner.dispose();
 
   @override

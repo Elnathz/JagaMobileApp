@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show StringCodec;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -148,6 +149,21 @@ class _MapSitesRepository extends FakeJagaRepository {
   Stream<List<VolcanoView>> watchPublicVolcanoes() => Stream.value(const []);
 }
 
+class _LifecycleRecordingRepository extends FakeJagaRepository {
+  final List<bool> foregroundCalls = <bool>[];
+
+  @override
+  void setForeground(bool isForeground) => foregroundCalls.add(isForeground);
+}
+
+Future<void> _emitLifecycle(WidgetTester tester, String state) {
+  return tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    'flutter/lifecycle',
+    const StringCodec().encodeMessage(state),
+    (_) {},
+  );
+}
+
 SiteView _mapSite(String id, {bool verified = true, int? occupancy}) =>
     SiteView(
       id: id,
@@ -263,6 +279,30 @@ class _TwoHouseholdTasksRepository extends FakeJagaRepository {
 }
 
 void main() {
+  group('Lifecycle: foreground-only wake stream', () {
+    testWidgets('pause stops and resume restarts the foreground signal', (
+      tester,
+    ) async {
+      final repo = _LifecycleRecordingRepository();
+      addTearDown(repo.dispose);
+      await tester.pumpWidget(_wrapApp(repo));
+      await tester.pumpAndSettle();
+      expect(
+        repo.foregroundCalls.first,
+        tester.binding.lifecycleState == AppLifecycleState.resumed,
+      );
+
+      await _emitLifecycle(tester, 'AppLifecycleState.paused');
+      await tester.pump();
+      expect(repo.foregroundCalls, isNotEmpty);
+      expect(repo.foregroundCalls.last, isFalse);
+
+      await _emitLifecycle(tester, 'AppLifecycleState.resumed');
+      await tester.pump();
+      expect(repo.foregroundCalls.last, isTrue);
+    });
+  });
+
   group('Retry admin tutup siklus', () {
     const cycle = CycleView(
       id: 'cycle-a',
@@ -713,6 +753,7 @@ void main() {
       'Verifikasi keberadaan warga',
     );
   });
+
   group('Peta: regresi review PR #7', () {
     testWidgets('okupansi belum diisi berbeda dari nol terverifikasi', (
       tester,

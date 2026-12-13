@@ -110,6 +110,42 @@ class ApiClient {
     }
   }
 
+  /// Opens a long-lived `text/event-stream` response (the authenticated wake
+  /// stream). The bearer token travels in the `Authorization` header, never the
+  /// URL. `receiveTimeout: Duration.zero` disables the idle timeout because the
+  /// stream is expected to stay open between server heartbeats; a dead stream is
+  /// detected by the caller's heartbeat watchdog instead.
+  Stream<List<int>> openEventStream(
+    String path, {
+    required String accessToken,
+  }) async* {
+    final Response<ResponseBody> response;
+    try {
+      response = await _dio.get<ResponseBody>(
+        path,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: Duration.zero,
+          headers: {
+            'Accept': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            'Accept-Encoding': 'identity',
+            'Authorization': 'Bearer $accessToken',
+          },
+        ),
+      );
+    } on DioException catch (error) {
+      throw _mapDioException(error);
+    } on FormatException {
+      throw AppFailure.malformedPayload();
+    }
+    final body = response.data;
+    if (body == null) {
+      throw AppFailure.malformedPayload(requestId: _requestIdOf(response));
+    }
+    yield* body.stream;
+  }
+
   ApiEnvelope _parseEnvelope(Response<Object?> response) {
     final body = response.data;
     if (body is! Map) {
