@@ -140,7 +140,7 @@ jobs:
           BIND_ADDR=0.0.0.0:18081
           MAGMA_MODE=fixture
           EOF
-          docker compose -f infra/docker-compose.prod.yml config >/dev/null
+          docker compose -f infra/docker-compose.prod.yml --env-file .env.prod config >/dev/null
 
           # Run DDL migrations with migrator role (`--migrate-only`)
           docker run --rm --network host \
