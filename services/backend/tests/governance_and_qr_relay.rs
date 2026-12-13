@@ -4287,8 +4287,9 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
 /// WBS 3.11.2: Paper transcription (`transcribe_paper` + `POST /api/v1/paper-transcriptions` +
 /// `NEED_OBSERVED` `paper_transcribed` -> immutable `paper_transcriptions` + `review_cases` ->
 /// coordinator review):
-/// - Resident, volunteer without grant, revoked grant, cross-area volunteer, and drill-mode leak
-///   are rejected.
+/// - Residents and volunteers lacking a matching active area/operation grant are rejected.
+/// - The supplied operation must match the community and mode.
+/// - Drill transcriptions and their reviews leave operational needs untouched.
 /// - Neither volunteer nor coordinator can self-verify a `paper_transcribed` observation.
 /// - Existing `verified` `resident_needs` (and newer `observed_at`) are NEVER overwritten by
 ///   newer or older paper transcriptions before explicit coordinator review.
@@ -4337,6 +4338,7 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     let mut actors = std::collections::HashMap::new();
     for (uname, role, area) in [
         ("vol_paper_rt01", "volunteer", Some(rt01_id)),
+        ("vol_site_paper", "volunteer", Some(rt01_id)),
         ("vol_no_grant", "volunteer", Some(rt01_id)),
         ("vol_revoked", "volunteer", Some(rt01_id)),
         ("rt01_paper_coord", "coordinator", Some(rt01_id)),
@@ -4385,7 +4387,46 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
         .await
         .unwrap();
 
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, $5, $6, $7)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(actors["vol_site_paper"].1)
+        .bind(rt01_id)
+        .bind(fix.site_a)
+        .bind(fix.op_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let other_community_id = Uuid::new_v4();
+    let other_operation_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, label) VALUES ($1, 'Komunitas Uji Paper Lain')")
+        .bind(other_community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO operations (
+            id, community_id, mode, volcano_id, authority_ref, authority_source,
+            authority_issued_at, created_by
+        )
+        SELECT $1, $2, mode, volcano_id, authority_ref, authority_source,
+               authority_issued_at, created_by
+        FROM operations WHERE community_id = $3 AND id = $4
+        "#,
+    )
+    .bind(other_operation_id)
+    .bind(other_community_id)
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
     let vol_paper = login_and_provision(&app, "vol_paper_rt01", pw, 241).await;
+    let vol_site_paper = login_and_provision(&app, "vol_site_paper", pw, 246).await;
     let vol_no_grant = login_and_provision(&app, "vol_no_grant", pw, 244).await;
     let vol_revoked = login_and_provision(&app, "vol_revoked", pw, 245).await;
     let rt01_coord = login_and_provision(&app, "rt01_paper_coord", pw, 242).await;
@@ -4413,6 +4454,13 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
         (
             "revoked_grant",
             &vol_revoked.access_token,
+            "operational",
+            fix.res_rt01,
+            "reported",
+        ),
+        (
+            "site_scoped_grant",
+            &vol_site_paper.access_token,
             "operational",
             fix.res_rt01,
             "reported",
@@ -4464,6 +4512,31 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for case {label}");
     }
+
+    for operation_id in [other_operation_id, fix.drill_op_id, Uuid::new_v4()] {
+        let (status, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/paper-transcriptions",
+            Some(&rt01_coord.access_token),
+            Some(json!({
+                "mode": "operational",
+                "subject_id": fix.res_rt01,
+                "operation_id": operation_id,
+                "need_code": "escort",
+                "observed_state": "reported",
+                "original_observer_label": "Kertas Posko RT01",
+                "observed_at": now_s
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let transcription_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_transcriptions")
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(transcription_count, 0);
 
     // 2. Existing verified resident need MUST NOT be overwritten by newer or older paper transcription
     let verified_need_id = Uuid::new_v4();
@@ -4630,6 +4703,15 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     .await;
     assert_eq!(st, StatusCode::OK, "reject paper: {rej_ok}");
     assert_eq!(rej_ok["data"]["status"], "RESOLVED");
+    let rejected_scope: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT scope_area_id, scope_operation_id FROM changes WHERE community_id = $1 AND mode = 'operational' AND entity_kind = 'review_case' AND entity_id = $2 AND entity_version = 2",
+    )
+    .bind(fix.community_id)
+    .bind(Uuid::parse_str(reject_rev_id).unwrap())
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(rejected_scope, (Some(rt01_id), Some(fix.op_id)));
 
     let (still_state, still_rev): (String, Option<Uuid>) = sqlx::query_as(
         "SELECT state, reviewed_by FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'escort'",
@@ -4651,7 +4733,6 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
         Some(json!({
             "mode": "operational",
             "subject_id": fix.res_rt01,
-            "operation_id": fix.op_id,
             "need_code": "escort",
             "observed_state": "reported",
             "original_observer_label": "Kertas Posko RT01 #2",
@@ -4662,6 +4743,21 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     assert_eq!(st, StatusCode::CREATED);
     let accept_rev_id = created_accept["data"]["review_case_id"].as_str().unwrap();
     let accept_tx_id = created_accept["data"]["transcription_id"].as_str().unwrap();
+
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{accept_rev_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Form kertas RT01 cocok dengan arsip posko",
+            "selected_evidence_id": accept_tx_id,
+            "operation_id": fix.drill_op_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     let (st, rev_ok) = send_req(
         &app,
@@ -4688,6 +4784,89 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
     .unwrap();
     assert_eq!(final_state, "verified");
     assert_eq!(final_rev, Some(rt01_coord.account_id));
+
+    let (status, drill_paper) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/paper-transcriptions",
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "mode": "drill",
+            "subject_id": fix.res_rt01,
+            "operation_id": fix.drill_op_id,
+            "need_code": "transport",
+            "observed_state": "unknown",
+            "original_observer_label": "Kertas Latihan RT01",
+            "observed_at": now_s
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create drill: {drill_paper}");
+
+    let drill_review_id = drill_paper["data"]["review_case_id"].as_str().unwrap();
+    let drill_transcription_id = drill_paper["data"]["transcription_id"].as_str().unwrap();
+    let (status, drill_review) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{drill_review_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Form latihan RT01 cocok dengan arsip posko",
+            "selected_evidence_id": drill_transcription_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "review drill: {drill_review}");
+    assert_eq!(drill_review["data"]["mode"], "drill");
+
+    let signed_drill_id = Uuid::new_v4();
+    let signed_drill = rt01_coord.sign_event(json!({
+        "schema_version": 2,
+        "event_id": signed_drill_id,
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "drill",
+        "operation_id": fix.drill_op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "transport",
+            "observed_state": "unknown",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (status, signed_result) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&rt01_coord.access_token),
+        Some(json!({"events": [signed_drill]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(signed_result["data"]["receipts"][0]["result"], "accepted");
+    let mode: String =
+        sqlx::query_scalar("SELECT mode FROM paper_transcriptions WHERE source_event_id = $1")
+            .bind(signed_drill_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    assert_eq!(mode, "drill");
+
+    let drill_need_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'transport'",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        drill_need_count, 0,
+        "drill must not update operational needs"
+    );
 
     temp.cleanup().await;
 }

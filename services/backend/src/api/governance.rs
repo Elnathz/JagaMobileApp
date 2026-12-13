@@ -1076,55 +1076,65 @@ pub async fn resolve_review_case(
             disposition.to_ascii_lowercase().as_str(),
             "reject" | "rejected" | "dismiss" | "dismissed"
         );
-        if !is_rejected {
-            let selected_tx_id = existing_evidence
-                .iter()
-                .rev()
-                .find(|e| {
-                    e.evidence_kind == "transcription" && selected_ids.contains(&e.evidence_id)
-                })
-                .map(|e| e.evidence_id)
-                .ok_or_else(|| {
-                    AppError::InvalidInput(
-                        "Resolusi persetujuan transkripsi kertas wajib memilih bukti transkripsi yang sah."
-                            .to_string(),
-                    )
-                })?;
-
-            #[derive(sqlx::FromRow)]
-            struct SelectedTranscriptionRow {
-                subject_id: Uuid,
-                operation_id: Option<Uuid>,
-                area_id: Uuid,
-                need_code: Option<String>,
-                observed_at: OffsetDateTime,
-            }
-
-            let tx_row = sqlx::query_as::<_, SelectedTranscriptionRow>(
-                r#"
-                SELECT subject_id, operation_id, area_id, need_code, observed_at
-                FROM paper_transcriptions
-                WHERE id = $1 AND community_id = $2
-                "#,
-            )
-            .bind(selected_tx_id)
-            .bind(member.community_id)
-            .fetch_optional(&mut *tx)
-            .await?
+        let transcription_id = existing_evidence
+            .iter()
+            .rev()
+            .find(|e| {
+                e.evidence_kind == "transcription"
+                    && (is_rejected || selected_ids.contains(&e.evidence_id))
+            })
+            .map(|e| e.evidence_id)
             .ok_or_else(|| {
-                AppError::InvalidInput("Bukti transkripsi kertas tidak ditemukan.".to_string())
+                AppError::InvalidInput(
+                    "Resolusi transkripsi kertas memerlukan bukti yang sah.".to_string(),
+                )
             })?;
 
-            if tx_row.subject_id != case.subject_id {
-                return Err(AppError::InvalidInput(
-                    "Bukti transkripsi tidak sesuai dengan subjek review case.".to_string(),
-                ));
-            }
-            scope_area_id = Some(tx_row.area_id);
-            if scope_operation_id.is_none() {
-                scope_operation_id = tx_row.operation_id;
-            }
+        #[derive(sqlx::FromRow)]
+        struct ReviewTranscriptionRow {
+            operation_id: Option<Uuid>,
+            operation_in_scope: bool,
+            area_id: Uuid,
+            need_code: Option<String>,
+            observed_at: OffsetDateTime,
+        }
 
+        let tx_row = sqlx::query_as::<_, ReviewTranscriptionRow>(
+            r#"
+            SELECT t.operation_id, (t.operation_id IS NULL OR o.id IS NOT NULL) AS operation_in_scope,
+                   t.area_id, t.need_code, t.observed_at
+            FROM paper_transcriptions t
+            LEFT JOIN operations o
+                ON o.id = t.operation_id AND o.community_id = t.community_id AND o.mode = t.mode
+            WHERE t.id = $1 AND t.community_id = $2 AND t.mode = $3
+              AND t.review_case_id = $4 AND t.subject_kind = 'resident' AND t.subject_id = $5
+            "#,
+        )
+        .bind(transcription_id)
+        .bind(case.community_id)
+        .bind(&case.mode)
+        .bind(case.id)
+        .bind(case.subject_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            AppError::InvalidInput("Bukti transkripsi kertas tidak sesuai dengan kasus.".to_string())
+        })?;
+
+        scope_area_id = Some(tx_row.area_id);
+        scope_operation_id = tx_row.operation_id.filter(|_| tx_row.operation_in_scope);
+        if (!is_rejected && !tx_row.operation_in_scope)
+            || req
+                .operation_id
+                .is_some_and(|id| Some(id) != scope_operation_id)
+        {
+            return Err(AppError::InvalidInput(
+                "Operasi tidak sesuai dengan bukti transkripsi kertas.".to_string(),
+            ));
+        }
+
+        // The resident_needs projection belongs to operational mode only.
+        if !is_rejected && case.mode == "operational" {
             if let Some(need_code) = tx_row.need_code {
                 let existing_need: Option<(Uuid, i64)> = sqlx::query_as(
                     r#"
@@ -3307,35 +3317,36 @@ pub async fn create_paper_transcription(
             }
         }
         _ => {
-            let allowed: bool = sqlx::query_scalar(
-                r#"
-                SELECT EXISTS (
-                    SELECT 1 FROM staff_grants g
-                    WHERE g.community_id = $1
-                      AND g.membership_id = $2
-                      AND g.revoked_at IS NULL
-                      AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                      AND g.mode = $3
-                      AND (g.area_id IS NULL OR g.area_id = $4)
-                      AND (g.operation_id IS NULL OR g.operation_id = $5)
-                      AND g.capability = ANY($6)
+            if !member
+                .has_scoped_capability_exec(
+                    &mut *tx,
+                    "transcribe_paper",
+                    Some(&req.mode),
+                    Some(area_id),
+                    None,
+                    req.operation_id,
                 )
-                "#,
-            )
-            .bind(member.community_id)
-            .bind(member.membership_id)
-            .bind(&req.mode)
-            .bind(area_id)
-            .bind(req.operation_id)
-            .bind(&["transcribe_paper"][..])
-            .fetch_one(&mut *tx)
-            .await?;
-            if !allowed {
+                .await?
+            {
                 return Err(AppError::Forbidden(
                     "FORBIDDEN",
                     "Memerlukan grant transcribe_paper yang aktif dan sesuai scope.".to_string(),
                 ));
             }
+        }
+    }
+
+    if let Some(operation_id) = req.operation_id {
+        let operation_in_scope: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE id = $1 AND community_id = $2 AND mode = $3)",
+        )
+        .bind(operation_id)
+        .bind(member.community_id)
+        .bind(&req.mode)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !operation_in_scope {
+            return Err(AppError::NotFound);
         }
     }
 
@@ -3395,25 +3406,8 @@ pub async fn create_paper_transcription(
     .execute(&mut *tx)
     .await?;
 
-    // Only create provisional resident_need if none exists; never overwrite verified/newer state.
-    let existing_need: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
-        r#"
-        SELECT id, state, observed_at
-        FROM resident_needs
-        WHERE community_id = $1
-          AND resident_id = $2
-          AND need_code = $3
-          AND state IN ('reported', 'verified', 'unknown')
-        FOR UPDATE
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(req.subject_id)
-    .bind(&req.need_code)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    if existing_need.is_none() {
+    // Only operational transcriptions can add provisional entries to resident_needs.
+    if req.mode == "operational" {
         sqlx::query(
             r#"
             INSERT INTO resident_needs (
@@ -3421,6 +3415,8 @@ pub async fn create_paper_transcription(
                 observed_at, reviewed_by, reviewed_at
             )
             VALUES ($1, $2, $3, $4, 'paper_transcribed', $5, $6, NULL, NULL)
+            ON CONFLICT (resident_id, need_code)
+            WHERE state IN ('reported', 'verified', 'unknown') DO NOTHING
             "#,
         )
         .bind(Uuid::new_v4())

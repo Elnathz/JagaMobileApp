@@ -2838,9 +2838,8 @@ async fn handle_need_observed(
         return Ok(EventOutcome::rejected("SUBJECT_NOT_FOUND"));
     };
 
-    if payload.source_method == "paper_transcribed"
-        && !matches!(payload.observed_state.as_str(), "reported" | "unknown")
-    {
+    let is_paper = payload.source_method == "paper_transcribed";
+    if is_paper && !matches!(payload.observed_state.as_str(), "reported" | "unknown") {
         return Ok(EventOutcome::rejected("FORBIDDEN"));
     }
 
@@ -2865,10 +2864,8 @@ async fn handle_need_observed(
             }
         }
         _ => {
-            let allowed_caps: &[&str] = if payload.source_method == "paper_transcribed"
-                && matches!(payload.observed_state.as_str(), "reported" | "unknown")
-            {
-                &["verify_whereabouts", "assess_needs", "transcribe_paper"]
+            let allowed_caps: &[&str] = if is_paper {
+                &["transcribe_paper"]
             } else {
                 &["verify_whereabouts", "assess_needs"]
             };
@@ -2892,7 +2889,6 @@ async fn handle_need_observed(
         }
     }
 
-    let is_paper = payload.source_method == "paper_transcribed";
     let reviewed_by = if !is_paper
         && member.role == "coordinator"
         && matches!(payload.observed_state.as_str(), "verified" | "resolved")
@@ -2902,23 +2898,6 @@ async fn handle_need_observed(
         None
     };
     let reviewed_at = reviewed_by.map(|_| occurred_at);
-
-    let existing: Option<(Uuid, i64, String, OffsetDateTime)> = sqlx::query_as(
-        r#"
-        SELECT id, version, state, observed_at
-        FROM resident_needs
-        WHERE community_id = $1
-          AND resident_id = $2
-          AND need_code = $3
-          AND state IN ('reported', 'verified', 'unknown')
-        FOR UPDATE
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(body.subject_id)
-    .bind(&payload.need_code)
-    .fetch_optional(&mut **tx)
-    .await?;
 
     if is_paper {
         let transcription_id = Uuid::new_v4();
@@ -2977,7 +2956,43 @@ async fn handle_need_observed(
         .bind(transcription_id)
         .execute(&mut **tx)
         .await?;
+        // Drill evidence is durable, but resident_needs is operational only.
+        if body.mode == "drill" {
+            let seq = append_scoped_change_tx(
+                tx,
+                ScopedChangeLogEntry {
+                    community_id: member.community_id,
+                    mode: &body.mode,
+                    entity_kind: "review_case",
+                    entity_id: review_id,
+                    op: "upsert",
+                    entity_version: Some(1),
+                    scope_area_id: Some(area_id),
+                    scope_operation_id: body.operation_id,
+                    scope_site_id: None,
+                },
+            )
+            .await?;
+            return Ok(EventOutcome::accepted("NEED_OBSERVED", Some(seq), None));
+        }
     }
+
+    let existing: Option<(Uuid, i64, String, OffsetDateTime)> = sqlx::query_as(
+        r#"
+        SELECT id, version, state, observed_at
+        FROM resident_needs
+        WHERE community_id = $1
+          AND resident_id = $2
+          AND need_code = $3
+          AND state IN ('reported', 'verified', 'unknown')
+        FOR UPDATE
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(body.subject_id)
+    .bind(&payload.need_code)
+    .fetch_optional(&mut **tx)
+    .await?;
 
     let new_ver = if let Some((need_id, cur_ver, cur_state, cur_observed_at)) = existing {
         if is_paper
