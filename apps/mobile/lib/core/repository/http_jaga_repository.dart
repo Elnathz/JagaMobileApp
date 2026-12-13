@@ -2192,6 +2192,9 @@ class HttpJagaRepository implements JagaRepository {
     _recoveryCtrl.add(mode);
   }
 
+  @override
+  bool get supportsRecoveryLifecycle => true;
+
   bool _hasRecoveryAuthority(SessionState session) =>
       session.role == UserRole.koordinatorDesa ||
       session.role == UserRole.koordinatorRt ||
@@ -2287,7 +2290,32 @@ class HttpJagaRepository implements JagaRepository {
   });
 
   @override
-  Future<AppResult<List<RecoveryCaseHistoryView>>> fetchRecoveryCaseHistory(
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  ) {
+    return Stream<List<RecoveryCaseHistoryEntry>>.multi((controller) {
+      Future<void> load() async {
+        final result = await fetchRecoveryCaseHistory(caseId);
+        if (controller.isClosed) return;
+        switch (result) {
+          case AppSuccess<List<RecoveryCaseHistoryEntry>>(:final data):
+            controller.add(data);
+          case AppError<List<RecoveryCaseHistoryEntry>>():
+            controller.add(const <RecoveryCaseHistoryEntry>[]);
+        }
+      }
+
+      unawaited(load());
+      final sub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) unawaited(load());
+      });
+      controller.onCancel = sub.cancel;
+    });
+  }
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
     String caseId,
   ) => guardIo(() async {
     final revision = _sessionRevision;
@@ -2313,6 +2341,43 @@ class HttpJagaRepository implements JagaRepository {
     _requireRevision(revision);
     return history;
   });
+
+  @override
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  }) {
+    return Stream<OperationEvaluationView?>.multi((controller) {
+      Future<void> load() async {
+        if (!_canReadStaffEndpoints) {
+          if (!controller.isClosed) controller.add(null);
+          return;
+        }
+        final op = await watchActiveOperation().first;
+        if (op == null || op.mode != mode) {
+          if (!controller.isClosed) controller.add(null);
+          return;
+        }
+        final result = await fetchOperationEvaluation(
+          op.id,
+          external: externalView,
+        );
+        if (controller.isClosed) return;
+        switch (result) {
+          case AppSuccess<OperationEvaluationView>(:final data):
+            controller.add(data);
+          case AppError<OperationEvaluationView>():
+            controller.add(null);
+        }
+      }
+
+      unawaited(load());
+      final sub = _recoveryCtrl.stream.listen((changedMode) {
+        if (changedMode == mode) unawaited(load());
+      });
+      controller.onCancel = sub.cancel;
+    });
+  }
 
   @override
   Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) {
@@ -2353,7 +2418,7 @@ class HttpJagaRepository implements JagaRepository {
 
   @override
   Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
-    TransitionLifecyclePhaseCommand command,
+    TransitionPhaseCommand command,
   ) => guardIo(() async {
     final revision = _sessionRevision;
     final session = _session;
@@ -2415,6 +2480,31 @@ class HttpJagaRepository implements JagaRepository {
     _requireRevision(revision);
     return eval;
   });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  }) async {
+    final op = await watchActiveOperation().first;
+    if (op == null || op.mode != mode) {
+      return AppError<OperationEvaluationView>(
+        AppFailure.validation(
+          code: 'NO_ACTIVE_OPERATION',
+          userMessage: 'Belum ada operasi aktif untuk dibuatkan evaluasi.',
+        ),
+      );
+    }
+    return createOperationEvaluation(
+      CreateOperationEvaluationCommand(
+        mode: mode,
+        operationId: op.id,
+        notes: notes,
+        externalSuppressed: externalView,
+      ),
+    );
+  }
 
   @override
   Future<AppResult<OperationEvaluationView>> createOperationEvaluation(

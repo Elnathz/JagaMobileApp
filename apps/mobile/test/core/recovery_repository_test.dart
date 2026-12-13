@@ -205,9 +205,9 @@ void main() {
           expectedScopeEpoch: 1,
         );
         expect(eval.smallCellSuppressed, isTrue);
-        expect(eval.metrics.unlistedVisitorsUnmatched, isNull);
-        expect(eval.metrics.recoveryCasesOpen, 1);
-        expect(eval.metrics.areaBreakdown.single.suppressed, isTrue);
+        expect(eval.unlistedVisitorsUnmatched, isNull);
+        expect(eval.recoveryCasesOpen, 1);
+        expect(eval.areaBreakdown.single.suppressed, isTrue);
 
         // Lifecycle phase parsing
         adapter.enqueueJson(
@@ -231,7 +231,7 @@ void main() {
           expectedDataMode: DataMode.fixture,
           expectedScopeEpoch: 1,
         );
-        expect(phase.phase, DisasterLifecyclePhase.recovery);
+        expect(phase.phase, DisasterPhase.recovery);
         expect(phase.manualAuthorityOnly, isTrue);
         expect(phase.version, 3);
       },
@@ -336,7 +336,8 @@ void main() {
 
         Map<String, dynamic> caseJson(int idx, String status) =>
             <String, dynamic>{
-              'case_id': '10000000-0000-4000-8000-${idx.toString().padLeft(12, '0')}',
+              'case_id':
+                  '10000000-0000-4000-8000-${idx.toString().padLeft(12, '0')}',
               'mode': 'operational',
               'source_operation_id': opId,
               'original_help_id': null,
@@ -424,6 +425,15 @@ void main() {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
 
+        final relawanPreLogin = await repo.login(
+          username: 'relawan',
+          password: 'password-demo-valid',
+          deviceLabel: 'Test Device',
+        );
+        expect(relawanPreLogin, isA<AppSuccess<SessionState>>());
+        final relawanAssigneeId =
+            (relawanPreLogin as AppSuccess<SessionState>).data.membershipId!;
+
         final loginRes = await repo.login(
           username: 'koor_desa',
           password: 'password-demo-valid',
@@ -431,8 +441,13 @@ void main() {
         );
         expect(loginRes, isA<AppSuccess<SessionState>>());
 
+        final initialOpCases = await repo
+            .watchRecoveryCases(AppMode.operational)
+            .first;
+
         final createdOp = await repo.createRecoveryCase(
           const CreateRecoveryCaseCommand(
+            idempotencyKey: 'rec-repo-create-1',
             mode: AppMode.operational,
             sourceOperationId: opId,
             subjectKind: 'household',
@@ -447,12 +462,14 @@ void main() {
             .watchRecoveryCases(AppMode.operational)
             .first;
         final drillCases = await repo.watchRecoveryCases(AppMode.drill).first;
-        expect(opCases.length, 1);
+        expect(opCases.length, initialOpCases.length + 1);
+        expect(opCases.any((c) => c.caseId == caseView.caseId), isTrue);
         expect(drillCases, isEmpty);
 
         // Stale CAS expectedVersion fails with conflict
         final staleAct = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-stale',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: 99,
@@ -470,11 +487,12 @@ void main() {
         // RESOLVE -> RESOLVED, CLOSE -> CLOSED, REOPEN -> OPEN
         final assigned = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-assign',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: caseView.version,
             action: RecoveryCaseAction.assign,
-            assigneeMembershipId: '10000000-0000-4000-8000-000000000014',
+            assigneeMembershipId: relawanAssigneeId,
             reason: 'Tugaskan relawan',
           ),
         );
@@ -485,6 +503,7 @@ void main() {
 
         final started = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-start',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: v2.version,
@@ -497,6 +516,7 @@ void main() {
 
         final submitted = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-submit',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: v3.version,
@@ -509,11 +529,12 @@ void main() {
 
         final resolved = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-resolve',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: v4.version,
             action: RecoveryCaseAction.resolve,
-            evidenceRef: 'dok-01',
+            evidenceRef: '10000000-0000-4000-8000-000000000099',
             reason: 'Selesai ditangani',
           ),
         );
@@ -522,6 +543,7 @@ void main() {
 
         final closed = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-close',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: v5.version,
@@ -534,6 +556,7 @@ void main() {
 
         final reopened = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-act-reopen',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: v6.version,
@@ -547,20 +570,25 @@ void main() {
 
         // History records CREATE + 6 actions in chronological order
         final historyRes = await repo.fetchRecoveryCaseHistory(caseView.caseId);
-        expect(historyRes, isA<AppSuccess<List<RecoveryCaseHistoryView>>>());
+        expect(historyRes, isA<AppSuccess<List<RecoveryCaseHistoryEntry>>>());
         final history =
-            (historyRes as AppSuccess<List<RecoveryCaseHistoryView>>).data;
+            (historyRes as AppSuccess<List<RecoveryCaseHistoryEntry>>).data;
         expect(history.length, 7);
         expect(history.first.action, 'CREATE');
         expect(history[3].action, 'SUBMIT_VERIFICATION');
-        expect(history[3].newStatus, 'WAITING_VERIFICATION');
+        expect(history[3].newStatus, RecoveryCaseStatus.waitingVerification);
         expect(history.last.action, 'REOPEN');
 
         // Lifecycle phase transition isolated to operational & enforces CAS (null & stale rejected)
+        final currentPhase = await repo
+            .watchLifecyclePhase(AppMode.operational)
+            .first;
         final phaseRes = await repo.transitionLifecyclePhase(
-          TransitionLifecyclePhaseCommand(
+          TransitionPhaseCommand(
+            idempotencyKey: 'rec-repo-phase-1',
             mode: AppMode.operational,
-            phase: DisasterLifecyclePhase.recovery,
+            expectedVersion: currentPhase?.version,
+            phase: DisasterPhase.recovery,
             authorityRef: 'SIMULASI-REC-01',
             authoritySource: 'Koordinator Simulasi',
             authorityIssuedAtUtc: DateTime.utc(2026, 12, 13, 10, 0),
@@ -571,16 +599,20 @@ void main() {
         expect(phaseRes, isA<AppSuccess<LifecyclePhaseView>>());
         expect(
           (await repo.watchLifecyclePhase(AppMode.operational).first)?.phase,
-          DisasterLifecyclePhase.recovery,
+          DisasterPhase.recovery,
         );
-        expect(await repo.watchLifecyclePhase(AppMode.drill).first, isNull);
+        expect(
+          (await repo.watchLifecyclePhase(AppMode.drill).first)?.phase,
+          DisasterPhase.preparedness,
+        );
 
         // Null expectedVersion when phase already exists must fail with conflict
         final nullCasPhase = await repo.transitionLifecyclePhase(
-          TransitionLifecyclePhaseCommand(
+          TransitionPhaseCommand(
+            idempotencyKey: 'rec-repo-phase-null-cas',
             mode: AppMode.operational,
             expectedVersion: null,
-            phase: DisasterLifecyclePhase.preparedness,
+            phase: DisasterPhase.preparedness,
             authorityRef: 'SIMULASI-PREP-02',
             authoritySource: 'Koordinator Simulasi',
             authorityIssuedAtUtc: DateTime.utc(2026, 12, 13, 11, 0),
@@ -602,6 +634,7 @@ void main() {
         expect(relawanLogin, isA<AppSuccess<SessionState>>());
         final relawanDeniedCreate = await repo.createRecoveryCase(
           const CreateRecoveryCaseCommand(
+            idempotencyKey: 'rec-repo-relawan-denied',
             mode: AppMode.operational,
             sourceOperationId: opId,
             subjectKind: 'household',
@@ -620,6 +653,7 @@ void main() {
         );
         final relawanAssignedStart = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
+            idempotencyKey: 'rec-repo-relawan-start',
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: v7.version,
@@ -629,22 +663,22 @@ void main() {
         );
         expect(relawanAssignedStart, isA<AppSuccess<RecoveryCaseView>>());
 
-        // Warga cannot read recovery list, history, or create recovery cases
+        // Warga only sees own household recovery cases (UI57), cannot read history or create recovery cases
         final wargaLogin = await repo.login(
           username: 'warga',
           password: 'password-demo-valid',
           deviceLabel: 'Test Device',
         );
         expect(wargaLogin, isA<AppSuccess<SessionState>>());
-        expect(
-          await repo.watchRecoveryCases(AppMode.operational).first,
-          isEmpty,
-        );
+        final wargaCases = await repo
+            .watchRecoveryCases(AppMode.operational)
+            .first;
+        expect(wargaCases.any((c) => c.caseId == caseView.caseId), isFalse);
         final wargaHistory = await repo.fetchRecoveryCaseHistory(
           caseView.caseId,
         );
         expect(
-          (wargaHistory as AppError<List<RecoveryCaseHistoryView>>)
+          (wargaHistory as AppError<List<RecoveryCaseHistoryEntry>>)
               .failure
               .kind,
           AppFailureKind.forbidden,

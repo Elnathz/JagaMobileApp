@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use axum::{extract::State, http::StatusCode, Json};
 use serde::Serialize;
@@ -34,25 +34,26 @@ pub async fn ready(
             AppError::ServiceUnavailable("Database belum siap.".to_string())
         })?;
 
-    let applied_versions: HashSet<i64> =
-        sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations WHERE success = TRUE")
-            .fetch_all(&state.db)
-            .await
-            .map_err(|err| {
-                tracing::warn!(error = %err, "readiness migrations check failed");
-                AppError::ServiceUnavailable("Migrasi database belum lengkap.".to_string())
-            })?
-            .into_iter()
-            .collect();
+    let applied: HashMap<i64, Vec<u8>> = sqlx::query_as::<_, (i64, Vec<u8>)>(
+        "SELECT version, checksum FROM _sqlx_migrations WHERE success = TRUE",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|err| {
+        tracing::warn!(error = %err, "readiness migrations check failed");
+        AppError::ServiceUnavailable("Migrasi database belum lengkap.".to_string())
+    })?
+    .into_iter()
+    .collect();
 
-    let missing_migration = MIGRATOR
+    let invalid_migration = MIGRATOR
         .iter()
         .filter(|m| !m.migration_type.is_down_migration())
-        .any(|m| !applied_versions.contains(&m.version));
+        .any(|m| applied.get(&m.version).map(Vec::as_slice) != Some(m.checksum.as_ref()));
 
-    if missing_migration {
+    if invalid_migration {
         return Err(AppError::ServiceUnavailable(
-            "Migrasi database belum lengkap.".to_string(),
+            "Migrasi database belum lengkap atau tidak cocok dengan versi aplikasi.".to_string(),
         ));
     }
 

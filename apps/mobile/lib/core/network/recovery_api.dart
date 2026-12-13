@@ -48,7 +48,12 @@ class RecoveryApi {
       final items = WireJson.asMapList(data['items'], requestId: reqId);
       for (final row in items) {
         allItems.add(
-          _toRecoveryCase(row, expectedMode: mode, requestId: reqId),
+          _toRecoveryCase(
+            row,
+            expectedMode: mode,
+            expectedDataMode: expectedDataMode,
+            requestId: reqId,
+          ),
         );
       }
       final nextCursor = WireJson.optionalString(
@@ -100,6 +105,7 @@ class RecoveryApi {
     return _toRecoveryCase(
       WireJson.asMap(envelope.data, requestId: reqId),
       expectedMode: command.mode,
+      expectedDataMode: expectedDataMode,
       requestId: reqId,
     );
   }
@@ -134,11 +140,12 @@ class RecoveryApi {
     return _toRecoveryCase(
       WireJson.asMap(envelope.data, requestId: reqId),
       expectedMode: command.mode,
+      expectedDataMode: expectedDataMode,
       requestId: reqId,
     );
   }
 
-  Future<List<RecoveryCaseHistoryView>> fetchRecoveryCaseHistory({
+  Future<List<RecoveryCaseHistoryEntry>> fetchRecoveryCaseHistory({
     required String caseId,
     required String accessToken,
     required DataMode expectedDataMode,
@@ -180,12 +187,13 @@ class RecoveryApi {
     return _toLifecyclePhase(
       WireJson.asMap(envelope.data, requestId: reqId),
       expectedMode: mode,
+      expectedDataMode: expectedDataMode,
       requestId: reqId,
     );
   }
 
   Future<LifecyclePhaseView> transitionLifecyclePhase({
-    required TransitionLifecyclePhaseCommand command,
+    required TransitionPhaseCommand command,
     required String accessToken,
     required DataMode expectedDataMode,
     int? expectedScopeEpoch,
@@ -216,6 +224,7 @@ class RecoveryApi {
     return _toLifecyclePhase(
       WireJson.asMap(envelope.data, requestId: reqId),
       expectedMode: command.mode,
+      expectedDataMode: expectedDataMode,
       requestId: reqId,
     );
   }
@@ -242,6 +251,7 @@ class RecoveryApi {
     return _toEvaluation(
       WireJson.asMap(envelope.data, requestId: reqId),
       expectedMode: expectedMode,
+      expectedDataMode: expectedDataMode,
       requestId: reqId,
     );
   }
@@ -269,6 +279,7 @@ class RecoveryApi {
     return _toEvaluation(
       WireJson.asMap(envelope.data, requestId: reqId),
       expectedMode: command.mode,
+      expectedDataMode: expectedDataMode,
       requestId: reqId,
     );
   }
@@ -276,6 +287,7 @@ class RecoveryApi {
   RecoveryCaseView _toRecoveryCase(
     Map<String, dynamic> raw, {
     required AppMode expectedMode,
+    required DataMode expectedDataMode,
     String? requestId,
   }) {
     final mode = WireJson.parseAppMode(
@@ -292,6 +304,7 @@ class RecoveryApi {
     return RecoveryCaseView(
       caseId: WireJson.requiredUuid(raw, 'case_id', requestId: requestId),
       mode: mode,
+      dataMode: expectedDataMode,
       sourceOperationId: WireJson.requiredUuid(
         raw,
         'source_operation_id',
@@ -312,8 +325,11 @@ class RecoveryApi {
         'subject_ref',
         requestId: requestId,
       ),
+      subjectLabel:
+          WireJson.optionalString(raw, 'subject_label', requestId: requestId) ??
+          WireJson.requiredString(raw, 'subject_ref', requestId: requestId),
       category: WireJson.requiredString(raw, 'category', requestId: requestId),
-      status: RecoveryCaseStatus.fromWire(
+      status: RecoveryCaseStatus.fromWireStrict(
         WireJson.requiredString(raw, 'status', requestId: requestId),
       ),
       assigneeRef: WireJson.optionalString(
@@ -340,23 +356,24 @@ class RecoveryApi {
     );
   }
 
-  RecoveryCaseHistoryView _toHistory(
+  RecoveryCaseHistoryEntry _toHistory(
     Map<String, dynamic> raw, {
     String? requestId,
   }) {
-    return RecoveryCaseHistoryView(
+    final rawOldStatus = WireJson.optionalString(
+      raw,
+      'old_status',
+      requestId: requestId,
+    );
+    return RecoveryCaseHistoryEntry(
       id: WireJson.requiredUuid(raw, 'id', requestId: requestId),
       caseId: WireJson.requiredUuid(raw, 'case_id', requestId: requestId),
       action: WireJson.requiredString(raw, 'action', requestId: requestId),
-      oldStatus: WireJson.optionalString(
-        raw,
-        'old_status',
-        requestId: requestId,
-      ),
-      newStatus: WireJson.requiredString(
-        raw,
-        'new_status',
-        requestId: requestId,
+      oldStatus: rawOldStatus == null
+          ? null
+          : RecoveryCaseStatus.fromWireStrict(rawOldStatus),
+      newStatus: RecoveryCaseStatus.fromWireStrict(
+        WireJson.requiredString(raw, 'new_status', requestId: requestId),
       ),
       oldVersion: WireJson.optionalInt(
         raw,
@@ -374,7 +391,9 @@ class RecoveryApi {
         'evidence_ref',
         requestId: requestId,
       ),
-      actorId: WireJson.requiredUuid(raw, 'actor_id', requestId: requestId),
+      actorLabel:
+          WireJson.optionalString(raw, 'actor_label', requestId: requestId) ??
+          WireJson.requiredUuid(raw, 'actor_id', requestId: requestId),
       createdAtUtc: WireJson.requiredRfc3339(
         raw,
         'created_at',
@@ -386,6 +405,7 @@ class RecoveryApi {
   LifecyclePhaseView _toLifecyclePhase(
     Map<String, dynamic> raw, {
     required AppMode expectedMode,
+    required DataMode expectedDataMode,
     String? requestId,
   }) {
     final mode = WireJson.parseAppMode(
@@ -406,7 +426,8 @@ class RecoveryApi {
         requestId: requestId,
       ),
       mode: mode,
-      phase: DisasterLifecyclePhase.fromWire(
+      dataMode: expectedDataMode,
+      phase: DisasterPhase.fromWireStrict(
         WireJson.requiredString(raw, 'phase', requestId: requestId),
       ),
       authorityRef: WireJson.optionalString(
@@ -446,6 +467,7 @@ class RecoveryApi {
   OperationEvaluationView _toEvaluation(
     Map<String, dynamic> raw, {
     required AppMode expectedMode,
+    required DataMode expectedDataMode,
     String? requestId,
   }) {
     final mode = WireJson.parseAppMode(
@@ -504,6 +526,7 @@ class RecoveryApi {
         requestId: requestId,
       ),
       mode: mode,
+      dataMode: expectedDataMode,
       operationStatus: WireJson.requiredString(
         raw,
         'operation_status',
@@ -531,94 +554,92 @@ class RecoveryApi {
         'disclaimer',
         requestId: requestId,
       ),
-      metrics: EvaluationMetricsView(
-        initialTargetsCount: WireJson.requiredInt(
-          metricsRaw,
-          'initial_targets_count',
-          requestId: requestId,
-        ),
-        activeTargetsCount: WireJson.requiredInt(
-          metricsRaw,
-          'active_targets_count',
-          requestId: requestId,
-        ),
-        verifiedShelter: WireJson.requiredInt(
-          metricsRaw,
-          'verified_shelter',
-          requestId: requestId,
-        ),
-        verifiedAssembly: WireJson.requiredInt(
-          metricsRaw,
-          'verified_assembly',
-          requestId: requestId,
-        ),
-        verifiedDeparted: WireJson.requiredInt(
-          metricsRaw,
-          'verified_departed',
-          requestId: requestId,
-        ),
-        verifiedElsewhere: WireJson.requiredInt(
-          metricsRaw,
-          'verified_elsewhere',
-          requestId: requestId,
-        ),
-        verifiedCheckedOut: WireJson.requiredInt(
-          metricsRaw,
-          'verified_checked_out',
-          requestId: requestId,
-        ),
-        verifiedReturned: WireJson.requiredInt(
-          metricsRaw,
-          'verified_returned',
-          requestId: requestId,
-        ),
-        reportedUnverified: WireJson.requiredInt(
-          metricsRaw,
-          'reported_unverified',
-          requestId: requestId,
-        ),
-        unknown: WireJson.requiredInt(
-          metricsRaw,
-          'unknown',
-          requestId: requestId,
-        ),
-        conflicts: WireJson.requiredInt(
-          metricsRaw,
-          'conflicts',
-          requestId: requestId,
-        ),
-        unlistedVisitorsUnmatched: WireJson.optionalInt(
-          metricsRaw,
-          'unlisted_visitors_unmatched',
-          requestId: requestId,
-        ),
-        unmetNeedsOpen: WireJson.requiredInt(
-          metricsRaw,
-          'unmet_needs_open',
-          requestId: requestId,
-        ),
-        helpRequestsOpen: WireJson.requiredInt(
-          metricsRaw,
-          'help_requests_open',
-          requestId: requestId,
-        ),
-        recoveryCasesOpen: WireJson.requiredInt(
-          metricsRaw,
-          'recovery_cases_open',
-          requestId: requestId,
-        ),
-        recoveryCasesResolved: WireJson.requiredInt(
-          metricsRaw,
-          'recovery_cases_resolved',
-          requestId: requestId,
-        ),
-        recoveryCasesClosed: WireJson.requiredInt(
-          metricsRaw,
-          'recovery_cases_closed',
-          requestId: requestId,
-        ),
-        areaBreakdown: cells,
+      initialTargetsCount: WireJson.requiredInt(
+        metricsRaw,
+        'initial_targets_count',
+        requestId: requestId,
       ),
+      activeTargetsCount: WireJson.requiredInt(
+        metricsRaw,
+        'active_targets_count',
+        requestId: requestId,
+      ),
+      verifiedShelter: WireJson.requiredInt(
+        metricsRaw,
+        'verified_shelter',
+        requestId: requestId,
+      ),
+      verifiedAssembly: WireJson.requiredInt(
+        metricsRaw,
+        'verified_assembly',
+        requestId: requestId,
+      ),
+      verifiedDeparted: WireJson.requiredInt(
+        metricsRaw,
+        'verified_departed',
+        requestId: requestId,
+      ),
+      verifiedElsewhere: WireJson.requiredInt(
+        metricsRaw,
+        'verified_elsewhere',
+        requestId: requestId,
+      ),
+      verifiedCheckedOut: WireJson.requiredInt(
+        metricsRaw,
+        'verified_checked_out',
+        requestId: requestId,
+      ),
+      verifiedReturned: WireJson.requiredInt(
+        metricsRaw,
+        'verified_returned',
+        requestId: requestId,
+      ),
+      reportedUnverified: WireJson.requiredInt(
+        metricsRaw,
+        'reported_unverified',
+        requestId: requestId,
+      ),
+      unknown: WireJson.requiredInt(
+        metricsRaw,
+        'unknown',
+        requestId: requestId,
+      ),
+      conflicts: WireJson.requiredInt(
+        metricsRaw,
+        'conflicts',
+        requestId: requestId,
+      ),
+      unlistedVisitorsUnmatched: WireJson.optionalInt(
+        metricsRaw,
+        'unlisted_visitors_unmatched',
+        requestId: requestId,
+      ),
+      unmetNeedsOpen: WireJson.requiredInt(
+        metricsRaw,
+        'unmet_needs_open',
+        requestId: requestId,
+      ),
+      helpRequestsOpen: WireJson.requiredInt(
+        metricsRaw,
+        'help_requests_open',
+        requestId: requestId,
+      ),
+      recoveryCasesOpen: WireJson.requiredInt(
+        metricsRaw,
+        'recovery_cases_open',
+        requestId: requestId,
+      ),
+      recoveryCasesResolved: WireJson.requiredInt(
+        metricsRaw,
+        'recovery_cases_resolved',
+        requestId: requestId,
+      ),
+      recoveryCasesClosed: WireJson.requiredInt(
+        metricsRaw,
+        'recovery_cases_closed',
+        requestId: requestId,
+      ),
+      areaBreakdown: cells,
     );
   }
 }

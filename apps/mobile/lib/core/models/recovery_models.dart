@@ -1,17 +1,57 @@
 import '../errors/app_failure.dart';
 import 'session_models.dart';
 
-enum RecoveryCaseStatus {
-  open('OPEN'),
-  inProgress('IN_PROGRESS'),
-  waitingVerification('WAITING_VERIFICATION'),
-  resolved('RESOLVED'),
-  closed('CLOSED');
+/// Community disaster lifecycle phase managed exclusively with explicit official
+/// authority reference (FR39 / WBS 3.20 / WBS 3.21 / UI56). Never inferred
+/// automatically from MAGMA status or operation closure.
+enum DisasterPhase {
+  preparedness('PREPAREDNESS', 'Kesiapsiagaan'),
+  response('RESPONSE', 'Tanggap darurat'),
+  recovery('RECOVERY', 'Pemulihan');
 
-  const RecoveryCaseStatus(this.wireName);
+  const DisasterPhase(this.wireName, this.label);
+
   final String wireName;
+  final String label;
 
-  static RecoveryCaseStatus fromWire(String raw) {
+  static DisasterPhase fromWire(String value) => switch (value.toUpperCase()) {
+    'PREPAREDNESS' => DisasterPhase.preparedness,
+    'RESPONSE' => DisasterPhase.response,
+    'RECOVERY' => DisasterPhase.recovery,
+    _ => DisasterPhase.preparedness,
+  };
+
+  static DisasterPhase fromWireStrict(String raw) {
+    for (final value in values) {
+      if (value.wireName == raw) return value;
+    }
+    throw AppFailure.malformedPayload();
+  }
+}
+
+enum RecoveryCaseStatus {
+  open('OPEN', 'Terbuka'),
+  inProgress('IN_PROGRESS', 'Sedang ditindaklanjuti'),
+  waitingVerification('WAITING_VERIFICATION', 'Menunggu verifikasi'),
+  resolved('RESOLVED', 'Selesai ditindaklanjuti'),
+  closed('CLOSED', 'Ditutup');
+
+  const RecoveryCaseStatus(this.wireName, this.label);
+
+  final String wireName;
+  final String label;
+
+  static RecoveryCaseStatus fromWire(String value) =>
+      switch (value.toUpperCase()) {
+        'OPEN' => RecoveryCaseStatus.open,
+        'IN_PROGRESS' => RecoveryCaseStatus.inProgress,
+        'WAITING_VERIFICATION' => RecoveryCaseStatus.waitingVerification,
+        'RESOLVED' => RecoveryCaseStatus.resolved,
+        'CLOSED' => RecoveryCaseStatus.closed,
+        _ => RecoveryCaseStatus.open,
+      };
+
+  static RecoveryCaseStatus fromWireStrict(String raw) {
     for (final value in values) {
       if (value.wireName == raw) return value;
     }
@@ -20,112 +60,38 @@ enum RecoveryCaseStatus {
 }
 
 enum RecoveryCaseAction {
-  assign('ASSIGN'),
-  start('START'),
-  submitVerification('SUBMIT_VERIFICATION'),
-  resolve('RESOLVE'),
-  close('CLOSE'),
-  reopen('REOPEN');
+  assign('ASSIGN', 'Tugaskan petugas'),
+  start('START', 'Mulai tangani'),
+  submitVerification('SUBMIT_VERIFICATION', 'Ajukan verifikasi'),
+  resolve('RESOLVE', 'Selesaikan kasus'),
+  close('CLOSE', 'Tutup kasus'),
+  reopen('REOPEN', 'Buka ulang kasus');
 
-  const RecoveryCaseAction(this.wireName);
+  const RecoveryCaseAction(this.wireName, this.label);
+
   final String wireName;
-}
-
-enum DisasterLifecyclePhase {
-  preparedness('PREPAREDNESS'),
-  response('RESPONSE'),
-  recovery('RECOVERY');
-
-  const DisasterLifecyclePhase(this.wireName);
-  final String wireName;
-
-  static DisasterLifecyclePhase fromWire(String raw) {
-    for (final value in values) {
-      if (value.wireName == raw) return value;
-    }
-    throw AppFailure.malformedPayload();
-  }
-}
-
-class RecoveryCaseView {
-  const RecoveryCaseView({
-    required this.caseId,
-    required this.mode,
-    required this.sourceOperationId,
-    this.originalHelpId,
-    required this.subjectKind,
-    required this.subjectRef,
-    required this.category,
-    required this.status,
-    this.assigneeRef,
-    this.nextReviewAtUtc,
-    required this.version,
-    required this.createdAtUtc,
-    required this.updatedAtUtc,
-    this.hasPendingLocalAction = false,
-  });
-
-  final String caseId;
-  final AppMode mode;
-  final String sourceOperationId;
-  final String? originalHelpId;
-  final String subjectKind;
-  final String subjectRef;
-  final String category;
-  final RecoveryCaseStatus status;
-  final String? assigneeRef;
-  final DateTime? nextReviewAtUtc;
-  final int version;
-  final DateTime createdAtUtc;
-  final DateTime updatedAtUtc;
-  final bool hasPendingLocalAction;
-}
-
-class RecoveryCaseHistoryView {
-  const RecoveryCaseHistoryView({
-    required this.id,
-    required this.caseId,
-    required this.action,
-    this.oldStatus,
-    required this.newStatus,
-    this.oldVersion,
-    required this.newVersion,
-    required this.reason,
-    this.evidenceRef,
-    required this.actorId,
-    required this.createdAtUtc,
-  });
-
-  final String id;
-  final String caseId;
-  final String action;
-  final String? oldStatus;
-  final String newStatus;
-  final int? oldVersion;
-  final int newVersion;
-  final String reason;
-  final String? evidenceRef;
-  final String actorId;
-  final DateTime createdAtUtc;
+  final String label;
 }
 
 class LifecyclePhaseView {
   const LifecyclePhaseView({
     required this.communityId,
     required this.mode,
+    this.dataMode = DataMode.fixture,
     required this.phase,
+    required this.version,
     this.authorityRef,
     this.authoritySource,
     this.authorityIssuedAtUtc,
     this.operationId,
-    required this.version,
     this.updatedAtUtc,
-    required this.manualAuthorityOnly,
+    this.manualAuthorityOnly = true,
   });
 
   final String communityId;
   final AppMode mode;
-  final DisasterLifecyclePhase phase;
+  final DataMode dataMode;
+  final DisasterPhase phase;
   final String? authorityRef;
   final String? authoritySource;
   final DateTime? authorityIssuedAtUtc;
@@ -135,6 +101,84 @@ class LifecyclePhaseView {
   final bool manualAuthorityOnly;
 }
 
+class RecoveryCaseView {
+  const RecoveryCaseView({
+    required this.caseId,
+    required this.mode,
+    this.dataMode = DataMode.fixture,
+    required this.sourceOperationId,
+    required this.subjectKind,
+    required this.subjectRef,
+    this.subjectLabel = '',
+    required this.category,
+    required this.status,
+    required this.version,
+    required this.createdAtUtc,
+    required this.updatedAtUtc,
+    this.areaId,
+    this.originalHelpId,
+    this.assigneeMembershipId,
+    this.assigneeRef,
+    this.assigneeLabel,
+    this.assignedToMe = false,
+    this.nextReviewAtUtc,
+    this.evidenceRef,
+    this.isLocalPending = false,
+  });
+
+  final String caseId;
+  final AppMode mode;
+  final DataMode dataMode;
+  final String sourceOperationId;
+  final String? originalHelpId;
+  final String subjectKind;
+  final String subjectRef;
+  final String subjectLabel;
+  final String? areaId;
+  final String category;
+  final RecoveryCaseStatus status;
+  final String? assigneeMembershipId;
+  final String? assigneeRef;
+  final String? assigneeLabel;
+  final bool assignedToMe;
+  final DateTime? nextReviewAtUtc;
+  final int version;
+  final DateTime createdAtUtc;
+  final DateTime updatedAtUtc;
+  final String? evidenceRef;
+  final bool isLocalPending;
+}
+
+class RecoveryCaseHistoryEntry {
+  const RecoveryCaseHistoryEntry({
+    required this.id,
+    required this.caseId,
+    required this.action,
+    required this.newStatus,
+    required this.newVersion,
+    required this.reason,
+    required this.actorLabel,
+    required this.createdAtUtc,
+    this.oldStatus,
+    this.oldVersion,
+    this.evidenceRef,
+    this.isLocalPending = false,
+  });
+
+  final String id;
+  final String caseId;
+  final String action;
+  final RecoveryCaseStatus? oldStatus;
+  final RecoveryCaseStatus newStatus;
+  final int? oldVersion;
+  final int newVersion;
+  final String reason;
+  final String? evidenceRef;
+  final String actorLabel;
+  final DateTime createdAtUtc;
+  final bool isLocalPending;
+}
+
 class AreaEvaluationCellView {
   const AreaEvaluationCellView({
     required this.areaLabel,
@@ -142,7 +186,7 @@ class AreaEvaluationCellView {
     this.verifiedShelter,
     this.verifiedOther,
     this.unknown,
-    required this.suppressed,
+    this.suppressed = false,
   });
 
   final String areaLabel;
@@ -153,8 +197,15 @@ class AreaEvaluationCellView {
   final bool suppressed;
 }
 
-class EvaluationMetricsView {
-  const EvaluationMetricsView({
+class OperationEvaluationView {
+  const OperationEvaluationView({
+    required this.operationId,
+    required this.mode,
+    this.dataMode = DataMode.fixture,
+    required this.operationStatus,
+    required this.smallCellSuppressed,
+    required this.externalView,
+    required this.asOfUtc,
     required this.initialTargetsCount,
     required this.activeTargetsCount,
     required this.verifiedShelter,
@@ -166,15 +217,27 @@ class EvaluationMetricsView {
     required this.reportedUnverified,
     required this.unknown,
     required this.conflicts,
-    this.unlistedVisitorsUnmatched,
     required this.unmetNeedsOpen,
     required this.helpRequestsOpen,
     required this.recoveryCasesOpen,
     required this.recoveryCasesResolved,
     required this.recoveryCasesClosed,
     required this.areaBreakdown,
+    required this.disclaimer,
+    this.snapshotVersion,
+    this.notes,
+    this.unlistedVisitorsUnmatched,
   });
 
+  final String operationId;
+  final AppMode mode;
+  final DataMode dataMode;
+  final String operationStatus;
+  final int? snapshotVersion;
+  final bool smallCellSuppressed;
+  final bool externalView;
+  final String? notes;
+  final DateTime asOfUtc;
   final int initialTargetsCount;
   final int activeTargetsCount;
   final int verifiedShelter;
@@ -186,6 +249,8 @@ class EvaluationMetricsView {
   final int reportedUnverified;
   final int unknown;
   final int conflicts;
+
+  /// Null when caller is area-scoped (RT coordinator cannot infer village-wide unmatched visitors).
   final int? unlistedVisitorsUnmatched;
   final int unmetNeedsOpen;
   final int helpRequestsOpen;
@@ -193,47 +258,48 @@ class EvaluationMetricsView {
   final int recoveryCasesResolved;
   final int recoveryCasesClosed;
   final List<AreaEvaluationCellView> areaBreakdown;
+  final String disclaimer;
 }
 
-class OperationEvaluationView {
-  const OperationEvaluationView({
-    required this.operationId,
+class TransitionPhaseCommand {
+  const TransitionPhaseCommand({
+    this.idempotencyKey = '',
     required this.mode,
-    required this.operationStatus,
-    this.snapshotVersion,
-    required this.smallCellSuppressed,
-    required this.externalView,
-    this.notes,
-    required this.asOfUtc,
-    required this.metrics,
-    required this.disclaimer,
+    required this.phase,
+    required this.authorityRef,
+    required this.authoritySource,
+    required this.authorityIssuedAtUtc,
+    required this.reason,
+    this.expectedVersion,
+    this.operationId,
   });
 
-  final String operationId;
+  final String idempotencyKey;
   final AppMode mode;
-  final String operationStatus;
-  final int? snapshotVersion;
-  final bool smallCellSuppressed;
-  final bool externalView;
-  final String? notes;
-  final DateTime asOfUtc;
-  final EvaluationMetricsView metrics;
-  final String disclaimer;
+  final int? expectedVersion;
+  final DisasterPhase phase;
+  final String authorityRef;
+  final String authoritySource;
+  final DateTime authorityIssuedAtUtc;
+  final String? operationId;
+  final String reason;
 }
 
 class CreateRecoveryCaseCommand {
   const CreateRecoveryCaseCommand({
+    this.idempotencyKey = '',
     required this.mode,
     required this.sourceOperationId,
-    this.originalHelpId,
     required this.subjectKind,
     required this.subjectId,
     required this.category,
+    this.originalHelpId,
     this.authorityRef,
     this.nextReviewAtUtc,
     this.reason,
   });
 
+  final String idempotencyKey;
   final AppMode mode;
   final String sourceOperationId;
   final String? originalHelpId;
@@ -247,46 +313,26 @@ class CreateRecoveryCaseCommand {
 
 class RecoveryCaseActionCommand {
   const RecoveryCaseActionCommand({
-    required this.mode,
+    this.idempotencyKey = '',
     required this.caseId,
+    required this.mode,
     required this.expectedVersion,
     required this.action,
-    this.assigneeMembershipId,
     required this.reason,
+    this.assigneeMembershipId,
     this.evidenceRef,
     this.nextReviewAtUtc,
   });
 
-  final AppMode mode;
   final String caseId;
+  final String idempotencyKey;
+  final AppMode mode;
   final int expectedVersion;
   final RecoveryCaseAction action;
   final String? assigneeMembershipId;
   final String reason;
   final String? evidenceRef;
   final DateTime? nextReviewAtUtc;
-}
-
-class TransitionLifecyclePhaseCommand {
-  const TransitionLifecyclePhaseCommand({
-    required this.mode,
-    this.expectedVersion,
-    required this.phase,
-    required this.authorityRef,
-    required this.authoritySource,
-    required this.authorityIssuedAtUtc,
-    this.operationId,
-    required this.reason,
-  });
-
-  final AppMode mode;
-  final int? expectedVersion;
-  final DisasterLifecyclePhase phase;
-  final String authorityRef;
-  final String authoritySource;
-  final DateTime authorityIssuedAtUtc;
-  final String? operationId;
-  final String reason;
 }
 
 class CreateOperationEvaluationCommand {

@@ -291,13 +291,27 @@ async fn blocker2_live_config_and_ready_fail_closed_until_gates_verified() {
         .expect("ready resp");
     assert_eq!(resp_fix.status(), StatusCode::OK);
 
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = decode('00', 'hex') WHERE version = 10")
+        .execute(&db.pool)
+        .await
+        .expect("change fixture checksum");
+    let resp_mismatch = fixture_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .expect("ready req"),
+        )
+        .await
+        .expect("ready resp");
+    assert_eq!(resp_mismatch.status(), StatusCode::SERVICE_UNAVAILABLE);
+
     // /ready returns 503 if any expected migration version is missing.
-    sqlx::query(
-        "DELETE FROM _sqlx_migrations WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
-    )
-    .execute(&db.pool)
-    .await
-    .expect("delete latest migration record");
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 10")
+        .execute(&db.pool)
+        .await
+        .expect("delete latest migration record");
     let resp_incomplete = fixture_app
         .oneshot(
             Request::builder()

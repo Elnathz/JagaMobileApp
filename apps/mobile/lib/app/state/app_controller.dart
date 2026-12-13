@@ -84,6 +84,29 @@ class AppController extends ChangeNotifier {
   StreamSubscription<List<HandoverRecordView>>? _handoverSub;
   AppMode? _boundHandoverMode;
 
+  LifecyclePhaseView? _lifecyclePhase;
+  List<RecoveryCaseView> _recoveryCases = const <RecoveryCaseView>[];
+  OperationEvaluationView? _operationEvaluation;
+  bool _externalEvaluationPreview = false;
+  StreamSubscription<LifecyclePhaseView?>? _phaseSub;
+  StreamSubscription<List<RecoveryCaseView>>? _recoveryCasesSub;
+  StreamSubscription<OperationEvaluationView?>? _evaluationSub;
+  AppMode? _boundRecoveryMode;
+  bool? _boundExternalEvaluation;
+
+  List<ReviewCaseView> _reviews = const <ReviewCaseView>[];
+  List<VisitorView> _visitors = const <VisitorView>[];
+  List<FollowupCaseView> _followups = const <FollowupCaseView>[];
+  List<ContingencyJournalView> _contingencyJournals =
+      const <ContingencyJournalView>[];
+  StreamSubscription<List<ReviewCaseView>>? _reviewsSub;
+  StreamSubscription<List<VisitorView>>? _visitorsSub;
+  StreamSubscription<List<FollowupCaseView>>? _followupsSub;
+  StreamSubscription<List<ContingencyJournalView>>? _contingencySub;
+  String? _boundGovernanceKey;
+  StreamSubscription<List<EventLocalReceipt>>? _outboxReceiptsSub;
+  String? _boundOutboxReceiptsKey;
+
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
   ReportVersionView? _latestReport;
@@ -129,6 +152,12 @@ class AppController extends ChangeNotifier {
   final List<RoadReportView> _roadReportDrafts = <RoadReportView>[];
   String? _loadedRoadDraftNamespace;
   int _roadDraftLoadEpoch = 0;
+  CorridorRouteView? _activeRoute;
+  bool _routeInvalidated = false;
+  bool _isCalculatingRoute = false;
+  String? _lastRouteStartNodeId;
+  String? _lastRouteDestinationSiteId;
+  RoadTravelProfile _lastRouteProfile = RoadTravelProfile.walk;
   bool _disposed = false;
   StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
   StreamSubscription<List<RoadReportView>>? _roadReportsSub;
@@ -188,10 +217,103 @@ class AppController extends ChangeNotifier {
   List<EventLocalReceipt> get recentReceipts =>
       List<EventLocalReceipt>.unmodifiable(_recentReceipts);
 
+  bool get canExportQr =>
+      !isPrivateScopeLocked &&
+      _session.isAuthenticated &&
+      _session.role != UserRole.warga &&
+      _session.role != UserRole.guest;
+
+  bool get canImportQr =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko);
+
+  List<EventLocalReceipt> get exportableOutboxReceipts => _recentReceipts
+      .where(
+        (r) =>
+            r.status == OutboxStatus.pending ||
+            r.status == OutboxStatus.relayed,
+      )
+      .toList(growable: false);
+
   bool get supportsRoadReports => repository.supportsRoadReports;
   RoadGraphSnapshotView? get roadGraph => _roadGraph;
   List<RoadReportView> get roadReports => _roadReports;
+  CorridorRouteView? get activeRoute => _activeRoute;
+  bool get routeInvalidated => _routeInvalidated;
+  bool get isCalculatingRoute => _isCalculatingRoute;
+  bool get hasDisplayableRoute {
+    final route = _activeRoute;
+    final graph = _roadGraph;
+    if (route == null || graph == null || _routeInvalidated) return false;
+    return route.canDisplayPolylineFor(graph);
+  }
+
   String? get lastFailureCode => _lastFailureCode;
+
+  bool get supportsRecoveryLifecycle => repository.supportsRecoveryLifecycle;
+  LifecyclePhaseView? get lifecyclePhase => _lifecyclePhase;
+  List<RecoveryCaseView> get recoveryCases => _recoveryCases;
+  OperationEvaluationView? get operationEvaluation => _operationEvaluation;
+  bool get externalEvaluationPreview => _externalEvaluationPreview;
+  bool get canTransitionLifecyclePhase =>
+      !isPrivateScopeLocked &&
+      _session.role == UserRole.koordinatorDesa &&
+      _session.areaId == null;
+  bool get canManageRecoveryCases =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.capabilities.contains('manage_recovery'));
+  bool get canCreateEvaluationSnapshot =>
+      !isPrivateScopeLocked &&
+      ((_session.role == UserRole.koordinatorDesa && _session.areaId == null) ||
+          _session.capabilities.contains('manage_operation') ||
+          _session.capabilities.contains('manage_recovery'));
+
+  bool get supportsGovernance => repository.supportsGovernance;
+  bool get canManageGovernance =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt);
+  bool get canMatchVisitors =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko);
+  bool get canRecordContingencyObservation =>
+      !isPrivateScopeLocked &&
+      _session.isAuthenticated &&
+      _session.role != UserRole.warga &&
+      _session.role != UserRole.guest;
+  List<ReviewCaseView> get scopedReviews =>
+      List<ReviewCaseView>.unmodifiable(_reviews);
+  List<VisitorView> get scopedVisitors =>
+      List<VisitorView>.unmodifiable(_visitors);
+  List<FollowupCaseView> get scopedFollowups =>
+      List<FollowupCaseView>.unmodifiable(_followups);
+  List<ContingencyJournalView> get scopedContingencyJournals =>
+      List<ContingencyJournalView>.unmodifiable(_contingencyJournals);
+  int get openGovernanceActionCount {
+    final openReviews = canManageGovernance
+        ? _reviews.where((r) => r.status.toUpperCase() == 'OPEN').length
+        : 0;
+    final pendingVisitors = canMatchVisitors
+        ? _visitors
+              .where((v) => v.status.toUpperCase() == 'PENDING_MATCH')
+              .length
+        : 0;
+    final openFollowups = _followups
+        .where((f) => f.status.toUpperCase() == 'OPEN')
+        .length;
+    final provisionalJournals = canManageGovernance
+        ? _contingencyJournals
+              .where((j) => j.status.toUpperCase() == 'PROVISIONAL')
+              .length
+        : 0;
+    return openReviews + pendingVisitors + openFollowups + provisionalJournals;
+  }
 
   String? get _validatedRoadDraftNamespace {
     if (!repository.supportsRoadReports) return null;
@@ -394,6 +516,9 @@ class AppController extends ChangeNotifier {
       }
       _rebindRoadStreamsIfNeeded();
       _rebindHandoverStreamIfNeeded();
+      _rebindRecoveryStreamsIfNeeded();
+      _rebindGovernanceStreamsIfNeeded();
+      _rebindOutboxReceiptsStreamIfNeeded();
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -425,17 +550,27 @@ class AppController extends ChangeNotifier {
     listen(repository.watchInbox(), (value) => _inbox = value);
     _rebindRoadStreamsIfNeeded();
     _rebindHandoverStreamIfNeeded();
+    _rebindRecoveryStreamsIfNeeded();
+    _rebindGovernanceStreamsIfNeeded();
+    _rebindOutboxReceiptsStreamIfNeeded();
   }
 
   void _rebindRoadStreamsIfNeeded() {
     final targetMode = activeAppMode;
     if (_boundRoadMode == targetMode) return;
     _boundRoadMode = targetMode;
+    _activeRoute = null;
+    _routeInvalidated = false;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
     _roadGraphSub = repository.watchRoadGraph(targetMode).listen((value) {
       if (_boundRoadMode == targetMode) {
         _roadGraph = value;
+        final route = _activeRoute;
+        if (route != null &&
+            (value == null || !route.canDisplayPolylineFor(value))) {
+          _routeInvalidated = true;
+        }
         notifyListeners();
       }
     });
@@ -460,12 +595,143 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  void _rebindRecoveryStreamsIfNeeded() {
+    final targetMode = activeAppMode;
+    final targetExt = _externalEvaluationPreview;
+    if (_boundRecoveryMode == targetMode &&
+        _boundExternalEvaluation == targetExt) {
+      return;
+    }
+    _boundRecoveryMode = targetMode;
+    _boundExternalEvaluation = targetExt;
+    _phaseSub?.cancel();
+    _recoveryCasesSub?.cancel();
+    _evaluationSub?.cancel();
+    _phaseSub = repository.watchLifecyclePhase(targetMode).listen((value) {
+      if (_boundRecoveryMode == targetMode) {
+        _lifecyclePhase = value;
+        notifyListeners();
+      }
+    });
+    _recoveryCasesSub = repository.watchRecoveryCases(targetMode).listen((
+      value,
+    ) {
+      if (_boundRecoveryMode == targetMode) {
+        _recoveryCases = value;
+        notifyListeners();
+      }
+    });
+    _evaluationSub = repository
+        .watchOperationEvaluation(targetMode, externalView: targetExt)
+        .listen((value) {
+          if (_boundRecoveryMode == targetMode &&
+              _boundExternalEvaluation == targetExt) {
+            _operationEvaluation = value;
+            notifyListeners();
+          }
+        });
+  }
+
+  void setExternalEvaluationPreview(bool enabled) {
+    if (_externalEvaluationPreview == enabled) return;
+    _externalEvaluationPreview = enabled;
+    _rebindRecoveryStreamsIfNeeded();
+    notifyListeners();
+  }
+
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+  ) => repository.watchRecoveryCaseHistory(caseId, activeAppMode);
+
+  void _rebindGovernanceStreamsIfNeeded() {
+    if (!repository.supportsGovernance) return;
+    final targetMode = activeAppMode;
+    final nextKey = _session.isAuthenticated
+        ? '${_session.accountId ?? ''}:${_session.role.name}:${targetMode.name}'
+        : 'anon:${targetMode.name}';
+    if (_boundGovernanceKey == nextKey) return;
+    _boundGovernanceKey = nextKey;
+    _reviewsSub?.cancel();
+    _visitorsSub?.cancel();
+    _followupsSub?.cancel();
+    _contingencySub?.cancel();
+    _reviews = const <ReviewCaseView>[];
+    _visitors = const <VisitorView>[];
+    _followups = const <FollowupCaseView>[];
+    _contingencyJournals = const <ContingencyJournalView>[];
+    if (!_session.isAuthenticated || _session.role == UserRole.warga) {
+      return;
+    }
+    _reviewsSub = repository.watchReviews(targetMode).listen((value) {
+      if (_boundGovernanceKey == nextKey) {
+        _reviews = value;
+        notifyListeners();
+      }
+    });
+    _visitorsSub = repository.watchVisitors(targetMode).listen((value) {
+      if (_boundGovernanceKey == nextKey) {
+        _visitors = value;
+        notifyListeners();
+      }
+    });
+    _followupsSub = repository.watchFollowups(targetMode).listen((value) {
+      if (_boundGovernanceKey == nextKey) {
+        _followups = value;
+        notifyListeners();
+      }
+    });
+    _contingencySub = repository.watchContingencyJournals(targetMode).listen((
+      value,
+    ) {
+      if (_boundGovernanceKey == nextKey) {
+        _contingencyJournals = value;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _rebindOutboxReceiptsStreamIfNeeded() {
+    final targetMode = activeAppMode;
+    final nextKey = _session.isAuthenticated && !isPrivateScopeLocked
+        ? '${_session.accountId ?? ''}:${_session.dataMode.wireName}:${targetMode.name}'
+        : 'locked:${targetMode.name}';
+    if (_boundOutboxReceiptsKey == nextKey) return;
+    _boundOutboxReceiptsKey = nextKey;
+    _outboxReceiptsSub?.cancel();
+    if (!_session.isAuthenticated || isPrivateScopeLocked) {
+      _recentReceipts.clear();
+      return;
+    }
+    _outboxReceiptsSub = repository.watchOutboxReceipts(targetMode).listen((
+      value,
+    ) {
+      if (_boundOutboxReceiptsKey == nextKey) {
+        _recentReceipts
+          ..clear()
+          ..addAll(value);
+        notifyListeners();
+      }
+    });
+  }
+
+  void _upsertRecentReceipt(EventLocalReceipt receipt) {
+    final idx = _recentReceipts.indexWhere((r) => r.eventId == receipt.eventId);
+    if (idx >= 0) {
+      _recentReceipts[idx] = receipt;
+    } else {
+      _recentReceipts.insert(0, receipt);
+    }
+  }
+
   void enterGuestMode() {
     _inGuestView = true;
     _isDrillMode = false;
     _lastError = null;
     _rebindRoadStreamsIfNeeded();
     _rebindHandoverStreamIfNeeded();
+    _rebindRecoveryStreamsIfNeeded();
+    _rebindGovernanceStreamsIfNeeded();
+    _rebindOutboxReceiptsStreamIfNeeded();
     notifyListeners();
   }
 
@@ -516,7 +782,11 @@ class AppController extends ChangeNotifier {
           _lastSyncResult = null;
           _roadReportDrafts.clear();
           _loadedRoadDraftNamespace = null;
+          _activeRoute = null;
+          _routeInvalidated = false;
           _isBusy = false;
+          _rebindGovernanceStreamsIfNeeded();
+          _rebindOutboxReceiptsStreamIfNeeded();
           notifyListeners();
           await _syncRoadDraftsForActiveNamespace(force: true);
           return true;
@@ -606,6 +876,14 @@ class AppController extends ChangeNotifier {
           _roadDraftLoadEpoch++;
           _loadedRoadDraftNamespace = null;
           _roadReportDrafts.clear();
+          _activeRoute = null;
+          _routeInvalidated = false;
+          _reviews = const <ReviewCaseView>[];
+          _visitors = const <VisitorView>[];
+          _followups = const <FollowupCaseView>[];
+          _contingencyJournals = const <ContingencyJournalView>[];
+          _boundGovernanceKey = null;
+          _boundOutboxReceiptsKey = null;
           return true;
         case AppError<void>(failure: final failure):
           _lastError = failure.userMessage;
@@ -696,6 +974,9 @@ class AppController extends ChangeNotifier {
       _loadedRoadDraftNamespace = null;
       _rebindRoadStreamsIfNeeded();
       _rebindHandoverStreamIfNeeded();
+      _rebindRecoveryStreamsIfNeeded();
+      _rebindGovernanceStreamsIfNeeded();
+      _rebindOutboxReceiptsStreamIfNeeded();
       unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       notifyListeners();
     }
@@ -850,7 +1131,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -889,7 +1170,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -921,7 +1202,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -957,7 +1238,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1019,7 +1300,7 @@ class AppController extends ChangeNotifier {
         );
         switch (result) {
           case AppSuccess<EventLocalReceipt>(data: final receipt):
-            _recentReceipts.insert(0, receipt);
+            _upsertRecentReceipt(receipt);
             recorded++;
           case AppError<EventLocalReceipt>(failure: final failure):
             _lastError = failure.userMessage;
@@ -1676,7 +1957,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return receipt;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -2259,12 +2540,721 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.20 / UI56: Manual disaster lifecycle phase transition requiring
+  /// an official authority reference (Koordinator Desa only).
+  Future<LifecyclePhaseView?> transitionLifecyclePhase({
+    required DisasterPhase phase,
+    required String authorityRef,
+    required String authoritySource,
+    required String reason,
+    DateTime? authorityIssuedAtUtc,
+  }) async {
+    final cleanRef = authorityRef.trim();
+    final cleanSource = authoritySource.trim();
+    final cleanReason = reason.trim();
+    if (cleanRef.isEmpty || cleanSource.isEmpty || cleanReason.isEmpty) {
+      _lastError =
+          'Nomor rujukan otoritas, sumber resmi, dan alasan peralihan wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final mode = activeAppMode;
+    final expectedVer = _lifecyclePhase?.mode == mode
+        ? _lifecyclePhase?.version
+        : null;
+    final logicalKey =
+        'phase:${_session.accountId ?? ''}:${mode.wireName}:${phase.wireName}:$expectedVer:$cleanRef:$cleanReason';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.transitionLifecyclePhase(
+        TransitionPhaseCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          expectedVersion: expectedVer,
+          phase: phase,
+          authorityRef: cleanRef,
+          authoritySource: cleanSource,
+          authorityIssuedAtUtc: (authorityIssuedAtUtc ?? DateTime.now())
+              .toUtc(),
+          operationId: _activeOperation?.id,
+          reason: cleanReason,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<LifecyclePhaseView>(data: final saved):
+          _pendingAdminKeys.remove(logicalKey);
+          return saved;
+        case AppError<LifecyclePhaseView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Peralihan fase bencana gagal disimpan.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.20 / UI58: Opens an idempotent carry-over or new recovery case.
+  Future<RecoveryCaseView?> createRecoveryCase({
+    required String sourceOperationId,
+    required String subjectKind,
+    required String subjectId,
+    required String category,
+    String? originalHelpId,
+    String? authorityRef,
+    DateTime? nextReviewAtUtc,
+    String? reason,
+  }) async {
+    final cleanCategory = category.trim();
+    if (cleanCategory.isEmpty) {
+      _lastError = 'Kategori kasus pemulihan wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final mode = activeAppMode;
+    final logicalKey =
+        'recovery_create:${_session.accountId ?? ''}:${mode.wireName}:$sourceOperationId:${originalHelpId ?? '$subjectKind:$subjectId:$cleanCategory'}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.createRecoveryCase(
+        CreateRecoveryCaseCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          sourceOperationId: sourceOperationId,
+          originalHelpId: originalHelpId,
+          subjectKind: subjectKind,
+          subjectId: subjectId,
+          category: cleanCategory,
+          authorityRef: authorityRef,
+          nextReviewAtUtc: nextReviewAtUtc,
+          reason: reason,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<RecoveryCaseView>(data: final created):
+          _pendingAdminKeys.remove(logicalKey);
+          return created;
+        case AppError<RecoveryCaseView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Kasus pemulihan gagal dibuka.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.20 / UI59: Executes CAS recovery case action with mandatory reason
+  /// and UUID v4 opaque evidence reference (required on RESOLVE).
+  Future<RecoveryCaseView?> actOnRecoveryCase({
+    required RecoveryCaseView item,
+    required RecoveryCaseAction action,
+    required String reason,
+    String? assigneeMembershipId,
+    String? evidenceRef,
+    DateTime? nextReviewAtUtc,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      _lastError = 'Alasan tindak lanjut wajib diisi (1-240 huruf).';
+      notifyListeners();
+      return null;
+    }
+    final cleanEvidence = evidenceRef?.trim();
+    if (action == RecoveryCaseAction.resolve &&
+        (cleanEvidence == null || cleanEvidence.isEmpty)) {
+      _lastError =
+          'Kode rujukan bukti wajib diisi sebelum menyelesaikan kasus pemulihan.';
+      notifyListeners();
+      return null;
+    }
+    final mode = activeAppMode;
+    final logicalKey =
+        'recovery_act:${_session.accountId ?? ''}:${mode.wireName}:${item.caseId}:v${item.version}:${action.wireName}:$cleanReason:${assigneeMembershipId ?? ''}:${cleanEvidence ?? ''}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.actOnRecoveryCase(
+        RecoveryCaseActionCommand(
+          caseId: item.caseId,
+          idempotencyKey: idemKey,
+          mode: mode,
+          expectedVersion: item.version,
+          action: action,
+          assigneeMembershipId: assigneeMembershipId,
+          reason: cleanReason,
+          evidenceRef: cleanEvidence?.isEmpty == true ? null : cleanEvidence,
+          nextReviewAtUtc: nextReviewAtUtc,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<RecoveryCaseView>(data: final updated):
+          _pendingAdminKeys.remove(logicalKey);
+          return updated;
+        case AppError<RecoveryCaseView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Pembaruan kasus pemulihan gagal diproses.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.20 / UI60: Persists an immutable authoritative evaluation snapshot.
+  Future<OperationEvaluationView?> createEvaluationSnapshot({
+    String? notes,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.createEvaluationSnapshot(
+        mode: activeAppMode,
+        notes: notes,
+        externalView: _externalEvaluationPreview,
+      );
+      switch (result) {
+        case AppSuccess<OperationEvaluationView>(data: final saved):
+          return saved;
+        case AppError<OperationEvaluationView>(failure: final failure):
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Snapshot evaluasi operasi gagal disimpan.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.18 / UI51–52, UI55: Calculates a directed corridor route along the
+  /// published authorized graph for [profile] without inventing GPS connectors.
+  Future<CorridorRouteView?> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+  }) async {
+    if (startNodeId.trim().isEmpty || destinationSiteId.trim().isEmpty) {
+      _lastError = 'Pilih titik awal dan posko tujuan koridor terlebih dahulu.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isCalculatingRoute = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    _lastRouteStartNodeId = startNodeId;
+    _lastRouteDestinationSiteId = destinationSiteId;
+    _lastRouteProfile = profile;
+    notifyListeners();
+    try {
+      final result = await repository.calculateCorridorRoute(
+        startNodeId: startNodeId,
+        destinationSiteId: destinationSiteId,
+        profile: profile,
+        mode: activeAppMode,
+      );
+      switch (result) {
+        case AppSuccess<CorridorRouteView>(data: final route):
+          _activeRoute = route;
+          if (route.status == CorridorRouteStatus.staleGraph ||
+              route.status == CorridorRouteStatus.destinationUnavailable) {
+            _routeInvalidated = true;
+          } else {
+            _routeInvalidated = false;
+          }
+          return route;
+        case AppError<CorridorRouteView>(failure: final failure):
+          if (_activeRoute != null) _routeInvalidated = true;
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (_activeRoute != null) _routeInvalidated = true;
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      if (_activeRoute != null) _routeInvalidated = true;
+      _lastError = 'Perhitungan rute koridor gagal diproses.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isCalculatingRoute = false;
+      notifyListeners();
+    }
+  }
+
+  Future<CorridorRouteView?> recomputeActiveRoute() {
+    final route = _activeRoute;
+    final startId = route?.startNodeId ?? _lastRouteStartNodeId;
+    final destId = route?.destinationSiteId ?? _lastRouteDestinationSiteId;
+    final profile = route?.profile ?? _lastRouteProfile;
+    if (startId == null || destId == null) {
+      _lastError = 'Belum ada asal dan tujuan rute untuk dihitung ulang.';
+      notifyListeners();
+      return Future<CorridorRouteView?>.value(null);
+    }
+    return calculateCorridorRoute(
+      startNodeId: startId,
+      destinationSiteId: destId,
+      profile: profile,
+    );
+  }
+
+  void clearActiveRoute() {
+    if (_activeRoute == null && !_routeInvalidated) return;
+    _activeRoute = null;
+    _routeInvalidated = false;
+    notifyListeners();
+  }
+
+  /// WBS 3.13 (`UI43`): Resolves a review conflict case online with explicit
+  /// disposition and reason, without auto-merging or losing history.
+  Future<ReviewCaseView?> resolveReviewCase({
+    required ReviewCaseView review,
+    required String disposition,
+    required String reason,
+    String? selectedEvidenceId,
+  }) async {
+    if (!canManageGovernance) {
+      _lastError = 'Hanya koordinator yang dapat menyelesaikan tinjauan kasus.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final cleanReason = reason.trim();
+    if (disposition.trim().isEmpty || cleanReason.isEmpty) {
+      _lastError = 'Pilih keputusan dan isi alasan tinjauan terlebih dahulu.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.resolveReview(
+        ResolveReviewCommand(
+          reviewId: review.id,
+          disposition: disposition.trim(),
+          reason: cleanReason,
+          selectedEvidenceIds: selectedEvidenceId == null
+              ? const <String>[]
+              : <String>[selectedEvidenceId],
+          operationId: _activeOperation?.id,
+          version: review.version,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<ReviewCaseView>(data: final updated):
+          return updated;
+        case AppError<ReviewCaseView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Penyelesaian tinjauan kasus gagal diproses.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.13 (`UI43`): Matches or marks a posko visitor explicitly without
+  /// automatic merging into resident denominators.
+  Future<VisitorMatchResult?> matchVisitor({
+    required VisitorView visitor,
+    required VisitorMatchDecision decision,
+    String? residentId,
+    required String reason,
+  }) async {
+    if (!canMatchVisitors) {
+      _lastError = 'Peran Anda tidak berwenang mencocokkan pengunjung posko.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty ||
+        (decision == VisitorMatchDecision.match &&
+            (residentId == null || residentId.trim().isEmpty))) {
+      _lastError = decision == VisitorMatchDecision.match
+          ? 'Pilih warga terdaftar dan isi alasan pencocokan terlebih dahulu.'
+          : 'Isi alasan pencatatan pengunjung terlebih dahulu.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.matchVisitor(
+        MatchVisitorCommand(
+          visitorId: visitor.id,
+          decision: decision,
+          residentId: decision == VisitorMatchDecision.match
+              ? residentId
+              : null,
+          reason: cleanReason,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<VisitorMatchResult>(data: final matched):
+          return matched;
+        case AppError<VisitorMatchResult>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Pencocokan pengunjung posko gagal diproses.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.13 (`UI44`): Records a provisional contingency observation offline
+  /// into the local outbox without activating a formal operation automatically.
+  Future<EventLocalReceipt?> recordContingencyObservation({
+    required String authorityRef,
+    required SubjectKind subjectKind,
+    required String subjectId,
+    required String observedStatusCode,
+    String? siteId,
+    String? journalId,
+  }) async {
+    if (!canRecordContingencyObservation) {
+      _lastError =
+          'Peran ini tidak dapat mencatat observasi darurat sementara.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final cleanRef = authorityRef.trim();
+    final cleanCode = observedStatusCode.trim();
+    if (cleanRef.isEmpty ||
+        cleanRef.length > 64 ||
+        cleanCode.isEmpty ||
+        cleanCode.length > 32 ||
+        subjectId.trim().isEmpty) {
+      _lastError =
+          'Lengkapi rujukan otoritas, subjek, dan kondisi sementara terlebih dahulu.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueContingencyObservation(
+        ContingencyObservationCommand(
+          journalId: (journalId != null && journalId.trim().isNotEmpty)
+              ? journalId.trim()
+              : _roadUuid.v4(),
+          authorityRef: cleanRef,
+          subjectKind: subjectKind,
+          subjectId: subjectId.trim(),
+          observedStatusCode: cleanCode,
+          siteId: siteId,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _upsertRecentReceipt(receipt);
+          return receipt;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan catatan darurat sementara ke perangkat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.13 (`UI44`): Maps a provisional contingency journal to an active
+  /// operation online with explicit coordinator approval and reason.
+  Future<ContingencyJournalView?> mapContingencyJournal({
+    required ContingencyJournalView journal,
+    required String operationId,
+    required String reason,
+  }) async {
+    if (!canManageGovernance) {
+      _lastError =
+          'Hanya koordinator yang dapat memetakan jurnal kontingensi ke operasi.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final cleanReason = reason.trim();
+    if (operationId.trim().isEmpty || cleanReason.isEmpty) {
+      _lastError = 'Pilih operasi aktif dan isi alasan pemetaan.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.mapContingencyJournal(
+        MapContingencyCommand(
+          journalId: journal.id,
+          operationId: operationId,
+          reason: cleanReason,
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<ContingencyJournalView>(data: final updated):
+          return updated;
+        case AppError<ContingencyJournalView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Pemetaan jurnal kontingensi gagal diproses.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.07 (`UI17`): Exports a locally queued event as a signed JAGA2 QR
+  /// envelope without clearing it from the outbox or claiming server receipt.
+  Future<String?> exportOutboxEventQr(String eventId) async {
+    if (!canExportQr) {
+      _lastError =
+          'Ekspor QR tidak tersedia saat akses terkunci atau peran tidak berwenang.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.exportQr(eventId);
+      switch (result) {
+        case AppSuccess<String>(data: final envelope):
+          return envelope;
+        case AppError<String>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyiapkan kode QR catatan lokal.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.07 (`UI24`): Inspects a scanned or pasted JAGA2 QR envelope
+  /// locally (signature & duplicate status) without importing yet.
+  Future<QrPreview?> inspectRelayedQr(String rawEnvelope) async {
+    if (!canImportQr) {
+      _lastError =
+          'Pemindaian estafet QR hanya tersedia untuk Petugas Posko dan Koordinator.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.inspectQr(rawEnvelope.trim());
+      switch (result) {
+        case AppSuccess<QrPreview>(data: final preview):
+          return preview;
+        case AppError<QrPreview>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Kode QR tidak dapat diperiksa.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.07 (`UI24`): Imports a locally verified peer JAGA2 QR envelope
+  /// into the local relay outbox queue without asserting server acceptance.
+  Future<RelayReceipt?> importRelayedQr(QrPreview preview) async {
+    if (!canImportQr) {
+      _lastError =
+          'Penerimaan estafet QR hanya tersedia untuk Petugas Posko dan Koordinator.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.importQr(preview);
+      switch (result) {
+        case AppSuccess<RelayReceipt>(data: final receipt):
+          return receipt;
+        case AppError<RelayReceipt>(failure: final failure):
+          _lastError = failure.code == 'QR_VERIFICATION_UNAVAILABLE'
+              ? 'Verifikasi tanda tangan perangkat untuk impor QR belum aktif pada mode latihan ini.'
+              : failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.code == 'QR_VERIFICATION_UNAVAILABLE'
+          ? 'Verifikasi tanda tangan perangkat untuk impor QR belum aktif pada mode latihan ini.'
+          : failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan catatan estafet QR ke perangkat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
     _handoverSub?.cancel();
+    _phaseSub?.cancel();
+    _recoveryCasesSub?.cancel();
+    _evaluationSub?.cancel();
+    _reviewsSub?.cancel();
+    _visitorsSub?.cancel();
+    _followupsSub?.cancel();
+    _contingencySub?.cancel();
+    _outboxReceiptsSub?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }

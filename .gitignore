@@ -7,6 +7,8 @@
 **/.env
 **/.env.*
 !**/.env.example
+infra/env/*.env
+infra/env/.jaga-state/
 
 # Keys, certificates, signing keystores & restricted data
 *.pem

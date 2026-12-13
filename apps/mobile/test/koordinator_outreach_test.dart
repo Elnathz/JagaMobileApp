@@ -35,48 +35,6 @@ class _RecordingRepo implements JagaRepository {
   bool get supportsHandovers => inner.supportsHandovers;
 
   @override
-  bool get supportsRecovery => inner.supportsRecovery;
-
-  @override
-  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
-      inner.watchRecoveryCases(mode);
-
-  @override
-  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
-    CreateRecoveryCaseCommand command,
-  ) => inner.createRecoveryCase(command);
-
-  @override
-  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
-    RecoveryCaseActionCommand command,
-  ) => inner.actOnRecoveryCase(command);
-
-  @override
-  Future<AppResult<List<RecoveryCaseHistoryView>>> fetchRecoveryCaseHistory(
-    String caseId,
-  ) => inner.fetchRecoveryCaseHistory(caseId);
-
-  @override
-  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) =>
-      inner.watchLifecyclePhase(mode);
-
-  @override
-  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
-    TransitionLifecyclePhaseCommand command,
-  ) => inner.transitionLifecyclePhase(command);
-
-  @override
-  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
-    String operationId, {
-    bool external = false,
-  }) => inner.fetchOperationEvaluation(operationId, external: external);
-
-  @override
-  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
-    CreateOperationEvaluationCommand command,
-  ) => inner.createOperationEvaluation(command);
-
-  @override
   List<VolunteerCandidateView> volunteerCandidates() =>
       inner.volunteerCandidates();
 
@@ -284,6 +242,55 @@ class _RecordingRepo implements JagaRepository {
   ) => inner.acknowledgeHandover(command);
 
   @override
+  bool get supportsRecoveryLifecycle => inner.supportsRecoveryLifecycle;
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) =>
+      inner.watchLifecyclePhase(mode);
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
+      inner.watchRecoveryCases(mode);
+
+  @override
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  ) => inner.watchRecoveryCaseHistory(caseId, mode);
+
+  @override
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  }) => inner.watchOperationEvaluation(mode, externalView: externalView);
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionPhaseCommand command,
+  ) => inner.transitionLifecyclePhase(command);
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) => inner.createRecoveryCase(command);
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) => inner.actOnRecoveryCase(command);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  }) => inner.createEvaluationSnapshot(
+    mode: mode,
+    notes: notes,
+    externalView: externalView,
+  );
+
+  @override
   bool get supportsGovernance => inner.supportsGovernance;
 
   @override
@@ -316,6 +323,25 @@ class _RecordingRepo implements JagaRepository {
   Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
     MapContingencyCommand command,
   ) => inner.mapContingencyJournal(command);
+
+  @override
+  bool get supportsRecovery => inner.supportsRecovery;
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryEntry>>> fetchRecoveryCaseHistory(
+    String caseId,
+  ) => inner.fetchRecoveryCaseHistory(caseId);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  }) => inner.fetchOperationEvaluation(operationId, external: external);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  ) => inner.createOperationEvaluation(command);
 }
 
 Widget _wrap({
