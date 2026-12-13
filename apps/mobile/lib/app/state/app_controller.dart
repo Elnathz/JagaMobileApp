@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/errors/app_failure.dart';
 import '../../core/errors/app_result.dart';
@@ -105,6 +106,16 @@ class AppController extends ChangeNotifier {
   final List<EventLocalReceipt> _recentReceipts = <EventLocalReceipt>[];
   final Map<String, String> _pendingAdminKeys = <String, String>{};
 
+  static const _roadUuid = Uuid();
+  RoadGraphSnapshotView? _roadGraph;
+  List<RoadReportView> _roadReports = const <RoadReportView>[];
+  final List<({String namespaceKey, RoadReportView draft})> _roadReportDrafts =
+      <({String namespaceKey, RoadReportView draft})>[];
+  StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
+  StreamSubscription<List<RoadReportView>>? _roadReportsSub;
+  AppMode? _boundRoadMode;
+  String? _lastFailureCode;
+
   ThemeMode get themeMode => _themeMode;
   bool get reducedMotion => _reducedMotion;
   bool get isDrillMode => _isDrillMode;
@@ -138,6 +149,19 @@ class AppController extends ChangeNotifier {
   List<InboxItemView> get inboxItems => _inbox;
   List<EventLocalReceipt> get recentReceipts =>
       List<EventLocalReceipt>.unmodifiable(_recentReceipts);
+
+  bool get supportsRoadReports => repository.supportsRoadReports;
+  RoadGraphSnapshotView? get roadGraph => _roadGraph;
+  List<RoadReportView> get roadReports => _roadReports;
+  String? get lastFailureCode => _lastFailureCode;
+
+  String get _roadDraftNamespace =>
+      '${_session.dataMode.name}:${activeAppMode.wireName}:${_session.accountId ?? ""}';
+
+  List<RoadReportView> get scopedRoadReportDrafts => _roadReportDrafts
+      .where((entry) => entry.namespaceKey == _roadDraftNamespace)
+      .map((entry) => entry.draft)
+      .toList(growable: false);
 
   int get pendingCount => _syncView.pendingCount + _syncView.relayedCount;
 
@@ -192,6 +216,12 @@ class AppController extends ChangeNotifier {
   bool get canManageRoster =>
       !isPrivateScopeLocked && _session.capabilities.contains('manage_roster');
 
+  bool get canVerifyRoadReports =>
+      !isPrivateScopeLocked &&
+      ((_session.role == UserRole.koordinatorDesa && _session.areaId == null) ||
+          (_session.capabilities.contains('verify_road_report') &&
+              _session.areaId == null));
+
   String get roleDisplayName => switch (_session.role) {
     UserRole.guest => 'Akses Publik',
     UserRole.warga => 'Warga',
@@ -226,6 +256,7 @@ class AppController extends ChangeNotifier {
       if (value.isAuthenticated) {
         _inGuestView = false;
       }
+      _rebindRoadStreamsIfNeeded();
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -250,12 +281,34 @@ class AppController extends ChangeNotifier {
     listen(repository.watchDashboard(), (value) => _dashboard = value);
     listen(repository.watchSync(), (value) => _syncView = value);
     listen(repository.watchInbox(), (value) => _inbox = value);
+    _rebindRoadStreamsIfNeeded();
+  }
+
+  void _rebindRoadStreamsIfNeeded() {
+    final targetMode = activeAppMode;
+    if (_boundRoadMode == targetMode) return;
+    _boundRoadMode = targetMode;
+    _roadGraphSub?.cancel();
+    _roadReportsSub?.cancel();
+    _roadGraphSub = repository.watchRoadGraph(targetMode).listen((value) {
+      if (_boundRoadMode == targetMode) {
+        _roadGraph = value;
+        notifyListeners();
+      }
+    });
+    _roadReportsSub = repository.watchRoadReports(targetMode).listen((value) {
+      if (_boundRoadMode == targetMode) {
+        _roadReports = value;
+        notifyListeners();
+      }
+    });
   }
 
   void enterGuestMode() {
     _inGuestView = true;
     _isDrillMode = false;
     _lastError = null;
+    _rebindRoadStreamsIfNeeded();
     notifyListeners();
   }
 
@@ -467,6 +520,7 @@ class AppController extends ChangeNotifier {
     if (_session.role == UserRole.koordinatorDesa ||
         _session.role == UserRole.koordinatorRt) {
       _isDrillMode = enabled;
+      _rebindRoadStreamsIfNeeded();
       notifyListeners();
     }
   }
@@ -1045,8 +1099,280 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.19 / UI53: Submits an authenticated road condition observation.
+  /// Retryable/offline failures preserve a mode- and account-scoped local draft
+  /// carrying the same UUID `idempotencyKey` so retries never double-submit.
+  Future<RoadReportView?> submitRoadReport({
+    required RoadSegmentView segment,
+    required RoadReportCategory category,
+    required DateTime observedAtUtc,
+    RoadDirection? direction,
+    RoadTravelProfile? profile,
+    String? note,
+    String? existingIdempotencyKey,
+  }) async {
+    final graph = _roadGraph;
+    if (graph == null) {
+      _lastError = 'Data koridor jalan belum tersedia.';
+      _lastFailureCode = 'GRAPH_UNAVAILABLE';
+      notifyListeners();
+      return null;
+    }
+    final idemKey =
+        (existingIdempotencyKey != null &&
+            existingIdempotencyKey.trim().isNotEmpty)
+        ? existingIdempotencyKey.trim()
+        : _roadUuid.v4();
+    final mode = activeAppMode;
+    final namespace = _roadDraftNamespace;
+    final cleanNote = note?.trim();
+
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.submitRoadReport(
+        CreateRoadReportCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          graphVersion: graph.graphVersion,
+          segmentId: segment.segmentId,
+          category: category,
+          direction: direction,
+          profile: profile,
+          observedAtUtc: observedAtUtc.toUtc(),
+          note: cleanNote?.isEmpty == true ? null : cleanNote,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<RoadReportView>(data: final report):
+          _roadReportDrafts.removeWhere(
+            (e) =>
+                e.namespaceKey == namespace &&
+                e.draft.pendingIdempotencyKey == idemKey,
+          );
+          return report;
+        case AppError<RoadReportView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          if (failure.isRetryable && repository.supportsRoadReports) {
+            _saveOrKeepRoadDraft(
+              namespaceKey: namespace,
+              idemKey: idemKey,
+              graphVersion: graph.graphVersion,
+              segment: segment,
+              category: category,
+              direction: direction,
+              profile: profile,
+              observedAtUtc: observedAtUtc.toUtc(),
+              note: cleanNote?.isEmpty == true ? null : cleanNote,
+              mode: mode,
+            );
+          }
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      if (failure.isRetryable && repository.supportsRoadReports) {
+        _saveOrKeepRoadDraft(
+          namespaceKey: namespace,
+          idemKey: idemKey,
+          graphVersion: graph.graphVersion,
+          segment: segment,
+          category: category,
+          direction: direction,
+          profile: profile,
+          observedAtUtc: observedAtUtc.toUtc(),
+          note: cleanNote?.isEmpty == true ? null : cleanNote,
+          mode: mode,
+        );
+      }
+      return null;
+    } catch (_) {
+      _lastError = 'Laporan akses jalan gagal dikirim.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void _saveOrKeepRoadDraft({
+    required String namespaceKey,
+    required String idemKey,
+    required int graphVersion,
+    required RoadSegmentView segment,
+    required RoadReportCategory category,
+    required RoadDirection? direction,
+    required RoadTravelProfile? profile,
+    required DateTime observedAtUtc,
+    required String? note,
+    required AppMode mode,
+  }) {
+    final alreadyExists = _roadReportDrafts.any(
+      (e) =>
+          e.namespaceKey == namespaceKey &&
+          e.draft.pendingIdempotencyKey == idemKey,
+    );
+    if (alreadyExists) return;
+    _roadReportDrafts.insert(0, (
+      namespaceKey: namespaceKey,
+      draft: RoadReportView(
+        reportId: idemKey,
+        graphVersion: graphVersion,
+        segmentId: segment.segmentId,
+        segmentLabel: segment.label,
+        category: category,
+        direction: direction,
+        profile: profile,
+        observedAtUtc: observedAtUtc,
+        receivedAtUtc: DateTime.now().toUtc(),
+        state: RoadReportState.pending,
+        version: 1,
+        note: note,
+        mode: mode,
+        isOwnReport: true,
+        isLocalDraft: true,
+        pendingIdempotencyKey: idemKey,
+      ),
+    ));
+  }
+
+  Future<RoadReportView?> retryRoadReportDraft(RoadReportView draft) async {
+    final graph = _roadGraph;
+    if (graph == null) {
+      _lastError = 'Data koridor jalan belum tersedia.';
+      _lastFailureCode = 'GRAPH_UNAVAILABLE';
+      notifyListeners();
+      return null;
+    }
+    final segment = graph.segments
+        .where((s) => s.segmentId == draft.segmentId)
+        .firstOrNull;
+    if (segment == null) {
+      _lastError =
+          'Ruas jalan pada draf ini sudah tidak tersedia pada peta koridor aktif.';
+      _lastFailureCode = 'GRAPH_VERSION_STALE';
+      notifyListeners();
+      return null;
+    }
+    return submitRoadReport(
+      segment: segment,
+      category: draft.category,
+      observedAtUtc: draft.observedAtUtc,
+      direction: draft.direction,
+      profile: draft.profile,
+      note: draft.note,
+      existingIdempotencyKey: draft.pendingIdempotencyKey ?? draft.reportId,
+    );
+  }
+
+  void discardRoadReportDraft(RoadReportView draft) {
+    final key = draft.pendingIdempotencyKey ?? draft.reportId;
+    _roadReportDrafts.removeWhere(
+      (e) =>
+          e.namespaceKey == _roadDraftNamespace &&
+          (e.draft.pendingIdempotencyKey ?? e.draft.reportId) == key,
+    );
+    notifyListeners();
+  }
+
+  /// WBS 3.19 / UI54: Authorized verification / rejection / reopen decision
+  /// with CAS (`expected_version` & `expected_routing_revision`) + idempotent retry.
+  Future<VerifyRoadReportResult?> verifyRoadReport({
+    required RoadReportView report,
+    required RoadVerifyDecision decision,
+    required String reason,
+    DateTime? reviewDueUtc,
+    String? sourceRef,
+    int? expectedRoutingRevision,
+  }) async {
+    final graph = _roadGraph;
+    if (graph == null) {
+      _lastError = 'Data koridor jalan belum tersedia.';
+      _lastFailureCode = 'GRAPH_UNAVAILABLE';
+      notifyListeners();
+      return null;
+    }
+    final routingRev = expectedRoutingRevision ?? graph.routingRevision;
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      _lastError = 'Alasan verifikasi wajib diisi (1–240 karakter).';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    if (decision == RoadVerifyDecision.openReviewed && reviewDueUtc == null) {
+      _lastError =
+          'Batas waktu tinjau ulang wajib dipilih untuk membuka akses kembali.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+
+    final logicalKey =
+        'VERIFY_ROAD:${activeAppMode.wireName}:${report.reportId}:v${report.version}:rev$routingRev:${decision.wireName}:$cleanReason:${reviewDueUtc?.toIso8601String() ?? ""}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _roadUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.verifyRoadReport(
+        VerifyRoadReportCommand(
+          reportId: report.reportId,
+          idempotencyKey: idemKey,
+          mode: activeAppMode,
+          decision: decision,
+          expectedVersion: report.version,
+          expectedRoutingRevision: routingRev,
+          reason: cleanReason,
+          reviewDueUtc: reviewDueUtc?.toUtc(),
+          sourceRef: sourceRef?.trim().isEmpty == true
+              ? null
+              : sourceRef?.trim(),
+        ),
+      );
+      switch (result) {
+        case AppSuccess<VerifyRoadReportResult>(data: final verified):
+          _pendingAdminKeys.remove(logicalKey);
+          return verified;
+        case AppError<VerifyRoadReportResult>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Verifikasi akses jalan gagal diproses.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _roadGraphSub?.cancel();
+    _roadReportsSub?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }
