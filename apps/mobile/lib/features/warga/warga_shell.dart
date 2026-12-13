@@ -255,6 +255,10 @@ class _WargaHomeTab extends StatelessWidget {
             const JagaSimulationBanner(compact: true),
             const SizedBox(height: 12),
           ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
           if (controller.isPrivateScopeLocked) ...[
             JagaPrivateScopeLockedBanner(
               leaseStatus: controller.session.leaseStatus,
@@ -487,6 +491,10 @@ class _FamilyTab extends StatelessWidget {
         children: [
           if (controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),
+            const SizedBox(height: 12),
+          ],
+          if (controller.isDrillMode) ...[
+            const JagaDrillBanner(compact: true),
             const SizedBox(height: 12),
           ],
           if (controller.isPrivateScopeLocked) ...[

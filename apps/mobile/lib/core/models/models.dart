@@ -1,3 +1,4 @@
+export 'handover_models.dart';
 export 'operation_resident_models.dart';
 export 'public_report_models.dart';
 export 'session_models.dart';
