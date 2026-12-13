@@ -193,8 +193,7 @@ pub fn build_router(state: AppState) -> Router {
     let csv_import_routes = Router::new()
         .route("/api/v1/roster/import/preview", post(preview_csv_import))
         .route("/api/v1/roster/import/commit", post(commit_csv_import))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES));
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
     let sync_event_routes = Router::new()
         .route("/api/v1/sync/events", post(submit_sync_events))
@@ -219,7 +218,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(csv_import_routes)
         .merge(sync_event_routes)
         .with_state(state)
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
