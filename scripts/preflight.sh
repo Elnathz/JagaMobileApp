@@ -215,7 +215,14 @@ jaga_lock() {
     mkdir -p -- "$state_dir"
     [[ ! -L "$state_dir" && "$(stat -c '%a:%u' -- "$state_dir")" == "700:$EUID" ]] ||
         jaga_die "deployment state must be owned by this operator and have mode 0700"
-    exec 9>>"$state_dir/deploy.lock"
+    if [[ "${JAGA_LOCK_INHERITED:-}" == 1 ]]; then
+        [[ -e /proc/$$/fd/9 && -f "$state_dir/deploy.lock" && ! -L "$state_dir/deploy.lock" ]] ||
+            jaga_die "inherited deployment lock is missing"
+        [[ "$(stat -Lc '%d:%i' /proc/$$/fd/9)" == "$(stat -c '%d:%i' "$state_dir/deploy.lock")" ]] ||
+            jaga_die "inherited deployment lock does not match"
+    else
+        exec 9>>"$state_dir/deploy.lock"
+    fi
     flock -n 9 || jaga_die "another JAGA release or rollback is running"
 }
 

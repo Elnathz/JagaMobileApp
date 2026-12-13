@@ -76,7 +76,10 @@ jobs:
 
       - name: Test deployment preflight
         working-directory: .
-        run: bash scripts/test_preflight.sh
+        run: |
+          bash scripts/test_preflight.sh
+          bash scripts/test_deploy_lock.sh
+          bash scripts/test_ssh_release_command.sh
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -131,6 +134,8 @@ jobs:
           docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$JAGA_IMAGE_REF" -f services/backend/Dockerfile services/backend
           bash scripts/verify_release_fixture.sh
+          docker run --rm --network none --user 0 --entrypoint bash \
+            -v "$PWD:/work:ro" -w /work "$JAGA_IMAGE_REF" scripts/test_ssh_release_in_container.sh
 
       - name: Export the verified image
         if: inputs.artifact

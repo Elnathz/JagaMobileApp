@@ -3,6 +3,7 @@ name: backend-release
 on:
   push:
     tags: ["jaga-fixture-*"]
+    branches: ["main"]
   workflow_dispatch:
     inputs:
       release_sha:
@@ -33,7 +34,11 @@ jobs:
               [[ "$GITHUB_SHA" == "$approved" ]]
               ;;
             refs/heads/deployment|refs/heads/main)
-              [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]]
+              if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+                [[ -z "$RELEASE_SHA" ]]
+              else
+                [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]]
+              fi
               ;;
             *) exit 1 ;;
           esac
@@ -46,8 +51,10 @@ jobs:
 
   publish:
     needs: verify
-    environment: jaga-release
+    environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'jaga-fixture-auto' || 'jaga-release' }}
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
     permissions:
       packages: write
     steps:
@@ -61,6 +68,7 @@ jobs:
           name: jaga-backend-image
 
       - name: Publish the image already verified by Compose
+        id: publish
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
@@ -75,4 +83,33 @@ jobs:
           docker tag jaga-backend:verified "$tag"
           docker push "$tag"
           digest=$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^$repository@sha256:[0-9a-f]{64}$")
+          printf 'image=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Release SHA: `%s`\n\nImmutable image: `%s`\n' "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-fixture:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: publish
+    environment: jaga-fixture-auto
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy the verified digest through restricted SSH
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+          IMAGE_REF: ${{ needs.publish.outputs.image }}
+          SSH_HOST: ${{ vars.JAGA_VPS_HOST }}
+          SSH_USER: ${{ vars.JAGA_VPS_USER }}
+          SSH_KEY: ${{ secrets.JAGA_VPS_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.JAGA_VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$IMAGE_REF" =~ ^ghcr\.io/elnathz/jagamobileapp-backend@(sha256:[a-f0-9]{64})$ ]]
+          digest="${BASH_REMATCH[1]}"
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9.-]+$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ -n "$SSH_KEY" && -n "$SSH_KNOWN_HOSTS" ]]
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/jaga_ssh_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/jaga_known_hosts"
+          ssh -i "$RUNNER_TEMP/jaga_ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/jaga_known_hosts" \
+            -- "$SSH_USER@$SSH_HOST" "deploy-fixture $RELEASE_SHA $digest"

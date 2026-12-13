@@ -11,6 +11,20 @@ WBS `1.13`, `4.03.1`, dan `4.03.2`. Rilis awal menggunakan `jaga-fixture` pada V
 
 Audit memakai `cargo audit` dan `cargo deny --locked check`. Pengecualian RustSec yang didokumentasikan di workflow perlu diperiksa setiap rilis. Pengecualian saat ini mencakup `RUSTSEC-2026-0620` pada `curve25519-dalek` serta `RUSTSEC-2026-0459` dan `RUSTSEC-2023-0071` pada dependensi driver SQLx di luar PostgreSQL.
 
+## Otomatisasi fixture dari main
+
+Workflow `backend-release` dapat menerbitkan image setelah push ke `main` dan meminta deploy fixture lewat SSH. Otomatisasi ini tidak aktif sampai environment `jaga-fixture-auto`, akses GHCR, host key, dan kunci SSH khusus dikonfigurasi dan diuji. Environment itu memerlukan variabel `JAGA_RELEASE_GATE_CONFIGURED=true`, `JAGA_VPS_HOST`, `JAGA_VPS_USER`, serta secret `JAGA_VPS_SSH_KEY` dan `JAGA_VPS_KNOWN_HOSTS`. Batasi environment ke `main`. Pastikan repository punya akses tulis package GHCR. Jangan menggunakan token pribadi sebagai secret workflow.
+
+Gunakan key Ed25519 terpisah dengan `restrict,command="/bin/bash /opt/jaga/scripts/ssh_release.sh"` pada entri `authorized_keys`. Verifikasi fingerprint host melalui kanal tepercaya sebelum mengisi known hosts. Jangan memberikan shell, forwarding, atau PTY pada key ini. Akun host yang memiliki akses Docker tetap berisiko setara root; pembatasan key tidak mengurangi hak akun operator itu sendiri. Key hanya boleh diaktifkan setelah pengujian fixture dan review keamanan.
+
+Buat `infra/env/automation-host` berisi satu hostname yang disetujui dan `infra/env/automation-pulih` berisi satu baris nama container serving Pulih yang disetujui. Kedua file harus milik operator dan mode `0600`. Entrypoint hanya menerima SHA head `main` dan digest GHCR yang valid, menahan lock deploy, menolak checkout tidak bersih atau non-descendant, dan menjalankan deploy fixture yang sama. Periksa hasil workflow dan `infra/env/.jaga-state/releases.log` sesudahnya. Jika checkout atau migrasi gagal, jangan ulangi secara buta; periksa manifest, skema, dan status fixture terlebih dahulu.
+
+Bootstrap wajib sebelum memasang key: rilis manual commit `main` yang sudah memuat perbaikan preflight container tanpa healthcheck dan skrip otomatisasi ini. Pastikan checkout, manifest, dan image pada host cocok, lalu jalankan preflight dan smoke. Checkout lama PR #41 belum memiliki perbaikan tersebut dan tidak dapat dipakai sebagai titik awal otomatisasi. Jangan memasang key atau mengaktifkan workflow sebelum bootstrap ini lolos.
+
+Release `deployment` ke `main` harus mempertahankan ancestry melalui merge commit biasa. Entrypoint memperdalam riwayat maksimum 200 commit; riwayat yang lebih dangkal atau release squash/rebase dapat menyebabkan penolakan aman. Jika ancestry tidak dapat dibuktikan, operator memeriksa riwayat dan menjalankan prosedur manual yang direview; jangan memaksa checkout atau menonaktifkan pemeriksaan.
+
+Otomatisasi live belum tersedia dan tetap terkunci. Jangan memakai database fixture atau jaringan Pulih untuk live. Siapkan lingkungan, secret, backup, HTTPS, dan gate live terpisah sebelum merancang aktivasi live.
+
 ## File lingkungan
 
 File aktual mode `0600`, milik operator, dan disimpan hanya pada host deploy. Git menyimpan template.
