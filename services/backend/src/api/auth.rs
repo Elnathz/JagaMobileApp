@@ -1,8 +1,8 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::{
     extract::{ConnectInfo, State},
-    http::{Extensions, StatusCode},
+    http::{Extensions, HeaderMap, StatusCode},
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -74,18 +74,46 @@ pub struct LogoutData {
     pub logged_out: bool,
 }
 
-fn client_ip_from_extensions(ext: &Extensions) -> String {
-    ext.get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip().to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string())
+fn client_ip_from_proxy(
+    ext: &Extensions,
+    headers: &HeaderMap,
+    trusted_proxy: Option<IpAddr>,
+) -> Result<String, AppError> {
+    let peer = match ext.get::<ConnectInfo<SocketAddr>>() {
+        Some(info) => info.0.ip(),
+        None if trusted_proxy.is_none() => IpAddr::from([127, 0, 0, 1]),
+        None => {
+            return Err(AppError::ServiceUnavailable(
+                "Identitas koneksi tidak tersedia.".to_string(),
+            ))
+        }
+    };
+    if Some(peer) != trusted_proxy {
+        return Ok(peer.to_string());
+    }
+    let mut values = headers.get_all("x-real-ip").iter();
+    let ip = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<IpAddr>().ok())
+        .ok_or_else(|| {
+            AppError::ServiceUnavailable("Identitas koneksi tidak valid.".to_string())
+        })?;
+    if values.next().is_some() {
+        return Err(AppError::ServiceUnavailable(
+            "Identitas koneksi tidak valid.".to_string(),
+        ));
+    }
+    Ok(ip.to_string())
 }
 
 pub async fn login(
     State(state): State<AppState>,
     ext: Extensions,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<(StatusCode, Json<ApiEnvelope<AuthTokenData>>), AppError> {
-    let ip = client_ip_from_extensions(&ext);
+    let ip = client_ip_from_proxy(&ext, &headers, state.trusted_proxy_ip)?;
     state.login_limiter.check_and_record_ip(&ip)?;
 
     let Ok(username_norm) = normalize_username(&req.username) else {
@@ -653,4 +681,121 @@ pub async fn logout(
             None,
         )),
     ))
+}
+
+#[cfg(test)]
+mod proxy_ip_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{HeaderMap, HeaderValue, Request},
+    };
+    use std::net::IpAddr;
+    use tower::ServiceExt;
+
+    fn extensions(ip: &str) -> Extensions {
+        let mut ext = Extensions::new();
+        ext.insert(ConnectInfo(SocketAddr::new(
+            ip.parse::<IpAddr>().unwrap(),
+            1234,
+        )));
+        ext
+    }
+
+    #[test]
+    fn trusted_proxy_uses_single_valid_overwritten_client_ip() {
+        let trusted = "172.19.0.4".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", HeaderValue::from_static("203.0.113.8"));
+        assert_eq!(
+            client_ip_from_proxy(&extensions("172.19.0.4"), &headers, Some(trusted)).unwrap(),
+            "203.0.113.8"
+        );
+        assert_eq!(
+            client_ip_from_proxy(&extensions("192.0.2.9"), &headers, Some(trusted)).unwrap(),
+            "192.0.2.9"
+        );
+        assert_eq!(
+            client_ip_from_proxy(&extensions("172.19.0.4"), &headers, None).unwrap(),
+            "172.19.0.4"
+        );
+    }
+
+    #[test]
+    fn trusted_proxy_rejects_missing_invalid_and_duplicate_client_ip() {
+        let trusted = "172.19.0.4".parse().unwrap();
+        let ext = extensions("172.19.0.4");
+        let mut headers = HeaderMap::new();
+        assert!(client_ip_from_proxy(&Extensions::new(), &headers, Some(trusted)).is_err());
+        assert!(client_ip_from_proxy(&ext, &headers, Some(trusted)).is_err());
+        headers.insert(
+            "x-real-ip",
+            HeaderValue::from_static("203.0.113.8, 192.0.2.1"),
+        );
+        assert!(client_ip_from_proxy(&ext, &headers, Some(trusted)).is_err());
+        headers.insert("x-real-ip", HeaderValue::from_static("203.0.113.8"));
+        headers.append("x-real-ip", HeaderValue::from_static("192.0.2.1"));
+        assert!(client_ip_from_proxy(&ext, &headers, Some(trusted)).is_err());
+    }
+
+    #[test]
+    fn trusted_proxy_configuration_rejects_non_ip_values() {
+        let result = crate::config::Config::from_lookup(|key| match key {
+            "DATABASE_URL" => Some("postgres://fixture/fixture".to_string()),
+            "TRUSTED_PROXY_IP" => Some("172.19.0.4/16".to_string()),
+            _ => None,
+        });
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn login_rate_limits_clients_separately_behind_trusted_proxy() {
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@127.0.0.1:59999/fixture")
+            .unwrap();
+        let mut state = crate::app_state::AppState::new(db, crate::config::MagmaMode::Fixture);
+        state.trusted_proxy_ip = Some("172.19.0.4".parse().unwrap());
+        let router = crate::build_router(state);
+        for host in 1..=31 {
+            let mut request = Request::post("/api/v1/auth/login")
+                .header("content-type", "application/json")
+                .header("x-real-ip", format!("203.0.113.{host}"))
+                .body(Body::from(r#"{"username":"user","password":""}"#))
+                .unwrap();
+            request.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+                "172.19.0.4".parse().unwrap(),
+                1234,
+            )));
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn untrusted_peer_cannot_bypass_ip_limit_with_spoofed_headers() {
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@127.0.0.1:59999/fixture")
+            .unwrap();
+        let mut state = crate::app_state::AppState::new(db, crate::config::MagmaMode::Fixture);
+        state.trusted_proxy_ip = Some("172.19.0.4".parse().unwrap());
+        let router = crate::build_router(state);
+        for host in 1..=31 {
+            let mut request = Request::post("/api/v1/auth/login")
+                .header("content-type", "application/json")
+                .header("x-real-ip", format!("203.0.113.{host}"))
+                .body(Body::from(r#"{"username":"user","password":""}"#))
+                .unwrap();
+            request.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+                "192.0.2.9".parse().unwrap(),
+                1234,
+            )));
+            let response = router.clone().oneshot(request).await.unwrap();
+            let expected = if host <= 30 {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(response.status(), expected);
+        }
+    }
 }

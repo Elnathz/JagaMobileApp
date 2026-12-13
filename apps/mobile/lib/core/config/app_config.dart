@@ -1,7 +1,8 @@
 /// Build-time configuration for the HTTP-backed repository.
 ///
-/// `API_URL` is injected with `--dart-define=API_URL=https://...`. When it is
-/// absent the app keeps [FakeJagaRepository] and stays labelled SIMULASI, so a
+/// `API_BASE_URL` is injected with `--dart-define=API_BASE_URL=https://...`.
+/// `API_URL` remains supported for older builds. When both are absent,
+/// the app keeps [FakeJagaRepository] and stays labelled SIMULASI, so a
 /// build can never silently mix fixture data with a real backend.
 ///
 /// Authenticated traffic is never allowed over plain HTTP to a remote host:
@@ -39,7 +40,9 @@ class AppConfig {
   };
 
   factory AppConfig.fromEnvironment() {
-    const raw = String.fromEnvironment('API_URL');
+    const baseUrl = String.fromEnvironment('API_BASE_URL');
+    const legacyUrl = String.fromEnvironment('API_URL');
+    final raw = baseUrl.trim().isNotEmpty ? baseUrl : legacyUrl;
     const rawCommunity = String.fromEnvironment('COMMUNITY');
     const isRelease = bool.fromEnvironment('dart.vm.product');
     const enableOnlineTiles = bool.fromEnvironment(

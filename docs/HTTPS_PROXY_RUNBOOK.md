@@ -4,6 +4,21 @@ Dokumen ini mengatur eksposur HTTPS untuk backend JAGA (`18081`) tanpa membuka p
 
 > **Status aktual**: Konfigurasi proxy dan runbook disiapkan untuk review; **TLS live dan cutover di VPS target masih pending eksekusi terotorisasi** (belum ada klaim TLS live verified).
 
+> **Gate publik:** Versi backend yang sekarang berjalan menggunakan alamat koneksi TCP sebagai identitas IP, sehingga pengguna di belakang Caddy berbagi satu batas login. Perubahan proxy tepercaya dalam branch ini memerlukan image baru yang telah lulus CI dan review sebelum API dibuka. Jangan mempercayai `X-Forwarded-For` dari klien secara langsung.
+
+Untuk konfigurasi exposure yang sudah disetujui, operator harus mengatur `JAGA_HTTPS_EXPOSURE=1` pada setiap pemanggilan preflight, deploy, dan rollback. Nilai ini memilih override `infra/proxy/docker-compose.pulih-edge.yml` dan membaca IP Caddy pada `pulih_edge` untuk `TRUSTED_PROXY_IP`. Backend hanya menerima `X-Real-IP` dari IP tersebut; Caddy mengganti header dengan IP koneksi klien. Jika Caddy dibuat ulang dan IP-nya berubah, jalankan preflight dan redeploy API agar konfigurasinya diperbarui. Tanpa flag, preflight menolak API yang terhubung ke `pulih_edge`. Setelah start, deploy dan rollback memverifikasi bahwa API terhubung ke network tersebut dan database hanya terhubung ke network internal. Tetap verifikasi keunikan alias `jaga-api`, kondisi Pulih, dan kesehatan endpoint sebelum cutover. Port API yang diterbitkan Compose tetap dibatasi ke loopback host.
+
+Landing page statis menggunakan `infra/proxy/docker-compose.web.yml` dan `infra/proxy/web.nginx.conf`. Konfigurasi `infra/proxy/jaga.caddy` mengarah ke `jaga-web:8080` dan `jaga-api:18081`. Deploy publik, file APK unduhan, sertifikat, dan perubahan VPS belum diverifikasi oleh perubahan ini.
+
+Build APK pada workstation atau GitHub Actions, bukan VPS:
+
+```bash
+cd apps/mobile
+flutter build apk --release --dart-define=API_BASE_URL=https://api.jaga.mulaipulih.my.id
+```
+
+Output adalah `apps/mobile/build/app/outputs/flutter-apk/app-release.apk` dan saat ini memakai debug signing key. Setelah image backend dan HTTPS lolos gate, salin APK yang telah diverifikasi ke `/opt/jaga/downloads/jaga.apk`; cocokkan SHA-256 file sumber dan tujuan. Direktori unduhan dibaca sebagai volume read-only oleh container web. Tombol unduh hanya muncul ketika file dapat diakses. Workflow `android-apk.yml` mengunggah APK sebagai artefak pada push ke `main`; workflow ini tidak mengirimkannya ke VPS secara otomatis.
+
 ---
 
 ## 1. Fakta Preflight VPS Target (13 Des 2026)
@@ -29,11 +44,12 @@ Dokumen ini mengatur eksposur HTTPS untuk backend JAGA (`18081`) tanpa membuka p
    ```bash
    cp -a /opt/pulih/infra/caddy "/tmp/caddy-backup-$(date +%Y%m%d-%H%M%S)"
    ```
-3. **Jalankan Backend JAGA pada Network `pulih_edge` (koordinasi dengan `infra/docker-compose.prod.yml`):**
+3. **Jalankan Backend JAGA pada Network `pulih_edge` setelah blocker publik dan gate rilis selesai:**
    ```bash
-   docker compose -f infra/docker-compose.prod.yml -f infra/proxy/docker-compose.pulih-edge.yml --env-file .env.prod up -d
+   JAGA_HTTPS_EXPOSURE=1 bash scripts/preflight.sh Pulih-Production
+   JAGA_HTTPS_EXPOSURE=1 bash scripts/deploy.sh Pulih-Production
    ```
-4. **Pasang Site Template Terpisah:** salin [jaga.caddy.example](../infra/proxy/jaga.caddy.example) ke `/opt/pulih/infra/caddy/sites/jaga.caddy` dan **ganti placeholder `jaga.example.invalid`** dengan domain yang disetujui (upstream `jaga-api:18081`, matcher SSE `@sse path /api/v1/stream` dengan `flush_interval -1`).
+4. **Pasang Site Terpisah:** setelah landing page dan API tersedia, salin [jaga.caddy](../infra/proxy/jaga.caddy) ke `/opt/pulih/infra/caddy/sites/jaga.caddy`. Matcher SSE memakai `flush_interval -1`.
 5. **Validasi Penuh Sebelum Reload:**
    ```bash
    docker exec pulih-caddy-1 caddy validate --config /etc/caddy/Caddyfile

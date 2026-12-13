@@ -33,6 +33,7 @@ trap 'exit 143' TERM
 api_attempted=1
 "${compose[@]}" up -d --wait --wait-timeout 120 --no-deps api
 jaga_verify_resources
+jaga_verify_public_edge
 jaga_smoke
 [[ "$(jaga_pulih_snapshot)" == "$pulih_before" ]] ||
     jaga_die "Pulih serving state changed during fixture rollback"

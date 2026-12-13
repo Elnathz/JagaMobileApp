@@ -1,0 +1,26 @@
+jaga.mulaipulih.my.id {
+    encode zstd gzip
+    reverse_proxy jaga-web:8080
+}
+
+api.jaga.mulaipulih.my.id {
+    encode zstd gzip
+    request_body {
+        max_size 2MB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+    @sse path /api/v1/stream
+    reverse_proxy @sse jaga-api:18081 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+    reverse_proxy jaga-api:18081 {
+        header_up X-Real-IP {remote_host}
+    }
+}
