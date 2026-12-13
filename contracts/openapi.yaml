@@ -911,6 +911,38 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/paper-transcriptions:
+    post:
+      summary: Submit a paper need observation for review
+      description: >-
+        Requires coordinator area authority or an applicable transcribe_paper grant.
+        An optional operation must belong to the current community and mode.
+        Drill observations retain evidence in drill without changing operational needs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaperTranscriptionRequest"
+      responses:
+        "201":
+          description: Paper transcription and its open review case
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PaperTranscriptionData"
+                  meta:
+                    $ref: "#/components/schemas/ResponseMeta"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/reviews:
     get:
       summary: List conflict/lease/contingency review cases
@@ -3152,6 +3184,63 @@ components:
           type: string
           minLength: 1
           maxLength: 500
+    CreatePaperTranscriptionRequest:
+      type: object
+      required: [mode, subject_id, need_code, observed_state, original_observer_label, observed_at]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        need_code:
+          type: string
+          enum: [mobility_support, assistive_device, escort, transport, medication_continuity, health_worker_support, communication_access, unaccompanied_child, pregnancy_support, other_functional]
+        observed_state:
+          type: string
+          enum: [reported, unknown]
+        original_observer_label:
+          type: string
+          minLength: 1
+          maxLength: 160
+        observed_at:
+          type: string
+          format: date-time
+        evidence_ref:
+          type: [string, "null"]
+          format: uuid
+          description: Canonical lowercase version 4 UUID.
+    PaperTranscriptionData:
+      type: object
+      required: [transcription_id, review_case_id, mode, subject_id, area_id, need_code, observed_state, status]
+      properties:
+        transcription_id:
+          type: string
+          format: uuid
+        review_case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        need_code:
+          type: string
+        observed_state:
+          type: string
+          enum: [reported, unknown]
+        status:
+          type: string
+          enum: [OPEN]
     ResolveReviewRequest:
       type: object
       required: [disposition, reason]
@@ -3175,6 +3264,7 @@ components:
         operation_id:
           type: [string, "null"]
           format: uuid
+          description: For paper transcription reviews, if supplied, must match the operation on the stored transcription.
         version:
           type: [integer, "null"]
           format: int64

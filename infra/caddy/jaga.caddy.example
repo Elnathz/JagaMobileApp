@@ -1,0 +1,4 @@
+# Install into the approved Caddy site configuration only after DNS and public access approval.
+jaga.example.invalid {
+    reverse_proxy jaga-api:18081
+}

@@ -1,0 +1,10 @@
+# Build-only Compose override for CI or local build workstation (NEVER run on shared VPS).
+services:
+  migrate:
+    build:
+      context: ../services/backend
+      dockerfile: Dockerfile
+  api:
+    build:
+      context: ../services/backend
+      dockerfile: Dockerfile
