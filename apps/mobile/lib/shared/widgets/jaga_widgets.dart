@@ -998,3 +998,39 @@ String formatUtcTimestamp(DateTime utc) {
   final minute = local.minute.toString().padLeft(2, '0');
   return '$day/$month $hour:$minute WIB';
 }
+
+/// Global header action button for the durable Inbox (WBS 3.08 / UI31).
+class JagaInboxHeaderButton extends StatelessWidget {
+  const JagaInboxHeaderButton({
+    super.key,
+    required this.unreadCount,
+    required this.onPressed,
+  });
+
+  final int unreadCount;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final semanticLabel = unreadCount > 0
+        ? 'Kotak masuk, $unreadCount belum dibaca'
+        : 'Kotak masuk';
+    return Tooltip(
+      message: 'Kotak masuk',
+      excludeFromSemantics: true,
+      child: IconButton.outlined(
+        key: const ValueKey('open-inbox-button'),
+        onPressed: onPressed,
+        icon: Semantics(
+          label: semanticLabel,
+          excludeSemantics: true,
+          child: Badge(
+            isLabelVisible: unreadCount > 0,
+            label: Text('$unreadCount'),
+            child: const Icon(Icons.notifications_outlined),
+          ),
+        ),
+      ),
+    );
+  }
+}

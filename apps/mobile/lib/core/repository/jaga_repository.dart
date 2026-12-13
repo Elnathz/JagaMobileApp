@@ -45,6 +45,7 @@ abstract interface class JagaRepository {
   Stream<DashboardView> watchDashboard();
 
   // --- Sync, SSE & Durable Inbox ---
+  bool get supportsInbox;
   bool get supportsRoadReports => true;
   Stream<SyncView> watchSync();
   Stream<List<InboxItemView>> watchInbox();

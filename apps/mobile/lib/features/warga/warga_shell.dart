@@ -6,6 +6,7 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
+import '../inbox/inbox_screen.dart';
 import '../maps/volcano_map_screen.dart';
 import '../reports/report_detail_screen.dart';
 import '../roads/road_report_screen.dart';
@@ -284,6 +285,18 @@ class _WargaHomeTab extends StatelessWidget {
                   ],
                 ),
               ),
+              JagaInboxHeaderButton(
+                unreadCount: controller.unreadInboxCount,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      InboxScreen(controller: controller),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
               IconButton.outlined(
                 key: const ValueKey('open-sync-center-button'),
                 tooltip: 'Pusat Sinkronisasi',

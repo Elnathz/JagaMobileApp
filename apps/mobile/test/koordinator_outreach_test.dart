@@ -29,6 +29,9 @@ class _RecordingRepo implements JagaRepository {
   bool get supportsRoadReports => inner.supportsRoadReports;
 
   @override
+  bool get supportsInbox => inner.supportsInbox;
+
+  @override
   bool get supportsHandovers => inner.supportsHandovers;
 
   @override

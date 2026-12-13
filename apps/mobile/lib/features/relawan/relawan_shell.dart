@@ -5,6 +5,7 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../inbox/inbox_screen.dart';
 import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
@@ -262,6 +263,18 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                   ],
                 ),
               ),
+              JagaInboxHeaderButton(
+                unreadCount: controller.unreadInboxCount,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      InboxScreen(controller: controller),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
               IconButton.outlined(
                 key: const ValueKey('volunteer-open-handover-button'),
                 tooltip: 'Serah terima jaga',

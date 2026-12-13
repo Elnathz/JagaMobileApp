@@ -173,6 +173,18 @@ class AppController extends ChangeNotifier {
   DashboardView get dashboard => _dashboard;
   SyncView get syncView => _syncView;
   List<InboxItemView> get inboxItems => _inbox;
+  bool get supportsInbox => repository.supportsInbox;
+  int get unreadInboxCount {
+    final seen = <String>{};
+    var count = 0;
+    for (final item in _inbox) {
+      if (seen.add(item.id) && !item.isRead) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   List<EventLocalReceipt> get recentReceipts =>
       List<EventLocalReceipt>.unmodifiable(_recentReceipts);
 
@@ -1020,6 +1032,47 @@ class AppController extends ChangeNotifier {
     } catch (_) {
       _lastError = 'Catatan kedatangan gagal disimpan.';
       return recorded;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> markInboxRead(String itemId) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.markInboxRead(itemId);
+      switch (result) {
+        case AppSuccess<void>():
+          _inbox = _inbox
+              .map(
+                (item) => item.id == itemId
+                    ? InboxItemView(
+                        id: item.id,
+                        kind: item.kind,
+                        title: item.title,
+                        body: item.body,
+                        createdAtUtc: item.createdAtUtc,
+                        isRead: true,
+                        refEntityKind: item.refEntityKind,
+                        refEntityId: item.refEntityId,
+                      )
+                    : item,
+              )
+              .toList(growable: false);
+          return true;
+        case AppError<void>(failure: final failure):
+          _lastError = failure.userMessage;
+          return false;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return false;
+    } catch (_) {
+      _lastError = 'Status baca pesan gagal diperbarui.';
+      return false;
     } finally {
       _isBusy = false;
       notifyListeners();
