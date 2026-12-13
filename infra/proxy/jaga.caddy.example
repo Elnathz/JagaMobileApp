@@ -1,0 +1,31 @@
+# Site template for existing containerized Caddy (`pulih-caddy-1`, WBS 4.08).
+# Copy to `/opt/pulih/infra/caddy/sites/jaga.caddy` on the authorized host and
+# replace `jaga.example.invalid` with the approved JAGA domain before validating/reloading.
+# Do NOT expose PostgreSQL (5432) or connect `db` to `pulih_edge`.
+
+jaga.example.invalid {
+    encode zstd gzip
+
+    request_body {
+        max_size 2MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+
+    # SSE foreground wake stream: disable buffering for immediate flush
+    @sse path /api/v1/stream
+    reverse_proxy @sse jaga-api:18081 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+
+    reverse_proxy jaga-api:18081 {
+        header_up X-Real-IP {remote_host}
+    }
+}
