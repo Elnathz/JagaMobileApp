@@ -3031,3 +3031,453 @@ async fn shared_site_multi_op_occupancy_task_only_mixed_rt_op_and_deterministic_
 
     temp.cleanup().await;
 }
+
+/// Regression tests 1-4 for `POST /api/v1/visitors/{id}/match`:
+/// 1. Operational grant cannot match a drill contingency-journal visitor with `operation_id = NULL`.
+/// 2. RT01 area-only grant cannot match a visitor in an RT03 site/operation.
+/// 3. `review_conflict` without `manage_operation` can MATCH/NO_MATCH but cannot `amend_into_operation = true`.
+/// 4. Amending into a CLOSED operation is rejected (409), while a valid amend increments `operations.version`
+///    and emits `operation` + `person_operation_state` change log rows.
+#[tokio::test]
+async fn visitor_match_enforces_mode_resource_area_manage_operation_and_version_changelog() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_op_fixture(&temp.pool, &app).await;
+
+    let site_a = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko A Match', 'open', 30, TRUE, 'test')",
+    )
+    .bind(site_a)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    let res_rt03_extra = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 Match', TRUE)",
+    )
+    .bind(rt03_id)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-M-001', TRUE)",
+    )
+    .bind(hh03_id)
+    .bind(fix.community_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    for (rid, name) in [
+        (res_rt03, "Warga RT03 Match"),
+        (res_rt03_extra, "Warga Tambahan Amend"),
+    ] {
+        sqlx::query(
+            "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, $4, 'ADULT', TRUE)",
+        )
+        .bind(rid)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .bind(name)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    }
+
+    let site_rt03 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, 'SHELTER', 'Posko RT03 Match', 'open', 20, FALSE, 'test')",
+    )
+    .bind(site_rt03)
+    .bind(fix.community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let op_rt03_id = Uuid::new_v4();
+    let volcano_id = fix.volcano_id;
+    sqlx::query(
+        "INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, version, created_by) VALUES ($1, $2, 'operational', $3, 'SK-M-RT03', 'BPBD', NOW(), 'OPEN', 1, $4)",
+    )
+    .bind(op_rt03_id)
+    .bind(fix.community_id)
+    .bind(volcano_id)
+    .bind(fix.coord.account_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_sites (community_id, operation_id, site_id) VALUES ($1, $2, $3)",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .bind(site_rt03)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .bind(res_rt03)
+    .bind(hh03_id)
+    .bind(rt03_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO person_operation_state (community_id, operation_id, resident_id, status) VALUES ($1, $2, $3, 'UNKNOWN')",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .bind(res_rt03)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut mems = std::collections::HashMap::new();
+    for (uname, role, area) in [
+        ("vol_op_drill_chk", "volunteer", Some(rt01_id)),
+        ("vol_rt01_area_only", "volunteer", Some(rt01_id)),
+        ("vol_rev_only_match", "volunteer", None),
+        ("vol_mgr_match", "volunteer", None),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        mems.insert(uname, mem);
+    }
+
+    // Grant operational review_conflict on fix.site_a for vol_op_drill_chk, plus a drill grant on site_a for drill test
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_conflict', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_op_drill_chk"])
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let vol_drill_tok_acc = Uuid::new_v4();
+    let vol_drill_tok_mem = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'vol_drill_only', $2, FALSE)")
+        .bind(vol_drill_tok_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'volunteer', $4, TRUE)")
+        .bind(vol_drill_tok_mem)
+        .bind(vol_drill_tok_acc)
+        .bind(fix.community_id)
+        .bind(rt01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, granted_by) VALUES ($1, $2, $3, 'drill', 'review_conflict', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(vol_drill_tok_mem)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // Area-only RT01 grant for vol_rt01_area_only
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_conflict', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_rt01_area_only"])
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // review_conflict-only grant on op_rt03_id + site_rt03
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, operation_id, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'review_conflict', $4, $5, $6)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_rev_only_match"])
+        .bind(op_rt03_id)
+        .bind(site_rt03)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    // manage_operation grant on op_rt03_id + site_rt03
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, operation_id, site_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_operation', $4, $5, $6)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(mems["vol_mgr_match"])
+        .bind(op_rt03_id)
+        .bind(site_rt03)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let mut toks = std::collections::HashMap::new();
+    for (idx, uname) in [
+        "vol_op_drill_chk",
+        "vol_drill_only",
+        "vol_rt01_area_only",
+        "vol_rev_only_match",
+        "vol_mgr_match",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dev = login_and_provision(&app, uname, pw, 220 + idx as u8).await;
+        toks.insert(*uname, dev.access_token);
+    }
+
+    // Test 1: Drill contingency journal visitor with operation_id = NULL
+    let drill_journal_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO contingency_journals (id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status) VALUES ($1, $2, 'drill', 'SK-DRILL-MATCH', 'BPBD', NOW(), $3, 'PROVISIONAL')")
+        .bind(drill_journal_id)
+        .bind(fix.community_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let vis_drill_null_op = Uuid::new_v4();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, journal_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, NULL, $3, $4, 'Tamu Drill Journal', 'vis-drl-m1', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_drill_null_op)
+        .bind(fix.community_id)
+        .bind(drill_journal_id)
+        .bind(site_a)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, op_on_drill) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_drill_null_op}/match"),
+        Some(&toks["vol_op_drill_chk"]),
+        Some(json!({ "decision": "NO_MATCH", "reason": "Coba token operational" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "operational grant must not mutate drill journal visitor: {op_on_drill}"
+    );
+    let (st, drill_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_drill_null_op}/match"),
+        Some(&toks["vol_drill_only"]),
+        Some(json!({ "decision": "NO_MATCH", "reason": "Token drill sah" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "drill grant must succeed: {drill_ok}");
+
+    // Test 2 & 3 & 4: RT03 visitor on op_rt03_id + site_rt03
+    let vis_rt03_a = Uuid::new_v4();
+    let vis_rt03_b = Uuid::new_v4();
+    for (vid, code) in [(vis_rt03_a, "vis-rt03-a"), (vis_rt03_b, "vis-rt03-b")] {
+        sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu RT03', $5, $6, NOW(), 'UNMATCHED')")
+            .bind(vid)
+            .bind(fix.community_id)
+            .bind(op_rt03_id)
+            .bind(site_rt03)
+            .bind(code)
+            .bind(fix.coord.account_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    // Test 2: RT01 area-only grant rejected for RT03 visitor
+    let (st, rt01_on_rt03) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_a}/match"),
+        Some(&toks["vol_rt01_area_only"]),
+        Some(json!({ "decision": "NO_MATCH", "reason": "Area RT01 lintas ke RT03" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT01 area-only grant must not match RT03 visitor: {rt01_on_rt03}"
+    );
+
+    // Test 3: `review_conflict` without `manage_operation` cannot `amend_into_operation = true`
+    let (st, rev_amend_forb) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_a}/match"),
+        Some(&toks["vol_rev_only_match"]),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03_extra,
+            "reason": "Coba amend hanya dengan review_conflict",
+            "amend_into_operation": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "review_conflict must not amend operation_targets: {rev_amend_forb}"
+    );
+    // Still works when amend_into_operation = false
+    let (st, rev_match_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_a}/match"),
+        Some(&toks["vol_rev_only_match"]),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03,
+            "reason": "Match tanpa amend target",
+            "amend_into_operation": false
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "review_conflict MATCH without amend: {rev_match_ok}"
+    );
+
+    // Test 4a: Valid amend via `manage_operation` increments `operations.version` and emits `operation` + `person_operation_state` changes
+    let (st, mgr_amend_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_rt03_b}/match"),
+        Some(&toks["vol_mgr_match"]),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_rt03_extra,
+            "reason": "Amend sah lewat manage_operation",
+            "amend_into_operation": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "manage_operation MATCH + amend: {mgr_amend_ok}"
+    );
+    assert!(!mgr_amend_ok["data"]["target_amendment_id"].is_null());
+
+    let new_op_ver: i64 = sqlx::query_scalar("SELECT version FROM operations WHERE id = $1")
+        .bind(op_rt03_id)
+        .fetch_one(&temp.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        new_op_ver, 2,
+        "operation version must increment on visitor amend"
+    );
+
+    let op_change_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM changes WHERE community_id = $1 AND entity_kind = 'operation' AND entity_id = $2",
+    )
+    .bind(fix.community_id)
+    .bind(op_rt03_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(op_change_count, 1, "operation change event must be emitted");
+
+    let pos_change_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM changes WHERE community_id = $1 AND entity_kind = 'person_operation_state' AND entity_id = $2 AND scope_operation_id = $3",
+    )
+    .bind(fix.community_id)
+    .bind(res_rt03_extra)
+    .bind(op_rt03_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pos_change_count, 1,
+        "person_operation_state change event must be emitted"
+    );
+
+    // Test 4b: Amending visitor into a CLOSED operation must return 409 OPERATION_CLOSED
+    let vis_closed = Uuid::new_v4();
+    let res_closed_extra = Uuid::new_v4();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga Closed Op', 'ADULT', TRUE)")
+        .bind(res_closed_extra)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE operations SET status = 'CLOSED', closed_at = NOW() WHERE id = $1")
+        .bind(op_rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visitors (id, community_id, operation_id, site_id, minimal_label, observation_code, observer_id, observed_at, status) VALUES ($1, $2, $3, $4, 'Tamu Op Tutup', 'vis-closed', $5, NOW(), 'UNMATCHED')")
+        .bind(vis_closed)
+        .bind(fix.community_id)
+        .bind(op_rt03_id)
+        .bind(site_rt03)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let (st, closed_amend_err) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/visitors/{vis_closed}/match"),
+        Some(&fix.coord.access_token),
+        Some(json!({
+            "decision": "MATCH",
+            "resident_id": res_closed_extra,
+            "reason": "Coba amend ke operasi tertutup",
+            "amend_into_operation": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "amend on CLOSED op must fail 409: {closed_amend_err}"
+    );
+    assert_eq!(closed_amend_err["error"]["code"], "OPERATION_CLOSED");
+
+    temp.cleanup().await;
+}

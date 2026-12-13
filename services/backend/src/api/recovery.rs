@@ -127,6 +127,8 @@ pub struct LifecyclePhaseDto {
 #[derive(Debug, Deserialize, Default)]
 pub struct EvaluationQuery {
     pub external: Option<bool>,
+    pub live: Option<bool>,
+    pub snapshot_version: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +169,53 @@ pub struct EvaluationMetricsDto {
     pub recovery_cases_resolved: i64,
     pub recovery_cases_closed: i64,
     pub area_breakdown: Vec<AreaEvaluationCellDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredAreaEvaluation {
+    area_id: Uuid,
+    metrics: EvaluationMetricsDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredEvaluationPayload {
+    #[serde(flatten)]
+    overall: EvaluationMetricsDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    per_area_raw: Vec<StoredAreaEvaluation>,
+}
+
+fn apply_external_suppression_to_metrics(
+    metrics: &mut EvaluationMetricsDto,
+    suppress: bool,
+) -> bool {
+    let mut any_suppressed = false;
+    for cell in &mut metrics.area_breakdown {
+        if cell.suppressed {
+            any_suppressed = true;
+            continue;
+        }
+        let mut cell_sup = false;
+        for slot in [
+            &mut cell.total_targets,
+            &mut cell.verified_shelter,
+            &mut cell.verified_other,
+            &mut cell.unknown,
+        ] {
+            if let Some(v) = *slot {
+                let (next_val, did_sup) = suppress_small(v, suppress);
+                *slot = next_val;
+                if did_sup {
+                    cell_sup = true;
+                }
+            }
+        }
+        if cell_sup {
+            cell.suppressed = true;
+            any_suppressed = true;
+        }
+    }
+    any_suppressed
 }
 
 #[derive(Debug, Serialize)]
@@ -237,27 +286,6 @@ pub(crate) fn opaque_assignee_ref(membership_id: Uuid) -> String {
     format!("staff:{}", &hex[..12])
 }
 
-async fn has_recovery_authority(
-    tx: &mut Transaction<'_, Postgres>,
-    member: &ActiveMember,
-    mode: &str,
-    area_id: Option<Uuid>,
-    op_id: Option<Uuid>,
-) -> Result<bool, AppError> {
-    if member.can_manage_area(area_id) {
-        return Ok(true);
-    }
-    for cap in ["manage_recovery", "manage_operation", "review_conflict"] {
-        if member
-            .has_scoped_capability_exec(&mut **tx, cap, Some(mode), area_id, None, op_id)
-            .await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 async fn has_recovery_authority_for_case_tx<'e, E>(
     executor: E,
     member: &ActiveMember,
@@ -270,9 +298,46 @@ async fn has_recovery_authority_for_case_tx<'e, E>(
 where
     E: sqlx::PgExecutor<'e>,
 {
-    if member.can_manage_area(area_id) {
+    if member.is_desa_coordinator() {
         return Ok(true);
     }
+    if member.role == "resident" {
+        return Ok(false);
+    }
+    if member.is_rt_coordinator() {
+        let Some(rt_area) = member.area_id else {
+            return Ok(false);
+        };
+        if area_id != Some(rt_area) {
+            return Ok(false);
+        }
+        let op_in_rt_or_untargeted: bool = sqlx::query_scalar(
+            r#"
+            SELECT
+                NOT EXISTS (
+                    SELECT 1 FROM operation_targets ot0
+                    WHERE ot0.community_id = $1 AND ot0.operation_id = $2
+                )
+                OR EXISTS (
+                    SELECT 1 FROM operation_targets ot
+                    WHERE ot.community_id = $1
+                      AND ot.operation_id = $2
+                      AND ot.area_id_snapshot = $3
+                      AND ot.excluded_at IS NULL
+                )
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(op_id)
+        .bind(rt_area)
+        .fetch_one(executor)
+        .await?;
+        return Ok(op_in_rt_or_untargeted);
+    }
+    if member.role != "volunteer" {
+        return Ok(false);
+    }
+
     let allowed: bool = sqlx::query_scalar(
         r#"
         SELECT EXISTS (
@@ -286,6 +351,21 @@ where
               AND g.capability IN ('manage_recovery', 'manage_operation', 'review_conflict')
               AND (g.area_id IS NULL OR g.area_id = $4)
               AND (g.operation_id IS NULL OR g.operation_id = $5)
+              AND (
+                  g.area_id IS NULL
+                  OR g.operation_id IS NOT NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM operation_targets ot0
+                      WHERE ot0.community_id = $1 AND ot0.operation_id = $5
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM operation_targets ot
+                      WHERE ot.community_id = $1
+                        AND ot.operation_id = $5
+                        AND ot.area_id_snapshot = g.area_id
+                        AND ot.excluded_at IS NULL
+                  )
+              )
               AND (
                   g.site_id IS NULL
                   OR EXISTS (
@@ -380,8 +460,9 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
         WHERE community_id = $1
           AND mode = $2
           AND status = 'OPEN'
-          AND operation_id = $3
+          AND (operation_id = $3 OR operation_id IS NULL)
         ORDER BY created_at ASC
+        FOR UPDATE
         "#,
     )
     .bind(community_id)
@@ -392,19 +473,6 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
 
     let mut created_count = 0usize;
     for help in pending_helps {
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM recovery_cases WHERE community_id = $1 AND mode = $2 AND original_help_id = $3 LIMIT 1",
-        )
-        .bind(community_id)
-        .bind(mode)
-        .bind(help.id)
-        .fetch_optional(&mut **tx)
-        .await?;
-
-        if existing.is_some() {
-            continue;
-        }
-
         let (subject_kind, subject_id) = match (
             help.subject_kind.as_str(),
             help.resident_id,
@@ -418,10 +486,10 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
         };
 
         let area_id = resolve_subject_scope_tx(tx, community_id, subject_kind, subject_id).await?;
-        let case_id = Uuid::new_v4();
+        let candidate_case_id = Uuid::new_v4();
         let subj_ref = opaque_subject_ref(subject_kind, subject_id);
 
-        sqlx::query(
+        let inserted_id: Option<Uuid> = sqlx::query_scalar(
             r#"
             INSERT INTO recovery_cases (
                 id, community_id, mode, source_operation_id, original_help_id,
@@ -429,9 +497,13 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
                 status, authority_ref, version, created_by
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'OPEN', 'carry_over_on_close', 1, $11)
+            ON CONFLICT (community_id, mode, original_help_id)
+            WHERE original_help_id IS NOT NULL
+            DO NOTHING
+            RETURNING id
             "#,
         )
-        .bind(case_id)
+        .bind(candidate_case_id)
         .bind(community_id)
         .bind(mode)
         .bind(operation_id)
@@ -442,8 +514,12 @@ pub(crate) async fn carryover_unresolved_help_on_close_tx(
         .bind(&subj_ref)
         .bind(&help.category)
         .bind(actor_id)
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
+
+        let Some(case_id) = inserted_id else {
+            continue;
+        };
 
         sqlx::query(
             r#"
@@ -725,12 +801,14 @@ pub async fn create_recovery_case(
         return Err(AppError::NotFound);
     };
 
-    if !has_recovery_authority(
-        &mut tx,
+    if !has_recovery_authority_for_case_tx(
+        &mut *tx,
         &member,
         mode,
         Some(area_id),
-        Some(req.source_operation_id),
+        req.source_operation_id,
+        &req.subject_kind,
+        req.subject_id,
     )
     .await?
     {
@@ -740,7 +818,66 @@ pub async fn create_recovery_case(
         ));
     }
 
-    // Idempotent carry-over check by original_help_id (with subject, area, and operation validation)
+    // When `source_operation_id` defines explicit targets, verify that the subject or its area is
+    // actually associated with that operation (target snapshot, shelter stay, or bound/unbound help request).
+    let subject_linked_to_op: bool = sqlx::query_scalar(
+        r#"
+        SELECT
+            NOT EXISTS (
+                SELECT 1 FROM operation_targets ot0
+                WHERE ot0.community_id = $1 AND ot0.operation_id = $2
+            )
+            OR EXISTS (
+                SELECT 1 FROM operation_targets ot
+                WHERE ot.community_id = $1
+                  AND ot.operation_id = $2
+                  AND ot.area_id_snapshot = $3
+            )
+            OR EXISTS (
+                SELECT 1 FROM shelter_stays ss
+                WHERE ss.community_id = $1
+                  AND ss.operation_id = $2
+                  AND (
+                      ($4 = 'resident' AND ss.resident_id = $5)
+                      OR (
+                          $4 = 'household'
+                          AND EXISTS (
+                              SELECT 1 FROM residents r
+                              WHERE r.community_id = $1
+                                AND r.id = ss.resident_id
+                                AND r.household_id = $5
+                          )
+                      )
+                  )
+            )
+            OR (
+                $6::UUID IS NOT NULL
+                AND EXISTS (
+                    SELECT 1 FROM help_requests hr
+                    WHERE hr.community_id = $1
+                      AND hr.id = $6
+                      AND (hr.operation_id = $2 OR hr.operation_id IS NULL)
+                )
+            )
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(req.source_operation_id)
+    .bind(area_id)
+    .bind(&req.subject_kind)
+    .bind(req.subject_id)
+    .bind(req.original_help_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !subject_linked_to_op {
+        return Err(AppError::InvalidInput(
+            "Subjek atau wilayah kasus pemulihan tidak terkait dengan source_operation_id yang dipilih."
+                .to_string(),
+        ));
+    }
+
+    // Idempotent carry-over check by original_help_id (serialize concurrent creates via FOR UPDATE OF hr
+    // AND ON CONFLICT DO NOTHING on uq_recovery_carryover_help).
     if let Some(help_id) = req.original_help_id {
         #[allow(clippy::type_complexity)]
         let help_meta: Option<(
@@ -761,6 +898,7 @@ pub async fn create_recovery_case(
                 LEFT JOIN households h_res
                   ON h_res.community_id = r.community_id AND h_res.id = r.household_id
                 WHERE hr.community_id = $1 AND hr.mode = $2 AND hr.id = $3
+                FOR UPDATE OF hr
                 "#,
         )
         .bind(member.community_id)
@@ -844,7 +982,7 @@ pub async fn create_recovery_case(
         .filter(|s| !s.is_empty())
         .unwrap_or("Kasus tindak lanjut pemulihan dicatat.");
 
-    let inserted = sqlx::query_as::<_, RecoveryCaseRow>(
+    let maybe_inserted = sqlx::query_as::<_, RecoveryCaseRow>(
         r#"
         INSERT INTO recovery_cases (
             id, community_id, mode, source_operation_id, original_help_id,
@@ -852,6 +990,9 @@ pub async fn create_recovery_case(
             status, authority_ref, next_review_at, version, created_by
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'OPEN', $11, $12, 1, $13)
+        ON CONFLICT (community_id, mode, original_help_id)
+        WHERE original_help_id IS NOT NULL
+        DO NOTHING
         RETURNING id, mode, source_operation_id, original_help_id, subject_kind,
                   area_id, subject_ref, category, status, assignee_membership_id,
                   assignee_ref, next_review_at, version, created_at, updated_at
@@ -870,8 +1011,40 @@ pub async fn create_recovery_case(
     .bind(req.authority_ref.as_deref().map(str::trim))
     .bind(next_review_at)
     .bind(member.account_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+
+    let Some(inserted) = maybe_inserted else {
+        let help_id = req.original_help_id.ok_or_else(|| {
+            AppError::ServiceUnavailable(
+                "Konflik tak terduga saat membuat recovery case.".to_string(),
+            )
+        })?;
+        let existing = sqlx::query_as::<_, RecoveryCaseRow>(
+            r#"
+            SELECT id, mode, source_operation_id, original_help_id, subject_kind,
+                   area_id, subject_ref, category, status, assignee_membership_id,
+                   assignee_ref, next_review_at, version, created_at, updated_at
+            FROM recovery_cases
+            WHERE community_id = $1 AND mode = $2 AND original_help_id = $3
+            LIMIT 1
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(mode)
+        .bind(help_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok((
+            StatusCode::OK,
+            Json(wrap_response(
+                RecoveryCaseDto::from(existing),
+                state.magma_mode,
+                Some(member.scope_epoch),
+            )),
+        ));
+    };
 
     sqlx::query(
         r#"
@@ -1986,7 +2159,146 @@ pub async fn get_operation_evaluation(
     };
 
     let external = query.external.unwrap_or(false);
+    let live = query.live.unwrap_or(false);
+    if let Some(sv) = query.snapshot_version {
+        if sv < 1 {
+            return Err(AppError::InvalidInput(
+                "snapshot_version minimal 1.".to_string(),
+            ));
+        }
+        if live {
+            return Err(AppError::InvalidInput(
+                "Parameter live=true tidak dapat digabung dengan snapshot_version.".to_string(),
+            ));
+        }
+    }
+
     let mut conn = state.db.acquire().await?;
+
+    #[derive(sqlx::FromRow)]
+    struct StoredEvaluationRow {
+        snapshot_version: i64,
+        as_of: OffsetDateTime,
+        aggregate_metrics: serde_json::Value,
+        small_cell_suppressed: bool,
+        notes: Option<String>,
+    }
+
+    if !live {
+        let saved_row = if let Some(sv) = query.snapshot_version {
+            let row = sqlx::query_as::<_, StoredEvaluationRow>(
+                r#"
+                SELECT snapshot_version, as_of, aggregate_metrics, small_cell_suppressed, notes
+                FROM operation_evaluations
+                WHERE community_id = $1 AND operation_id = $2 AND snapshot_version = $3
+                LIMIT 1
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(op_id)
+            .bind(sv)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if row.is_none() {
+                return Err(AppError::NotFound);
+            }
+            row
+        } else {
+            sqlx::query_as::<_, StoredEvaluationRow>(
+                r#"
+                SELECT snapshot_version, as_of, aggregate_metrics, small_cell_suppressed, notes
+                FROM operation_evaluations
+                WHERE community_id = $1 AND operation_id = $2
+                ORDER BY snapshot_version DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(member.community_id)
+            .bind(op_id)
+            .fetch_optional(&mut *conn)
+            .await?
+        };
+
+        if let Some(saved) = saved_row {
+            let enforce_suppression = external || saved.small_cell_suppressed;
+            if let Ok(stored_payload) =
+                serde_json::from_value::<StoredEvaluationPayload>(saved.aggregate_metrics)
+            {
+                let scoped_metrics_opt = match area_scope {
+                    None => Some(stored_payload.overall),
+                    Some(rt_area) => {
+                        if stored_payload.per_area_raw.is_empty() {
+                            None
+                        } else {
+                            let mut slice = stored_payload
+                                .per_area_raw
+                                .into_iter()
+                                .find(|entry| entry.area_id == rt_area)
+                                .map(|entry| entry.metrics)
+                                .unwrap_or(EvaluationMetricsDto {
+                                    initial_targets_count: 0,
+                                    active_targets_count: 0,
+                                    verified_shelter: 0,
+                                    verified_assembly: 0,
+                                    verified_departed: 0,
+                                    verified_elsewhere: 0,
+                                    verified_checked_out: 0,
+                                    verified_returned: 0,
+                                    reported_unverified: 0,
+                                    unknown: 0,
+                                    conflicts: 0,
+                                    unlisted_visitors_unmatched: None,
+                                    unmet_needs_open: 0,
+                                    help_requests_open: 0,
+                                    recovery_cases_open: 0,
+                                    recovery_cases_resolved: 0,
+                                    recovery_cases_closed: 0,
+                                    area_breakdown: Vec::new(),
+                                });
+                            slice.unlisted_visitors_unmatched = None;
+                            Some(slice)
+                        }
+                    }
+                };
+
+                if let Some(mut metrics) = scoped_metrics_opt {
+                    let suppressed =
+                        apply_external_suppression_to_metrics(&mut metrics, enforce_suppression);
+                    // Snapshot notes are authored for the whole operation, so an area-scoped (RT)
+                    // caller must never receive them.
+                    let notes = if area_scope.is_some() {
+                        None
+                    } else {
+                        saved.notes
+                    };
+                    return Ok((
+                        StatusCode::OK,
+                        Json(wrap_response(
+                            OperationEvaluationDto {
+                                operation_id: op_id,
+                                mode,
+                                operation_status: op_status,
+                                snapshot_version: Some(saved.snapshot_version),
+                                small_cell_suppressed: suppressed,
+                                external_view: enforce_suppression,
+                                notes,
+                                as_of: format_utc(saved.as_of),
+                                metrics,
+                                disclaimer:
+                                    "Ringkasan dihitung dari data otoritatif; bukan klaim keselamatan.",
+                            },
+                            state.magma_mode,
+                            Some(member.scope_epoch),
+                        )),
+                    ));
+                }
+            }
+        }
+    }
+
+    // Live preview (either no saved snapshot exists yet, or `?live=true` was explicitly requested):
+    // `snapshot_version` and `notes` are intentionally `None` so live metrics never claim to belong
+    // to an older persisted snapshot version.
     let (metrics, suppressed) = compute_evaluation_metrics_tx(
         &mut conn,
         member.community_id,
@@ -1997,24 +2309,6 @@ pub async fn get_operation_evaluation(
     )
     .await?;
 
-    // Snapshot notes are authored for the whole operation, so an area-scoped (RT) caller must
-    // not receive them: they may describe targets outside that RT.
-    let latest_snap: Option<(i64, Option<String>)> = if area_scope.is_some() {
-        sqlx::query_as(
-            "SELECT snapshot_version, NULL::TEXT FROM operation_evaluations WHERE operation_id = $1 ORDER BY snapshot_version DESC LIMIT 1",
-        )
-        .bind(op_id)
-        .fetch_optional(&mut *conn)
-        .await?
-    } else {
-        sqlx::query_as(
-            "SELECT snapshot_version, notes FROM operation_evaluations WHERE operation_id = $1 ORDER BY snapshot_version DESC LIMIT 1",
-        )
-        .bind(op_id)
-        .fetch_optional(&mut *conn)
-        .await?
-    };
-
     Ok((
         StatusCode::OK,
         Json(wrap_response(
@@ -2022,10 +2316,10 @@ pub async fn get_operation_evaluation(
                 operation_id: op_id,
                 mode,
                 operation_status: op_status,
-                snapshot_version: latest_snap.as_ref().map(|(v, _)| *v),
+                snapshot_version: None,
                 small_cell_suppressed: suppressed,
                 external_view: external,
-                notes: latest_snap.and_then(|(_, n)| n),
+                notes: None,
                 as_of: format_utc(OffsetDateTime::now_utc()),
                 metrics,
                 disclaimer: "Ringkasan dihitung dari data otoritatif; bukan klaim keselamatan.",
@@ -2096,9 +2390,51 @@ pub async fn create_operation_evaluation(
     }
 
     let external = req.external_suppressed.unwrap_or(false);
-    let (metrics, suppressed) =
-        compute_evaluation_metrics_tx(&mut tx, member.community_id, op_id, &mode, None, external)
+    let (raw_overall, _) =
+        compute_evaluation_metrics_tx(&mut tx, member.community_id, op_id, &mode, None, false)
             .await?;
+
+    let op_areas: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT area_id_snapshot
+        FROM operation_targets
+        WHERE community_id = $1 AND operation_id = $2
+        ORDER BY area_id_snapshot ASC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(op_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut per_area_raw = Vec::with_capacity(op_areas.len());
+    for aid in op_areas {
+        let (area_metrics, _) = compute_evaluation_metrics_tx(
+            &mut tx,
+            member.community_id,
+            op_id,
+            &mode,
+            Some(aid),
+            false,
+        )
+        .await?;
+        per_area_raw.push(StoredAreaEvaluation {
+            area_id: aid,
+            metrics: area_metrics,
+        });
+    }
+
+    let mut response_metrics = raw_overall.clone();
+    let suppressed = apply_external_suppression_to_metrics(&mut response_metrics, external);
+    let stored_overall = if external {
+        response_metrics.clone()
+    } else {
+        raw_overall
+    };
+    let stored_payload = StoredEvaluationPayload {
+        overall: stored_overall,
+        per_area_raw,
+    };
 
     let max_ver: Option<i64> = sqlx::query_scalar(
         "SELECT MAX(snapshot_version) FROM operation_evaluations WHERE operation_id = $1",
@@ -2108,7 +2444,7 @@ pub async fn create_operation_evaluation(
     .await?;
     let next_ver = max_ver.unwrap_or(0) + 1;
     let now = OffsetDateTime::now_utc();
-    let metrics_json = serde_json::to_value(&metrics).map_err(|_| {
+    let metrics_json = serde_json::to_value(&stored_payload).map_err(|_| {
         AppError::ServiceUnavailable("Gagal serialisasi metrik evaluasi.".to_string())
     })?;
 
@@ -2162,7 +2498,7 @@ pub async fn create_operation_evaluation(
                 external_view: external,
                 notes,
                 as_of: format_utc(now),
-                metrics,
+                metrics: response_metrics,
                 disclaimer: "Ringkasan dihitung dari data otoritatif; bukan klaim keselamatan.",
             },
             state.magma_mode,

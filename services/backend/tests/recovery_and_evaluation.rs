@@ -620,6 +620,61 @@ async fn t43_t44_t45_recovery_carryover_phase_cas_and_evaluation_suppression() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "snap eval: {snap}");
     assert_eq!(snap["data"]["snapshot_version"], 1);
+    let snap_as_of = snap["data"]["as_of"].as_str().unwrap().to_string();
+
+    // Test 10: Mutating source data after snapshot does NOT alter `GET /evaluation` (snapshot stays consistent),
+    // while `?live=true` computes fresh metrics with `snapshot_version: null` and `notes: null`.
+    let hr_post_snap = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, 'transport', 'OPEN', $6, $7)",
+    )
+    .bind(hr_post_snap)
+    .bind(community_id)
+    .bind(hh01_id)
+    .bind(res1)
+    .bind(op_id)
+    .bind(coord_acc_id)
+    .bind(Uuid::new_v4())
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, eval_after_mutate) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/evaluation"),
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "eval snapshot read: {eval_after_mutate}"
+    );
+    assert_eq!(eval_after_mutate["data"]["snapshot_version"], 1);
+    assert_eq!(eval_after_mutate["data"]["as_of"], snap_as_of);
+    assert_eq!(
+        eval_after_mutate["data"]["metrics"]["help_requests_open"],
+        1
+    );
+    assert_eq!(
+        eval_after_mutate["data"]["notes"],
+        "Evaluasi awal pasca-operasi"
+    );
+
+    let (st, eval_live) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/operations/{op_id}/evaluation?live=true"),
+        Some(coord_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "eval live preview: {eval_live}");
+    assert!(eval_live["data"]["snapshot_version"].is_null());
+    assert!(eval_live["data"]["notes"].is_null());
+    assert_eq!(eval_live["data"]["metrics"]["help_requests_open"], 2);
 
     temp.cleanup().await;
 }
@@ -1710,17 +1765,24 @@ async fn rt_evaluation_stays_in_area_and_operation_grant_cannot_move_community_p
         .unwrap();
     }
 
-    // Operation-wide snapshot with notes authored for the whole operation.
-    sqlx::query(
-        "INSERT INTO operation_evaluations (id, community_id, operation_id, mode, snapshot_version, as_of, aggregate_metrics, small_cell_suppressed, notes, reviewer_id) VALUES ($1, $2, $3, 'operational', 1, NOW(), '{}'::jsonb, FALSE, 'Catatan mencakup RT 01 dan RT 03', $4)",
+    // Operation-wide snapshot with notes authored for the whole operation (via real POST /evaluation).
+    let (_, desa_eval_login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "desa_eval", "password": pw })),
     )
-    .bind(Uuid::new_v4())
-    .bind(community_id)
-    .bind(op_id)
-    .bind(ids["desa_eval"].0)
-    .execute(&temp.pool)
-    .await
-    .unwrap();
+    .await;
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op_id}/evaluation"),
+        Some(desa_eval_login["data"]["access_token"].as_str().unwrap()),
+        Some(json!({ "notes": "Catatan mencakup RT 01 dan RT 03", "external_suppressed": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
 
     let mut tokens = std::collections::HashMap::new();
     for uname in ["desa_eval", "rt01_eval", "vol_op_eval"] {
@@ -1882,6 +1944,226 @@ async fn rt_evaluation_stays_in_area_and_operation_grant_cannot_move_community_p
     .await;
     assert_eq!(st, StatusCode::OK, "desa phase: {desa_phase}");
     assert_eq!(desa_phase["data"]["phase"], "RESPONSE");
+
+    temp.cleanup().await;
+}
+
+/// Regression test 9 + concurrent `create_recovery_case` idempotency:
+/// - Closing `op1` carries over `op1`-bound AND `operation_id IS NULL` OPEN help requests,
+///   while leaving `op2`-bound help requests untouched (`preserved_open_help_requests` matches).
+/// - Parallel `POST /api/v1/recovery/cases` with identical `original_help_id` both return success
+///   pointing to the exact same `case_id` with zero 500/409 errors.
+#[tokio::test]
+async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idempotency() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+
+    let community_id = Uuid::new_v4();
+    let rt01_id = Uuid::new_v4();
+    let volcano_id = Uuid::new_v4();
+    let hh01_id = Uuid::new_v4();
+    let res1 = Uuid::new_v4();
+    let desa_acc = Uuid::new_v4();
+    let desa_mem = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO communities (id, label, active) VALUES ($1, 'Komunitas Carryover', TRUE)",
+    )
+    .bind(community_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 01', TRUE)")
+        .bind(rt01_id)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO community_seq (community_id, mode) VALUES ($1, 'operational')")
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public_volcanoes (id, source_key, mode, name) VALUES ($1, 'sim-co-01', 'fixture', 'Gunung CO')")
+        .bind(volcano_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT01-CO-1', TRUE)")
+        .bind(hh01_id)
+        .bind(community_id)
+        .bind(rt01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga CO', 'ADULT', TRUE)")
+        .bind(res1)
+        .bind(community_id)
+        .bind(hh01_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'desa_co', $2, FALSE)")
+        .bind(desa_acc)
+        .bind(&pw_hash)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, active) VALUES ($1, $2, $3, 'coordinator', TRUE)")
+        .bind(desa_mem)
+        .bind(desa_acc)
+        .bind(community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    let (_, login) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "desa_co", "password": pw })),
+    )
+    .await;
+    let tok = login["data"]["access_token"].as_str().unwrap().to_string();
+
+    let op1_id = Uuid::new_v4();
+    let op2_id = Uuid::new_v4();
+    for (oid, st, sk) in [(op1_id, "OPEN", "SK-CO-1"), (op2_id, "DRAFT", "SK-CO-2")] {
+        sqlx::query("INSERT INTO operations (id, community_id, mode, volcano_id, authority_ref, authority_source, authority_issued_at, status, version, created_by) VALUES ($1, $2, 'operational', $3, $4, 'BPBD', NOW(), $5, 1, $6)")
+            .bind(oid)
+            .bind(community_id)
+            .bind(volcano_id)
+            .bind(sk)
+            .bind(st)
+            .bind(desa_acc)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO operation_targets (community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot) VALUES ($1, $2, $3, $4, $5)")
+            .bind(community_id)
+            .bind(oid)
+            .bind(res1)
+            .bind(hh01_id)
+            .bind(rt01_id)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    let hr_op1 = Uuid::new_v4();
+    let hr_unbound = Uuid::new_v4();
+    let hr_op2 = Uuid::new_v4();
+    let hr_race = Uuid::new_v4();
+    for (hid, bound_op, cat) in [
+        (hr_op1, Some(op1_id), "mobility"),
+        (hr_unbound, None, "escort"),
+        (hr_op2, Some(op2_id), "medical"),
+    ] {
+        sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, $6, 'OPEN', $7, $8)")
+            .bind(hid)
+            .bind(community_id)
+            .bind(hh01_id)
+            .bind(res1)
+            .bind(bound_op)
+            .bind(cat)
+            .bind(desa_acc)
+            .bind(Uuid::new_v4())
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+    }
+
+    // Close op1 -> carries over hr_op1 + hr_unbound (2), leaves hr_op2 untouched!
+    let (st, closed) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/operations/{op1_id}/close"),
+        Some(&tok),
+        Some(json!({ "expected_version": 1, "reason": "Tutup op1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "close op1: {closed}");
+    assert_eq!(closed["data"]["preserved_open_help_requests"], 2);
+
+    let (st, rec_list) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/recovery/cases?mode=operational&source_operation_id={op1_id}"),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let carried_helps: Vec<&str> = rec_list["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["original_help_id"].as_str())
+        .collect();
+    assert_eq!(carried_helps.len(), 2);
+    assert!(carried_helps.contains(&hr_op1.to_string().as_str()));
+    assert!(carried_helps.contains(&hr_unbound.to_string().as_str()));
+    assert!(!carried_helps.contains(&hr_op2.to_string().as_str()));
+
+    // Concurrent POST /api/v1/recovery/cases with identical original_help_id -> zero errors, 1 case row
+    sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, 'transport', 'OPEN', $6, $7)")
+        .bind(hr_race)
+        .bind(community_id)
+        .bind(hh01_id)
+        .bind(res1)
+        .bind(op2_id)
+        .bind(desa_acc)
+        .bind(Uuid::new_v4())
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let body = json!({
+        "mode": "operational",
+        "source_operation_id": op2_id,
+        "original_help_id": hr_race,
+        "subject_kind": "resident",
+        "subject_id": res1,
+        "category": "transport"
+    });
+    let ((st1, r1), (st2, r2)) = tokio::join!(
+        send_req(
+            &app,
+            Method::POST,
+            "/api/v1/recovery/cases",
+            Some(&tok),
+            Some(body.clone())
+        ),
+        send_req(
+            &app,
+            Method::POST,
+            "/api/v1/recovery/cases",
+            Some(&tok),
+            Some(body)
+        ),
+    );
+    assert!(
+        matches!(st1, StatusCode::CREATED | StatusCode::OK),
+        "concurrent create 1 failed: {st1} {r1}"
+    );
+    assert!(
+        matches!(st2, StatusCode::CREATED | StatusCode::OK),
+        "concurrent create 2 failed: {st2} {r2}"
+    );
+    assert_eq!(r1["data"]["case_id"], r2["data"]["case_id"]);
+    let count_for_help: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM recovery_cases WHERE community_id = $1 AND original_help_id = $2",
+    )
+    .bind(community_id)
+    .bind(hr_race)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(count_for_help, 1);
 
     temp.cleanup().await;
 }

@@ -310,7 +310,6 @@ async fn hydrate_projection(
                               AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
                               AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                               AND g_fp.capability = 'review_priority'
-                              AND ($6::UUID IS NULL OR h.area_id = $6)
                               AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
                               AND g_fp.site_id IS NULL
                               AND (
@@ -348,7 +347,6 @@ async fn hydrate_projection(
                               AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
                               AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                               AND g_fp.capability = 'review_priority'
-                              AND ($6::UUID IS NULL OR h.area_id = $6)
                               AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
                               AND g_fp.site_id IS NULL
                               AND (
@@ -386,7 +384,6 @@ async fn hydrate_projection(
                               AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
                               AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                               AND g_fp.capability = 'review_priority'
-                              AND ($6::UUID IS NULL OR h.area_id = $6)
                               AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
                               AND g_fp.site_id IS NULL
                               AND (
@@ -420,7 +417,6 @@ async fn hydrate_projection(
             .bind(is_volunteer)
             .bind(member.membership_id)
             .bind(mode)
-            .bind(member.area_id)
             .fetch_optional(&state.db)
             .await?
         }
@@ -624,27 +620,86 @@ async fn hydrate_projection(
             .await?
         }
         "handover" => {
+            let is_desa = member.is_desa_coordinator();
+            let rt_area_id = if member.is_rt_coordinator() {
+                member.area_id
+            } else {
+                None
+            };
             sqlx::query_scalar(
                 r#"
                 SELECT jsonb_build_object(
-                    'id', id,
-                    'community_id', community_id,
-                    'operation_id', operation_id,
-                    'site_id', site_id,
-                    'outgoing_actor_id', outgoing_actor_id,
-                    'incoming_actor_id', incoming_actor_id,
-                    'pending_manifest', pending_manifest,
-                    'unresolved_case_ids', unresolved_case_ids,
-                    'status', status,
-                    'created_at', created_at,
-                    'acknowledged_at', acknowledged_at
+                    'id', h.id,
+                    'community_id', h.community_id,
+                    'operation_id', h.operation_id,
+                    'site_id', h.site_id,
+                    'outgoing_actor_id', h.outgoing_actor_id,
+                    'incoming_actor_id', h.incoming_actor_id,
+                    'pending_manifest', CASE WHEN (
+                        $3::BOOL
+                        OR EXISTS (
+                            SELECT 1 FROM staff_grants g
+                            WHERE g.community_id = h.community_id
+                              AND g.membership_id = $5
+                              AND g.mode = COALESCE(o.mode, 'operational')
+                              AND g.revoked_at IS NULL
+                              AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                              AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+                              AND (h.site_id IS NOT NULL OR g.capability = 'manage_operation')
+                              AND ($6::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $6)
+                              AND (g.operation_id IS NULL OR (h.operation_id IS NOT NULL AND g.operation_id = h.operation_id))
+                              AND (g.site_id IS NULL OR (h.site_id IS NOT NULL AND g.site_id = h.site_id))
+                        )
+                    ) THEN h.pending_manifest ELSE '[]'::jsonb END,
+                    'unresolved_case_ids', CASE WHEN (
+                        $3::BOOL
+                        OR EXISTS (
+                            SELECT 1 FROM staff_grants g
+                            WHERE g.community_id = h.community_id
+                              AND g.membership_id = $5
+                              AND g.mode = COALESCE(o.mode, 'operational')
+                              AND g.revoked_at IS NULL
+                              AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                              AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                              AND g.capability IN ('manage_operation', 'manage_sites', 'verify_whereabouts')
+                              AND (h.site_id IS NOT NULL OR g.capability = 'manage_operation')
+                              AND ($6::UUID IS NULL OR g.area_id IS NULL OR g.area_id = $6)
+                              AND (g.operation_id IS NULL OR (h.operation_id IS NOT NULL AND g.operation_id = h.operation_id))
+                              AND (g.site_id IS NULL OR (h.site_id IS NOT NULL AND g.site_id = h.site_id))
+                        )
+                    ) THEN h.unresolved_case_ids ELSE ARRAY[]::uuid[] END,
+                    'status', h.status,
+                    'created_at', h.created_at,
+                    'acknowledged_at', h.acknowledged_at
                 )
-                FROM handovers
-                WHERE community_id = $1 AND id = $2
+                FROM handovers h
+                LEFT JOIN operations o ON o.community_id = h.community_id AND o.id = h.operation_id
+                WHERE h.community_id = $1
+                  AND h.id = $2
+                  AND (
+                      $3::BOOL
+                      OR h.outgoing_actor_id = $4
+                      OR h.incoming_actor_id = $4
+                      OR (
+                          $6::UUID IS NOT NULL
+                          AND EXISTS (
+                              SELECT 1 FROM memberships m
+                              WHERE m.community_id = h.community_id
+                                AND m.account_id IN (h.outgoing_actor_id, h.incoming_actor_id)
+                                AND m.area_id = $6
+                                AND m.active = TRUE
+                          )
+                      )
+                  )
                 "#,
             )
             .bind(community_id)
             .bind(entity_id)
+            .bind(is_desa)
+            .bind(member.account_id)
+            .bind(member.membership_id)
+            .bind(rt_area_id)
             .fetch_optional(&state.db)
             .await?
         }
@@ -801,21 +856,40 @@ pub async fn pull_sync_projections(
                       )
                   )
                   OR (
+                      c.entity_kind = 'recovery_case'
+                      AND EXISTS (
+                          SELECT 1 FROM recovery_cases rc
+                          WHERE rc.community_id = c.community_id
+                            AND rc.mode = c.mode
+                            AND rc.id = c.entity_id
+                            AND rc.assignee_membership_id = $4
+                      )
+                  )
+                  OR (
+                      c.entity_kind = 'handover'
+                      AND EXISTS (
+                          SELECT 1 FROM handovers h
+                          WHERE h.community_id = c.community_id
+                            AND h.id = c.entity_id
+                            AND (h.outgoing_actor_id = $6 OR h.incoming_actor_id = $6)
+                      )
+                  )
+                  OR (
                       c.entity_kind = 'priority_assessment'
                       AND (
                           EXISTS (
                               SELECT 1 FROM staff_grants g
                               WHERE g.community_id = c.community_id
-                                AND g.membership_id = $5
+                                AND g.membership_id = $4
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
                                 AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                                 AND g.capability = 'review_priority'
-                                AND ($4::UUID IS NULL OR c.scope_area_id IS NULL OR c.scope_area_id = $4)
-                                AND (g.area_id IS NULL OR g.area_id = c.scope_area_id)
+                                AND (g.area_id IS NULL OR (c.scope_area_id IS NOT NULL AND g.area_id = c.scope_area_id))
                                 AND g.site_id IS NULL
-                                AND (g.operation_id IS NULL OR g.operation_id = c.scope_operation_id)
+                                AND (g.operation_id IS NULL OR (c.scope_operation_id IS NOT NULL AND g.operation_id = c.scope_operation_id))
+                                AND (c.scope_area_id IS NOT NULL OR c.scope_operation_id IS NOT NULL)
                           )
                           OR EXISTS (
                               SELECT 1 FROM priority_assessments pa
@@ -824,19 +898,19 @@ pub async fn pull_sync_projections(
                               WHERE pa.community_id = c.community_id
                                 AND pa.id = c.entity_id
                                 AND t.mode = c.mode
-                                AND t.assignee_membership_id = $5
+                                AND t.assignee_membership_id = $4
                                 AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                                 AND (t.resident_id = r.id OR t.household_id = r.household_id)
                           )
                       )
                   )
                   OR (
-                      c.entity_kind NOT IN ('task', 'priority_assessment')
+                      c.entity_kind NOT IN ('task', 'priority_assessment', 'handover')
                       AND (
                           EXISTS (
                               SELECT 1 FROM staff_grants g
                               WHERE g.community_id = c.community_id
-                                AND g.membership_id = $5
+                                AND g.membership_id = $4
                                 AND g.mode = c.mode
                                 AND g.revoked_at IS NULL
                                 AND (g.expires_at IS NULL OR g.expires_at > NOW())
@@ -845,7 +919,6 @@ pub async fn pull_sync_projections(
                                     (c.entity_kind IN ('resident', 'household') AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation'))
                                     OR (c.entity_kind NOT IN ('resident', 'household') AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation', 'manage_sites', 'manage_recovery', 'review_conflict'))
                                 )
-                                AND ($4::UUID IS NULL OR c.scope_area_id IS NULL OR c.scope_area_id = $4)
                                 AND (g.area_id IS NULL OR (c.scope_area_id IS NOT NULL AND g.area_id = c.scope_area_id))
                                 AND (g.operation_id IS NULL OR (c.scope_operation_id IS NOT NULL AND g.operation_id = c.scope_operation_id))
                                 AND (g.site_id IS NULL OR (c.scope_site_id IS NOT NULL AND g.site_id = c.scope_site_id))
@@ -857,7 +930,7 @@ pub async fn pull_sync_projections(
                                   SELECT 1 FROM tasks t
                                   WHERE t.community_id = c.community_id
                                     AND t.request_id = c.entity_id
-                                    AND t.assignee_membership_id = $5
+                                    AND t.assignee_membership_id = $4
                                     AND t.status NOT IN ('CANCELLED', 'REVIEWED')
                               )
                           )
@@ -865,15 +938,15 @@ pub async fn pull_sync_projections(
                   )
               )
             ORDER BY c.seq ASC
-            LIMIT $6
+            LIMIT $5
             "#,
         )
         .bind(member.community_id)
         .bind(&mode)
         .bind(since)
-        .bind(member.area_id)
         .bind(member.membership_id)
         .bind(limit + 1)
+        .bind(member.account_id)
         .fetch_all(&state.db)
         .await?
     } else {
@@ -1261,8 +1334,7 @@ pub async fn get_bootstrap(
                         AND g.revoked_at IS NULL
                         AND (g.expires_at IS NULL OR g.expires_at > NOW())
                         AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
-                        AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
-                        AND ($4::uuid IS NULL OR COALESCE(h.area_id, h_res.area_id) = $4)
+                        AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
                         AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
                         AND g.site_id IS NULL
                         AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
@@ -1273,7 +1345,6 @@ pub async fn get_bootstrap(
         .bind(member.community_id)
         .bind(&mode)
         .bind(member.membership_id)
-        .bind(member.area_id)
         .fetch_one(&mut *tx)
         .await?
     } else {
@@ -1615,7 +1686,7 @@ pub async fn get_bootstrap(
                       AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
                       AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                       AND g_fp.capability = 'review_priority'
-                      AND ($5::UUID IS NULL OR h.area_id = $5)
+                      AND ($5::UUID IS NULL OR g_fp.area_id IS NULL OR h.area_id = $5)
                       AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
                       AND g_fp.site_id IS NULL
                       AND (
@@ -1653,7 +1724,7 @@ pub async fn get_bootstrap(
                       AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
                       AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                       AND g_fp.capability = 'review_priority'
-                      AND ($5::UUID IS NULL OR h.area_id = $5)
+                      AND ($5::UUID IS NULL OR g_fp.area_id IS NULL OR h.area_id = $5)
                       AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
                       AND g_fp.site_id IS NULL
                       AND (
@@ -1691,7 +1762,7 @@ pub async fn get_bootstrap(
                       AND (g_fp.expires_at IS NULL OR g_fp.expires_at > NOW())
                       AND (g_fp.area_id IS NOT NULL OR g_fp.site_id IS NOT NULL OR g_fp.operation_id IS NOT NULL)
                       AND g_fp.capability = 'review_priority'
-                      AND ($5::UUID IS NULL OR h.area_id = $5)
+                      AND ($5::UUID IS NULL OR g_fp.area_id IS NULL OR h.area_id = $5)
                       AND (g_fp.area_id IS NULL OR g_fp.area_id = h.area_id)
                       AND g_fp.site_id IS NULL
                       AND (
@@ -1733,7 +1804,7 @@ pub async fn get_bootstrap(
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
-                            AND ($5::UUID IS NULL OR h.area_id = $5)
+                            AND ($5::UUID IS NULL OR g.area_id IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
                             AND (
                                 g.operation_id IS NULL
@@ -1848,8 +1919,8 @@ pub async fn get_bootstrap(
                             AND g.revoked_at IS NULL
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
-                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority')
-                            AND ($6::UUID IS NULL OR COALESCE(h.area_id, h_res.area_id) = $6)
+                            AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
+                            AND ($6::UUID IS NULL OR g.area_id IS NULL OR COALESCE(h.area_id, h_res.area_id) = $6)
                             AND (g.area_id IS NULL OR g.area_id = COALESCE(h.area_id, h_res.area_id))
                             AND g.site_id IS NULL
                             AND (g.operation_id IS NULL OR g.operation_id = hr.operation_id)
@@ -2156,7 +2227,7 @@ pub async fn get_bootstrap(
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'transcribe_paper', 'contingency_record', 'review_priority', 'manage_operation')
-                            AND ($5::UUID IS NULL OR h.area_id = $5)
+                            AND ($5::UUID IS NULL OR g.area_id IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
                             AND (
                                 g.operation_id IS NULL
@@ -2343,7 +2414,7 @@ pub async fn get_bootstrap(
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'manage_operation')
-                            AND ($6::UUID IS NULL OR h.area_id = $6)
+                            AND ($6::UUID IS NULL OR g.area_id IS NULL OR h.area_id = $6)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
                             AND (g.operation_id IS NULL OR g.operation_id = pos.operation_id)
                             AND (
@@ -2664,7 +2735,7 @@ pub async fn get_bootstrap(
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability IN ('verify_whereabouts', 'manage_operation')
-                            AND ($6::UUID IS NULL OR ot.area_id_snapshot = $6)
+                            AND ($6::UUID IS NULL OR g.area_id IS NULL OR ot.area_id_snapshot = $6)
                             AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
                             AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
                             AND (
@@ -2751,7 +2822,7 @@ pub async fn get_bootstrap(
                             AND (g.expires_at IS NULL OR g.expires_at > NOW())
                             AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
                             AND g.capability = 'review_priority'
-                            AND ($5::UUID IS NULL OR h.area_id = $5)
+                            AND ($5::UUID IS NULL OR g.area_id IS NULL OR h.area_id = $5)
                             AND (g.area_id IS NULL OR g.area_id = h.area_id)
                             AND g.site_id IS NULL
                             AND (
