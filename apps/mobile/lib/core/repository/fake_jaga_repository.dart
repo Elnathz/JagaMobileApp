@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
@@ -5608,6 +5609,20 @@ class FakeJagaRepository implements JagaRepository {
     mode: command.mode,
     notes: command.notes,
     externalView: command.externalSuppressed,
+  );
+
+  @override
+  String? get krbWmsProxyBaseUrl => null;
+
+  @override
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) async => AppError<Uint8List>(
+    const AppFailure(
+      kind: AppFailureKind.unavailable,
+      code: 'ENDPOINT_UNAVAILABLE',
+      userMessage: 'Legenda KRB PVMBG belum tersedia pada mode simulasi.',
+    ),
   );
 
   @override

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
@@ -243,11 +244,26 @@ class AppController extends ChangeNotifier {
   CorridorRouteView? get activeRoute => _activeRoute;
   bool get routeInvalidated => _routeInvalidated;
   bool get isCalculatingRoute => _isCalculatingRoute;
+  bool get routeExpired =>
+      _activeRoute != null && _activeRoute!.isExpiredAt(DateTime.now().toUtc());
   bool get hasDisplayableRoute {
     final route = _activeRoute;
     final graph = _roadGraph;
     if (route == null || graph == null || _routeInvalidated) return false;
     return route.canDisplayPolylineFor(graph);
+  }
+
+  /// Marks an active corridor route as invalidated when its `validUntilUtc`
+  /// has elapsed (e.g., offline staleness check on resume/sync) (WBS 3.17).
+  bool checkActiveRouteFreshness({DateTime? nowUtc}) {
+    final route = _activeRoute;
+    if (route == null || _routeInvalidated) return false;
+    if (route.isExpiredAt(nowUtc ?? DateTime.now().toUtc())) {
+      _routeInvalidated = true;
+      notifyListeners();
+      return true;
+    }
+    return false;
   }
 
   String? get lastFailureCode => _lastFailureCode;
@@ -464,6 +480,12 @@ class AppController extends ChangeNotifier {
   bool get supportsOnlineAdmin => repository.supportsOnlineAdmin;
 
   bool get supportsTaskReassignment => repository.supportsTaskReassignment;
+
+  String? get krbWmsProxyBaseUrl => repository.krbWmsProxyBaseUrl;
+
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) => repository.fetchKrbLegendGraphic(layer: layer);
 
   List<VolunteerCandidateView> get volunteerCandidates =>
       repository.volunteerCandidates();

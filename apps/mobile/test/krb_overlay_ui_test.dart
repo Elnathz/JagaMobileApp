@@ -1,11 +1,182 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
+import 'package:jaga_mobile/core/config/app_config.dart';
+import 'package:jaga_mobile/core/database/jaga_database.dart';
+import 'package:jaga_mobile/core/errors/app_failure.dart';
+import 'package:jaga_mobile/core/errors/app_result.dart';
+import 'package:jaga_mobile/core/models/models.dart';
+import 'package:jaga_mobile/core/network/api_client.dart';
+import 'package:jaga_mobile/core/network/auth_api.dart';
+import 'package:jaga_mobile/core/network/auth_session_client.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:jaga_mobile/core/repository/http_jaga_repository.dart';
+import 'package:jaga_mobile/core/security/device_key_store.dart';
+import 'package:jaga_mobile/core/security/session_store.dart';
 import 'package:jaga_mobile/features/maps/krb_overlay_ui.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
+import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
 import 'package:material_ui/material_ui.dart';
+
+final Uint8List _valid1x1Png = Uint8List.fromList(const <int>[
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x06,
+  0x00,
+  0x00,
+  0x00,
+  0x1F,
+  0x15,
+  0xC4,
+  0x89,
+  0x00,
+  0x00,
+  0x00,
+  0x0A,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x78,
+  0x9C,
+  0x63,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x05,
+  0x00,
+  0x01,
+  0x0D,
+  0x0A,
+  0x2D,
+  0xB4,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4E,
+  0x44,
+  0xAE,
+  0x42,
+  0x60,
+  0x82,
+]);
+
+class _WmsMockAdapter implements HttpClientAdapter {
+  _WmsMockAdapter({this.failUpstream = false});
+
+  final bool failUpstream;
+  final List<Uri> requestedUris = <Uri>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requestedUris.add(options.uri);
+    if (failUpstream) {
+      return ResponseBody.fromString(
+        jsonEncode({
+          'error': {
+            'code': 'NOT_READY',
+            'message': 'Layanan lapisan KRB PVMBG belum merespons.',
+            'request_id': 'req-wms-503',
+          },
+        }),
+        503,
+        headers: const {
+          'content-type': ['application/json'],
+        },
+      );
+    }
+    return ResponseBody.fromBytes(
+      _valid1x1Png,
+      200,
+      headers: const {
+        'content-type': ['image/png'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _LiveKrbProxyStubRepo extends FakeJagaRepository {
+  _LiveKrbProxyStubRepo({
+    this.legendResult,
+    this.emptyUnverifiedPublic = false,
+  });
+
+  final AppResult<Uint8List>? legendResult;
+  final bool emptyUnverifiedPublic;
+
+  @override
+  Stream<List<VolcanoView>> watchPublicVolcanoes() => emptyUnverifiedPublic
+      ? Stream<List<VolcanoView>>.value(const <VolcanoView>[])
+      : super.watchPublicVolcanoes();
+
+  @override
+  Stream<List<SiteView>> watchPublicSites() => emptyUnverifiedPublic
+      ? Stream<List<SiteView>>.value(const <SiteView>[
+          SiteView(
+            id: 'site-1',
+            kind: SiteKind.shelter,
+            name: 'Posko A (Simulasi)',
+            coordsVerified: false,
+            status: SiteStatus.open,
+            capacity: 50,
+            sourceLabel: 'synthetic_fixture',
+            dataMode: DataMode.live,
+          ),
+        ])
+      : super.watchPublicSites();
+
+  @override
+  String? get krbWmsProxyBaseUrl =>
+      'http://127.0.0.1:18081/api/v1/public/geohazard/map-layer/wms?';
+
+  @override
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) async {
+    return legendResult ?? AppSuccess<Uint8List>(_valid1x1Png);
+  }
+}
 
 Widget _wrapMap({
   required AppController controller,
@@ -464,5 +635,197 @@ void main() {
         },
       );
     }
+
+    test(
+      'AppConfig.fromEnvironment defaults OSM tiles ON while HttpJagaRepository fetches KRB legend PNG from backend WMS proxy',
+      () async {
+        FlutterSecureStorage.setMockInitialValues(<String, String>{});
+        final envCfg = AppConfig.fromEnvironment();
+        expect(envCfg.enableOnlineMapTiles, isTrue);
+
+        final okAdapter = _WmsMockAdapter();
+        final dio = Dio(BaseOptions(baseUrl: 'https://jaga.example.test/'))
+          ..httpClientAdapter = okAdapter;
+        final client = ApiClient(dio);
+        final db = JagaDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = HttpJagaRepository(
+          client: client,
+          database: db,
+          sessionClient: AuthSessionClient(
+            api: AuthApi(client),
+            store: SessionStore(InMemorySecretStore()),
+            deviceKeys: DeviceKeyManager(InMemorySecretStore()),
+          ),
+        );
+        addTearDown(repo.dispose);
+
+        expect(
+          repo.krbWmsProxyBaseUrl,
+          'https://jaga.example.test/api/v1/public/geohazard/map-layer/wms?',
+        );
+        final res = await repo.fetchKrbLegendGraphic();
+        expect(res, isA<AppSuccess<Uint8List>>());
+        expect((res as AppSuccess<Uint8List>).data, _valid1x1Png);
+        expect(
+          okAdapter.requestedUris.single.queryParameters['request'],
+          'GetLegendGraphic',
+        );
+        expect(
+          okAdapter.requestedUris.single.queryParameters['layer'],
+          'pmbgi:KRB_GA_2023_KSP',
+        );
+
+        final failDio = Dio(BaseOptions(baseUrl: 'https://jaga.example.test'))
+          ..httpClientAdapter = _WmsMockAdapter(failUpstream: true);
+        final failClient = ApiClient(failDio);
+        final failDb = JagaDatabase(NativeDatabase.memory());
+        addTearDown(failDb.close);
+        final failRepo = HttpJagaRepository(
+          client: failClient,
+          database: failDb,
+          sessionClient: AuthSessionClient(
+            api: AuthApi(failClient),
+            store: SessionStore(InMemorySecretStore()),
+            deviceKeys: DeviceKeyManager(InMemorySecretStore()),
+          ),
+        );
+        addTearDown(failRepo.dispose);
+        final errRes = await failRepo.fetchKrbLegendGraphic();
+        expect(errRes, isA<AppError<Uint8List>>());
+        expect(errRes.failureOrNull?.kind, AppFailureKind.unavailable);
+      },
+    );
+
+    testWidgets(
+      'Backend WMS proxy KRB layer mounts WMSTileLayerOptions and genuine GetLegendGraphic PNG when available, and fails closed on 503',
+      (tester) async {
+        // 1. Live proxy available -> renders WMS TileLayer + real GetLegendGraphic PNG
+        final okRepo = _LiveKrbProxyStubRepo();
+        addTearDown(okRepo.dispose);
+        final okCtrl = AppController(repository: okRepo);
+        addTearDown(okCtrl.dispose);
+
+        await tester.pumpWidget(_wrapMap(controller: okCtrl));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('layer-krb-chip')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('map-krb-banner-ready')),
+          findsOneWidget,
+        );
+        expect(find.text('Peta KRB ditampilkan'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('map-krb-overlay-layer')),
+          findsOneWidget,
+        );
+        final tileLayer = tester.widget<TileLayer>(
+          find.descendant(
+            of: find.byKey(const ValueKey('map-krb-overlay-layer')),
+            matching: find.byType(TileLayer),
+          ),
+        );
+        expect(tileLayer.wmsOptions, isNotNull);
+        expect(
+          tileLayer.wmsOptions!.baseUrl,
+          'http://127.0.0.1:18081/api/v1/public/geohazard/map-layer/wms?',
+        );
+        expect(tileLayer.wmsOptions!.layers, const ['pmbgi:KRB_GA_2023_KSP']);
+        expect(tileLayer.wmsOptions!.version, '1.1.1');
+        expect(tileLayer.wmsOptions!.otherParameters['tiled'], 'true');
+
+        await tester.tap(
+          find.byKey(const ValueKey('map-krb-open-legend-button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('legend-krb-graphic')),
+          findsOneWidget,
+        );
+
+        // Close bottom sheet before testing 503 failure case
+        Navigator.of(
+          tester.element(find.byKey(const ValueKey('legend-krb-graphic'))),
+        ).pop();
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+
+        // 2. Backend returns 503 -> fail-closed error banner, no overlay, markers intact
+        final errRepo = _LiveKrbProxyStubRepo(
+          legendResult: AppError<Uint8List>(
+            const AppFailure(
+              kind: AppFailureKind.unavailable,
+              code: 'NOT_READY',
+              userMessage: 'Layanan lapisan KRB PVMBG belum merespons.',
+            ),
+          ),
+        );
+        addTearDown(errRepo.dispose);
+        final errCtrl = AppController(repository: errRepo);
+        addTearDown(errCtrl.dispose);
+
+        await tester.pumpWidget(_wrapMap(controller: errCtrl));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('layer-krb-chip')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('map-krb-banner-error')),
+          findsOneWidget,
+        );
+        expect(find.text('Peta KRB gagal dimuat'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('map-krb-overlay-layer')),
+          findsNothing,
+        );
+        expect(find.byType(MarkerLayer), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Plain-language sanitization cleans synthetic_fixture & (Simulasi), and keeps map + KRB layer usable when online tiles + WMS proxy are active without volcano coords yet',
+      (tester) async {
+        expect(displaySiteName('Posko A (Simulasi)'), 'Posko A');
+        expect(
+          displaySourceText('synthetic_fixture'),
+          'Data belum diverifikasi',
+        );
+
+        final repo = _LiveKrbProxyStubRepo(emptyUnverifiedPublic: true);
+        addTearDown(repo.dispose);
+        final controller = AppController(
+          repository: repo,
+          enableOnlineMapTiles: true,
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(_wrapMap(controller: controller));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('interactive-flutter-map-container')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('layer-krb-chip')), findsOneWidget);
+        expect(
+          find.text(
+            'Data gunung api resmi dan koordinat posko belum tersedia. Peta dasar dan area rawan tetap dapat dibuka.',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('map-view-toggle')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Posko A'), findsOneWidget);
+        expect(find.textContaining('(Simulasi)'), findsNothing);
+        expect(find.textContaining('synthetic_fixture'), findsNothing);
+        expect(find.text('Data belum diverifikasi'), findsOneWidget);
+      },
+    );
   });
 }

@@ -896,7 +896,7 @@ class _ReviewResolutionSheetState extends State<_ReviewResolutionSheet> {
               decoration: const InputDecoration(
                 labelText: 'Alasan keputusan koordinator',
                 hintText:
-                    'Contoh: Dikonfirmasi langsung bersama petugas posko dan RT',
+                    'Misalnya: Dikonfirmasi langsung bersama petugas posko dan RT',
               ),
             ),
             if (_modalError != null) ...[
@@ -1093,7 +1093,7 @@ class _VisitorMatchSheetState extends State<_VisitorMatchSheet> {
               decoration: const InputDecoration(
                 labelText: 'Alasan verifikasi petugas',
                 hintText:
-                    'Contoh: Keluarga mengenali langsung atau tamu dari luar desa',
+                    'Misalnya: Keluarga mengenali langsung atau tamu dari luar desa',
               ),
             ),
             if (_modalError != null) ...[
@@ -1270,7 +1270,7 @@ class _ContingencyObservationSheetState
               maxLength: 64,
               decoration: const InputDecoration(
                 labelText: 'Rujukan surat atau arahan otoritas',
-                hintText: 'Contoh: Arahan Kades / Surat Posko RT 02',
+                hintText: 'Misalnya: Arahan Kades / Surat Posko RT 02',
               ),
             ),
             const SizedBox(height: 10),
@@ -1489,7 +1489,7 @@ class _ContingencyMapSheetState extends State<_ContingencyMapSheet> {
               decoration: const InputDecoration(
                 labelText: 'Alasan pemetaan koordinator',
                 hintText:
-                    'Contoh: Diverifikasi sesuai surat kecamatan dan masuk operasi berjalan',
+                    'Misalnya: Diverifikasi sesuai surat kecamatan dan masuk operasi berjalan',
               ),
             ),
             if (_modalError != null) ...[

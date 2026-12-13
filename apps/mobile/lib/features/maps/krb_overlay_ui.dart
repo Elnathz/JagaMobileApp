@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/jaga_tokens.dart';
@@ -49,6 +51,7 @@ class KrbOverlayConfig {
     this.publishedAtUtc,
     this.fetchedAtUtc,
     this.legendItems = const <KrbLegendItem>[],
+    this.legendGraphicBytes,
     this.overlayLayerBuilder,
     this.errorDetail,
   });
@@ -65,6 +68,7 @@ class KrbOverlayConfig {
   final DateTime? publishedAtUtc;
   final DateTime? fetchedAtUtc;
   final List<KrbLegendItem> legendItems;
+  final Uint8List? legendGraphicBytes;
 
   /// Optional transparent raster layer builder supplied only after G15 and
   /// backend delivery contract approval. Rendered strictly above basemap and
@@ -72,7 +76,9 @@ class KrbOverlayConfig {
   final Widget Function(BuildContext context)? overlayLayerBuilder;
   final String? errorDetail;
 
-  bool get hasVerifiedLegend => legendItems.isNotEmpty;
+  bool get hasVerifiedLegend =>
+      legendItems.isNotEmpty ||
+      (legendGraphicBytes != null && legendGraphicBytes!.isNotEmpty);
 
   /// Fail-closed check: never render raster overlay if delivery contract or
   /// official legend/metadata is missing, or when offline/error/unavailable.
@@ -379,7 +385,29 @@ class KrbLegendSection extends StatelessWidget {
               style: tt.bodySmall?.copyWith(color: c.textPrimary),
             ),
           )
-        else
+        else ...[
+          if (config.legendGraphicBytes != null &&
+              config.legendGraphicBytes!.isNotEmpty)
+            Container(
+              key: const ValueKey('legend-krb-graphic'),
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: c.neutralTint,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: c.borderHairline),
+              ),
+              child: Image.memory(
+                config.legendGraphicBytes!,
+                fit: BoxFit.contain,
+                alignment: Alignment.centerLeft,
+                errorBuilder: (context, error, stackTrace) => Text(
+                  'Gambar legenda KRB tidak dapat ditampilkan.',
+                  style: tt.bodySmall,
+                ),
+              ),
+            ),
           for (var i = 0; i < config.legendItems.length; i++)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -418,6 +446,7 @@ class KrbLegendSection extends StatelessWidget {
                 ],
               ),
             ),
+        ],
         const SizedBox(height: 6),
         Text(
           krbOfficialDisclaimer,

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
@@ -81,6 +82,30 @@ class ApiClient {
       throw _mapDioException(error);
     } on FormatException {
       throw AppFailure.malformedPayload();
+    }
+  }
+
+  Future<Uint8List> getBytes(
+    String path, {
+    Map<String, dynamic>? query,
+    Map<String, String>? headers,
+  }) async {
+    try {
+      final response = await _dio.get<List<int>>(
+        path,
+        queryParameters: query,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: headers ?? const {'Accept': 'image/png'},
+        ),
+      );
+      final data = response.data;
+      if (data == null || data.isEmpty) {
+        throw AppFailure.malformedPayload();
+      }
+      return Uint8List.fromList(data);
+    } on DioException catch (error) {
+      throw _mapDioException(error);
     }
   }
 

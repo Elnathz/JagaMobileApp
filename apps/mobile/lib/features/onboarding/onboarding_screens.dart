@@ -433,9 +433,19 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _accountCtrl = TextEditingController(text: 'warga');
-  final _passwordCtrl = TextEditingController(text: 'simulasi-jaga-2026');
+  late final TextEditingController _accountCtrl;
+  late final TextEditingController _passwordCtrl;
   bool _obscure = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final prefillFixture = widget.controller.krbWmsProxyBaseUrl == null;
+    _accountCtrl = TextEditingController(text: prefillFixture ? 'warga' : '');
+    _passwordCtrl = TextEditingController(
+      text: prefillFixture ? 'simulasi-jaga-2026' : '',
+    );
+  }
 
   @override
   void dispose() {
