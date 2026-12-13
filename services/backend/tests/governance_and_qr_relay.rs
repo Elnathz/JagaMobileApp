@@ -3607,9 +3607,9 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
         .await
         .unwrap();
 
-    // Site A grant for vol_ho_site_a (used for manifest test & revocation test)
+    // Site A grant for vol_ho_site_a (manage_operation on site_a covers handover + site_a recovery cases)
     let site_a_grant_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_sites', $4, $5, $6)")
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, site_id, operation_id, granted_by) VALUES ($1, $2, $3, 'operational', 'manage_operation', $4, $5, $6)")
         .bind(site_a_grant_id)
         .bind(fix.community_id)
         .bind(actors["vol_ho_site_a"].1)
