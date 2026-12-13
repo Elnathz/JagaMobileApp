@@ -19,6 +19,23 @@ Operator melaporkan kondisi berikut pada 13 Desember 2026. Snapshot belum menguk
 | PostgreSQL Pulih | Layanan lokal tidak terdeteksi. Topologi dan kredensial belum diketahui |
 | Operator | User `deploy` dapat menjalankan Docker dan tidak memiliki akses `sudo` |
 
+## Pemeriksaan SSH pada 13 Desember 2026
+
+Pemeriksaan baca-saja dilakukan melalui user `deploy` pada host yang disetujui operator. Host mengembalikan nama `Pulih-Production` dan arsitektur `x86_64`.
+
+| Pemeriksaan aktual | Hasil |
+|---|---|
+| RAM tersedia | 2.890 MiB dari 3.910 MiB |
+| Disk tersedia | 15.707.236 KiB pada filesystem checkout dan data Docker |
+| Inode tersedia | 2.984.975 dari 3.637.760 |
+| CPU | 1%, 3%, dan 4% pada tiga interval 10 detik |
+| Pulih production dan staging | Empat container aplikasi healthy, Caddy running |
+| Port fixture 18081 | Tidak ada listener saat pemeriksaan |
+| Direktori `/opt/jaga` | Milik deploy, mode 0750 |
+| Subdirektori infra, scripts, backups | Milik root, mode 0700. User deploy belum dapat memakainya |
+
+Sampling ini memenuhi ambang awal saat pengukuran. Beban puncak dan kondisi setelah JAGA menyala belum diuji. Pemilik direktori, persetujuan release, image GHCR yang disetujui, dan preflight ulang perlu diverifikasi sebelum menjalankan deployment. Pemeriksaan ini tidak mengubah container atau konfigurasi Pulih.
+
 ## Pemeriksaan ulang
 
 Pastikan operator memiliki akses `/opt/jaga`. Siapkan manifest release dan file lingkungan sesuai [runbook](./RELEASE_AND_ROLLBACK.md). Gunakan hostname persis dan daftar container serving Pulih production serta staging yang sudah disetujui.
