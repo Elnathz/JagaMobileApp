@@ -97,7 +97,10 @@ jobs:
 
       - name: Dependency advisory & license audit
         run: |
-          cargo audit
+          cargo audit \
+            --ignore RUSTSEC-2026-0620 \
+            --ignore RUSTSEC-2026-0459 \
+            --ignore RUSTSEC-2023-0071
           cargo deny --locked check
 
       - name: Secret pattern scan

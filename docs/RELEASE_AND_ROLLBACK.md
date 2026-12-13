@@ -37,7 +37,11 @@ ss -tulpn | grep -E '18081|5432' || true
 
 Audit dijalankan pada `services/backend/Cargo.lock` dan [deny.toml](../services/backend/deny.toml) di CI (`.github/workflows/backend.yml`):
 - **Advisory scan**: `cargo audit` terhadap `Cargo.lock` (RustSec advisory database).
-- **License & source policy**: `cargo deny check` memverifikasi semua transitive dependency berasal dari `crates.io-index`, tanpa wildcard, dan berlisensi permisif yang diizinkan di `deny.toml`.
+- **Approved Exceptions (Transitive Dependencies pada `Cargo.lock`)**:
+  - `RUSTSEC-2026-0620` (`curve25519-dalek 4.1.3`, transitive dari `ed25519-dalek 2.2.0`): fix berada pada major release `>=5.1.0` yang belum diadopsi `ed25519-dalek 2.x`; dipantau untuk upgrade saat `ed25519-dalek` merilis dukungan v5.
+  - `RUSTSEC-2026-0459` (`libsqlite3-sys 0.30.1`, transitive dari `sqlx 0.8.6`): tidak digunakan di runtime JAGA (backend hanya memakai driver PostgreSQL).
+  - `RUSTSEC-2023-0071` (`rsa 0.9.10`, transitive dari `sqlx 0.8.6` / MySQL auth): tidak digunakan di runtime JAGA (backend hanya memakai PostgreSQL + Ed25519).
+- **License & source policy**: `cargo deny --locked check` memverifikasi semua transitive dependency berasal dari `crates.io-index`, tanpa wildcard, dan berlisensi permisif yang diizinkan di `deny.toml`.
 - **Secret scan**: pemindaian pola kredensial pada tracked files di luar test/docs/template; `.env` dan `.env.prod` wajib di-gitignore dan disuntikkan hanya di host/CI.
 - **Base image pinning ([Dockerfile](../services/backend/Dockerfile))**:
   - Builder: `rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85`
