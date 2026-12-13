@@ -17,10 +17,23 @@ import '../network/public_api.dart';
 import '../network/road_reports_api.dart';
 import '../network/sync_api.dart';
 import '../network/wire_json.dart';
+import '../realtime/realtime_controller.dart';
+import '../realtime/realtime_notifier.dart';
+import '../realtime/sse_transport.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'http_outbox.dart';
 import 'jaga_repository.dart';
+
+typedef _RealtimePullKey = ({
+  int generation,
+  String? accountId,
+  String? membershipId,
+  String? communityId,
+  int scopeEpoch,
+  AppMode appMode,
+  DataMode dataMode,
+});
 
 /// Repository backed by a real HTTP backend.
 ///
@@ -42,6 +55,8 @@ class HttpJagaRepository implements JagaRepository {
     AuthApi? authApi,
     GovernanceApi? governanceApi,
     HandoversApi? handoversApi,
+    SseTransport? realtimeTransport,
+    bool initialForeground = false,
     String? publicCommunity,
   }) : _api = PublicApi(client),
        _cache = PublicCache(database),
@@ -66,6 +81,35 @@ class HttpJagaRepository implements JagaRepository {
              store: SessionStore(FlutterSecureSecretStore()),
            ) {
     _projectionReader = ScopedProjectionReader(database, _scopedCache);
+    _realtime = RealtimeController(
+      transport: realtimeTransport ?? DioSseTransport(client),
+      readAccessToken: () async {
+        if (_disposed ||
+            !_session.isAuthenticated ||
+            _session.mustChangePassword ||
+            _session.leaseStatus == LeaseStatus.revoked) {
+          return null;
+        }
+        final result = await _sessionClient.accessToken();
+        return switch (result) {
+          AppSuccess<String>(:final data) => data,
+          AppError<String>() => null,
+        };
+      },
+      refreshAfterUnauthorized: () async {
+        final result = await _sessionClient.refreshAfterUnauthorized();
+        return switch (result) {
+          AppSuccess<String>(:final data) => data,
+          AppError<String>(failure: final failure) => throw failure,
+        };
+      },
+      onPull: _pullForRealtime,
+      onPullError: (_, _) {},
+      initialForeground: initialForeground,
+      notifier: InAppRealtimeNotifier(_emitSync),
+      onConnectionChanged: (_) => _emitSync(),
+      onLocked: _emitLockedSession,
+    );
   }
 
   final PublicApi _api;
@@ -80,14 +124,18 @@ class HttpJagaRepository implements JagaRepository {
   final RoadReportsApi _roadReportsApi;
   final GovernanceApi _governanceApi;
   final HandoversApi _handoversApi;
+  late final RealtimeController _realtime;
   final String? _publicCommunity;
   int _sessionRevision = 0;
+  int _realtimeSessionIdentity = 0;
   bool _changingSession = false;
   ({int revision, AppMode mode, Future<AppResult<BootstrapSnapshot>> future})?
   _bootstrapInFlight;
   bool _restoreAttempted = false;
   ({int revision, AppMode mode, Future<AppResult<SyncRunResult>> future})?
   _syncInFlight;
+  final Map<_RealtimePullKey, Future<void>> _realtimePullsInFlight =
+      <_RealtimePullKey, Future<void>>{};
 
   final _sessionCtrl = StreamController<SessionState>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
@@ -150,6 +198,40 @@ class HttpJagaRepository implements JagaRepository {
     if (!_disposed) _sessionCtrl.add(next);
   }
 
+  /// Locks private scope after a stream 403 (revoked/refused). The session keeps
+  /// its identity but `isPrivateScopeLocked` becomes true, so the UI stops
+  /// showing private data until a rebootstrap.
+  void _emitLockedSession() {
+    if (!_session.isAuthenticated) return;
+    final previousAccount = _session.accountId;
+    _sessionRevision++;
+    _emitSync(isSyncing: false);
+    _emitSession(
+      SessionState(
+        role: _session.role,
+        dataMode: _session.dataMode,
+        appMode: _session.appMode,
+        accountId: _session.accountId,
+        membershipId: _session.membershipId,
+        communityId: _session.communityId,
+        communityLabel: _session.communityLabel,
+        areaId: _session.areaId,
+        deviceId: _session.deviceId,
+        keyId: _session.keyId,
+        leaseId: _session.leaseId,
+        scopeEpoch: _session.scopeEpoch,
+        mustChangePassword: _session.mustChangePassword,
+        leaseStatus: LeaseStatus.revoked,
+        leaseExpiresAtUtc: _session.leaseExpiresAtUtc,
+        capabilities: _session.capabilities,
+      ),
+    );
+    _clearGovernanceAndHandoverMemory();
+    if (previousAccount != null) {
+      unawaited(_scopedCache.purge(previousAccount));
+    }
+  }
+
   void _emitSync({
     bool? isSyncing,
     DateTime? lastServerContactUtc,
@@ -160,7 +242,7 @@ class HttpJagaRepository implements JagaRepository {
         outboxCounts == null ? previous : outboxCounts[status.name] ?? 0;
     _sync = SyncView(
       isSyncing: isSyncing ?? _sync.isSyncing,
-      sseConnected: false,
+      sseConnected: _realtime.isConnected,
       pendingCount: count(OutboxStatus.pending, _sync.pendingCount),
       relayedCount: count(OutboxStatus.relayed, _sync.relayedCount),
       conflictCount: count(OutboxStatus.conflict, _sync.conflictCount),
@@ -189,6 +271,13 @@ class HttpJagaRepository implements JagaRepository {
         _session = _sessionClient.toSessionState(
           stored,
           leaseVerifiedOnline: false,
+        );
+        // A restored session has a token, so the wake stream may start (unless
+        // initial password change is required); the server re-checks scope on
+        // every request and stream, so a stale key fails closed (401/403).
+        _realtime.setAuthenticated(
+          !_session.mustChangePassword,
+          sessionIdentity: ++_realtimeSessionIdentity,
         );
       }
     }
@@ -411,83 +500,145 @@ class HttpJagaRepository implements JagaRepository {
     return attempt;
   }
 
+  Future<void> _pullForRealtime(int generation, bool Function() isCurrent) {
+    if (!isCurrent() || _disposed) return Future<void>.value();
+    final session = _session;
+    final key = (
+      generation: generation,
+      accountId: session.accountId,
+      membershipId: session.membershipId,
+      communityId: session.communityId,
+      scopeEpoch: session.scopeEpoch,
+      appMode: session.appMode,
+      dataMode: session.dataMode,
+    );
+    final pending = _realtimePullsInFlight[key];
+    if (pending != null) return pending;
+
+    final revision = _sessionRevision;
+    bool isActive() => _isCurrent(revision) && isCurrent();
+    final hasPrivateScope =
+        session.isAuthenticated &&
+        session.communityId != null &&
+        session.membershipId != null &&
+        session.scopeEpoch >= 1 &&
+        !session.mustChangePassword &&
+        session.leaseStatus != LeaseStatus.revoked;
+    late final Future<void> attempt;
+    final future = hasPrivateScope
+        ? _runAuthenticatedSync(
+            session,
+            revision,
+            _bootstrapInFlight?.revision == revision
+                ? _bootstrapInFlight?.future
+                : null,
+            isCurrent: isActive,
+          )
+        : _runPublicSync(revision, isCurrent: isActive);
+    attempt = future.then<void>((_) {}).whenComplete(() {
+      if (identical(_realtimePullsInFlight[key], attempt)) {
+        _realtimePullsInFlight.remove(key);
+      }
+    });
+    _realtimePullsInFlight[key] = attempt;
+    return attempt;
+  }
+
+  AppFailure _supersededSyncFailure() => AppFailure.conflict(
+    code: 'SYNC_SUPERSEDED',
+    userMessage: 'Pembaruan lama dibatalkan setelah sesi atau koneksi berubah.',
+  );
+
   Future<AppResult<SyncRunResult>> _runPublicSync(
     int revision, {
     bool reportStatus = true,
+    bool Function()? isCurrent,
   }) => guardIo(() async {
+    bool isActive() =>
+        _isCurrent(revision) && (isCurrent == null || isCurrent());
+
+    void requireActive() {
+      if (!isActive()) throw _supersededSyncFailure();
+    }
+
     final tracksStatus =
         reportStatus && (!_session.isAuthenticated || _syncInFlight == null);
-    if (tracksStatus && _isCurrent(revision)) _emitSync(isSyncing: true);
+    if (tracksStatus && isActive()) _emitSync(isSyncing: true);
     try {
+      requireActive();
       final page = await _api.fetchVolcanoes();
+      requireActive();
       // Public provenance must not overwrite an authenticated identity, and a
       // server that reports a different mode than the active session means the
       // session is stale. Reject before touching the cache or the session.
-      if (_session.isAuthenticated && page.dataMode != _session.dataMode) {
-        throw AppFailure.validation(
-          code: 'DATA_MODE_MISMATCH',
-          userMessage:
-              'Mode data server berbeda dengan sesi aktif. Masuk ulang untuk menyegarkan sesi.',
-        );
-      }
-      final reports = <ReportVersionView>[];
-      for (final volcano in page.volcanoes) {
-        reports.addAll(
-          await _api.fetchReports(
-            volcano.id,
-            volcanoName: volcano.name,
-            expectedMode: page.dataMode,
-          ),
-        );
-      }
       if (_session.isAuthenticated && page.dataMode != _session.dataMode) {
         throw AppFailure.conflict(
           code: 'DATA_MODE_MISMATCH',
           userMessage: 'Mode data server berbeda dengan sesi aktif.',
         );
       }
+      final reports = <ReportVersionView>[];
+      for (final volcano in page.volcanoes) {
+        final fetched = await _api.fetchReports(
+          volcano.id,
+          volcanoName: volcano.name,
+          expectedMode: page.dataMode,
+        );
+        requireActive();
+        reports.addAll(fetched);
+      }
+      requireActive();
       final now = DateTime.now().toUtc();
       // One transaction for the whole snapshot: catalogue and reports can never
-      // be published from two different fetches.
-      await _cache.replaceSnapshot(
+      // be published from two different fetches. A generation change during
+      // the transaction aborts it instead of publishing stale rows.
+      final committed = await _cache.replaceSnapshot(
         volcanoes: page.volcanoes,
         reports: reports,
         dataMode: page.dataMode,
         cachedAtUtc: now,
+        canCommit: isActive,
       );
+      if (!committed) throw _supersededSyncFailure();
+      requireActive();
       var pulledCount = page.volcanoes.length + reports.length;
       final guides = await _ignoreNotRouted(
         () => _api.fetchGuides(expectedMode: page.dataMode),
       );
+      requireActive();
       if (guides != null) {
         await _cache.replaceGuidesSnapshot(
           guides: guides,
           dataMode: page.dataMode,
         );
+        requireActive();
         pulledCount += guides.length;
       }
       final sites = await _ignoreNotRouted(
         () => _api.fetchSites(expectedMode: page.dataMode),
       );
+      requireActive();
       if (sites != null) {
         await _cache.replaceSitesSnapshot(
           sites: sites,
           dataMode: page.dataMode,
         );
+        requireActive();
         pulledCount += sites.length;
       }
-      if (_isCurrent(revision)) {
+      if (isActive()) {
         await _refreshRoadGraphFor(
           AppMode.operational,
           dataMode: page.dataMode,
         );
       }
+      requireActive();
       // Only a guest session takes its mode from a public fetch. An
       // authenticated session keeps the identity it logged in with.
-      if (_isCurrent(revision) && !_session.isAuthenticated) {
+      if (isActive() && !_session.isAuthenticated) {
         _emitSession(SessionState.guest(dataMode: page.dataMode));
       }
-      if (tracksStatus && _isCurrent(revision)) {
+      if (tracksStatus && isActive()) {
         _emitSync(isSyncing: false, lastServerContactUtc: now);
       }
       return SyncRunResult(
@@ -499,12 +650,12 @@ class HttpJagaRepository implements JagaRepository {
         ranAtUtc: now,
       );
     } on AppFailure catch (failure) {
-      if (tracksStatus && _isCurrent(revision)) {
+      if (tracksStatus && isActive()) {
         _emitSync(isSyncing: false, errorMessage: failure.userMessage);
       }
       rethrow;
     } finally {
-      if (tracksStatus && _isCurrent(revision) && _sync.isSyncing) {
+      if (tracksStatus && isActive() && _sync.isSyncing) {
         _emitSync(isSyncing: false);
       }
     }
@@ -542,6 +693,10 @@ class HttpJagaRepository implements JagaRepository {
       _roadGraphRefreshStarted.clear();
       _clearGovernanceAndHandoverMemory();
       _emitSession(state);
+      _realtime.setAuthenticated(
+        !state.mustChangePassword,
+        sessionIdentity: ++_realtimeSessionIdentity,
+      );
       return state;
     } finally {
       if (revision == _sessionRevision) _changingSession = false;
@@ -553,6 +708,7 @@ class HttpJagaRepository implements JagaRepository {
       guardIo(() async {
         final previous = _session;
         final revision = _beginSessionChange();
+        _realtime.setAuthenticated(false);
         _restoreAttempted = true;
         _inbox = const <InboxItemView>[];
         if (!_disposed) _inboxCtrl.add(_inbox);
@@ -590,8 +746,14 @@ class HttpJagaRepository implements JagaRepository {
       final stored = await _sessionClient.restore();
       _requireRevision(revision);
       if (stored != null) {
-        _emitSession(
-          _sessionClient.toSessionState(stored, leaseVerifiedOnline: true),
+        final next = _sessionClient.toSessionState(
+          stored,
+          leaseVerifiedOnline: true,
+        );
+        _emitSession(next);
+        _realtime.setAuthenticated(
+          !next.mustChangePassword,
+          sessionIdentity: ++_realtimeSessionIdentity,
         );
       }
       if (result.failureOrNull case final failure?) throw failure;
@@ -647,69 +809,98 @@ class HttpJagaRepository implements JagaRepository {
 
   Future<SyncBootstrap> _fetchAndInstallBootstrap(
     SessionState session,
-    int revision,
-  ) async {
-    _requirePrivateScope(session, revision);
+    int revision, {
+    bool Function()? isCurrent,
+  }) async {
+    void assertActive() {
+      _requirePrivateScope(session, revision);
+      if (isCurrent != null && !isCurrent()) throw _supersededSyncFailure();
+    }
+
+    assertActive();
     final snapshot = await _sessionClient.scopedRequest(
       session,
       (identity) => _syncApi.bootstrap(session: session, identity: identity),
     );
-    await _scopedCache.install(
-      session,
-      snapshot,
-      assertCurrent: () => _requirePrivateScope(session, revision),
-    );
-    _requirePrivateScope(session, revision);
+    await _scopedCache.install(session, snapshot, assertCurrent: assertActive);
+    assertActive();
     return snapshot;
   }
 
   Future<AppResult<SyncRunResult>> _runAuthenticatedSync(
     SessionState session,
     int revision,
-    Future<AppResult<BootstrapSnapshot>>? pendingBootstrap,
-  ) => guardIo(() async {
+    Future<AppResult<BootstrapSnapshot>>? pendingBootstrap, {
+    bool Function()? isCurrent,
+  }) => guardIo(() async {
+    bool isActive() =>
+        _isCurrent(revision) && (isCurrent == null || isCurrent());
+
+    void assertActive() {
+      _requirePrivateScope(session, revision);
+      if (isCurrent != null && !isCurrent()) throw _supersededSyncFailure();
+    }
+
     _emitSync(isSyncing: true);
-    final publicRefresh = _runPublicSync(revision, reportStatus: false);
+    final publicRefresh = _runPublicSync(
+      revision,
+      reportStatus: false,
+      isCurrent: isCurrent,
+    );
     try {
+      assertActive();
       if (pendingBootstrap != null) {
         final result = await pendingBootstrap;
         if (result.failureOrNull case final failure?) throw failure;
+        assertActive();
       }
       final pushed = await _outbox.push(
         session: session,
         auth: _sessionClient,
         api: _syncApi,
-        assertCurrent: () => _requirePrivateScope(session, revision),
+        assertCurrent: assertActive,
       );
       final counts = await _outbox.counts(session);
-      _requireRevision(revision);
+      assertActive();
       _emitSync(outboxCounts: counts);
-      final pulledChanges = await _pullScopedChanges(session, revision);
-      if (_isCurrent(revision) &&
+      final pulledChanges = await _pullScopedChanges(
+        session,
+        revision,
+        isCurrent: isCurrent,
+      );
+      if (isActive() &&
           !session.mustChangePassword &&
           !session.isPrivateScopeLocked) {
         await _ignoreNotRouted(() => _refreshInboxFor(session.appMode));
+        assertActive();
         await _refreshRoadReportsFor(session.appMode);
+        assertActive();
         if (_canRelayQr(session.role)) {
           await _ignoreNotRouted(
             () => _outbox.refreshTrustRoster(session, _sessionClient, _authApi),
           );
+          assertActive();
         }
         if (session.role != UserRole.warga) {
           await _ignoreNotRouted(() => _refreshHandoversFor(session.appMode));
+          assertActive();
           await _ignoreNotRouted(() => _refreshVisitorsFor(session.appMode));
+          assertActive();
           await _ignoreNotRouted(() => _refreshFollowupsFor(session.appMode));
+          assertActive();
           if (session.role == UserRole.koordinatorDesa ||
               session.role == UserRole.koordinatorRt) {
             await _ignoreNotRouted(() => _refreshReviewsFor(session.appMode));
+            assertActive();
             await _ignoreNotRouted(
               () => _refreshContingencyFor(session.appMode),
             );
+            assertActive();
           }
         }
       }
       final public = await publicRefresh;
-      _requireRevision(revision);
+      assertActive();
       if (public.failureOrNull case final failure?) throw failure;
       final now = DateTime.now().toUtc();
       _emitSync(isSyncing: false, lastServerContactUtc: now);
@@ -723,26 +914,39 @@ class HttpJagaRepository implements JagaRepository {
       );
     } on AppFailure catch (failure) {
       await _lockOnDeniedScope(session, revision, failure);
-      if (_isCurrent(revision)) {
+      if (isActive()) {
         _emitSync(isSyncing: false, errorMessage: failure.userMessage);
       }
       rethrow;
     } finally {
       await publicRefresh;
-      if (_isCurrent(revision) && _sync.isSyncing) _emitSync(isSyncing: false);
+      if (isActive() && _sync.isSyncing) _emitSync(isSyncing: false);
     }
   });
 
-  Future<int> _pullScopedChanges(SessionState session, int revision) async {
-    _requirePrivateScope(session, revision);
+  Future<int> _pullScopedChanges(
+    SessionState session,
+    int revision, {
+    bool Function()? isCurrent,
+  }) async {
+    void assertActive() {
+      _requirePrivateScope(session, revision);
+      if (isCurrent != null && !isCurrent()) throw _supersededSyncFailure();
+    }
+
+    assertActive();
     var canReset = true;
     var pulledChanges = 0;
     const maxPages = 20;
     for (var pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-      _requirePrivateScope(session, revision);
+      assertActive();
       var prior = await _scopedCache.read(session);
       if (prior == null) {
-        await _fetchAndInstallBootstrap(session, revision);
+        await _fetchAndInstallBootstrap(
+          session,
+          revision,
+          isCurrent: isCurrent,
+        );
         prior = await _scopedCache.read(session);
         if (prior == null) throw AppFailure.storageFailure();
       }
@@ -765,14 +969,14 @@ class HttpJagaRepository implements JagaRepository {
           session,
           checkpoint,
           page,
-          assertCurrent: () => _requirePrivateScope(session, revision),
+          assertCurrent: assertActive,
         );
-        _requirePrivateScope(session, revision);
+        assertActive();
         pulledChanges += page.changes.length;
         if (!page.hasMore) return pulledChanges;
       } on AppFailure catch (failure) {
         if (failure.code != 'CURSOR_RESET_REQUIRED') rethrow;
-        _requirePrivateScope(session, revision);
+        assertActive();
         await _scopedCache.resetCheckpoint(session);
         if (!canReset) rethrow;
         canReset = false;
@@ -845,6 +1049,7 @@ class HttpJagaRepository implements JagaRepository {
         failure.code == 'SCOPE_EPOCH_MISMATCH' ||
         failure.code == 'DATA_MODE_MISMATCH') {
       _sessionRevision++;
+      _realtime.setAuthenticated(false);
       _emitSync(isSyncing: false, errorMessage: failure.userMessage);
       _emitSession(
         SessionState(
@@ -1779,6 +1984,10 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
+  void setForeground(bool isForeground) =>
+      _realtime.setForeground(isForeground);
+
+  @override
   Future<AppResult<ReviewCaseView>> resolveReview(
     ResolveReviewCommand command,
   ) => guardIo(() async {
@@ -1941,6 +2150,7 @@ class HttpJagaRepository implements JagaRepository {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_realtime.dispose());
     _sessionCtrl.close();
     _syncCtrl.close();
     _inboxCtrl.close();
