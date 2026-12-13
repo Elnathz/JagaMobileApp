@@ -150,6 +150,8 @@ class FakeJagaRepository implements JagaRepository {
   final List<FollowupCaseView> _followups = <FollowupCaseView>[];
   final List<ContingencyJournalView> _contingencyJournals =
       <ContingencyJournalView>[];
+  final Map<String, CsvImportCommitResult> _csvImportIdempotency =
+      <String, CsvImportCommitResult>{};
   final Map<String, ({String payloadHash, HandoverRecordView data})>
   _handoverReceipts =
       <String, ({String payloadHash, HandoverRecordView data})>{};
@@ -1743,6 +1745,44 @@ class FakeJagaRepository implements JagaRepository {
         'authority_ref': command.authorityRef,
         'kind': command.observedStatusCode,
         'site_id': command.siteId,
+      },
+    );
+  });
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.koordinatorDesa,
+        UserRole.koordinatorRt,
+        UserRole.petugasPosko,
+        UserRole.relawan,
+      },
+    );
+    final code = command.observationCode.trim();
+    if (code.isEmpty ||
+        code.length > 32 ||
+        command.siteId.trim().isEmpty ||
+        ((command.operationId == null || command.operationId!.trim().isEmpty) &&
+            (command.journalId == null || command.journalId!.trim().isEmpty))) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_EVENT_CONTEXT',
+        userMessage: 'Data catatan pengunjung posko belum lengkap.',
+      );
+    }
+    return _recordFakeEvent(
+      type: Jaga2EventType.visitorObserved,
+      mode: command.mode,
+      subjectKind: SubjectKind.visitor,
+      subjectId: command.visitorId,
+      operationId: command.operationId,
+      journalId: command.journalId,
+      payload: <String, dynamic>{
+        'site_id': command.siteId.trim(),
+        'observation_code': code,
       },
     );
   });
@@ -5610,6 +5650,488 @@ class FakeJagaRepository implements JagaRepository {
     notes: command.notes,
     externalView: command.externalSuppressed,
   );
+
+  @override
+  bool get supportsReporting => true;
+
+  void _requireCoordinatorOperationalReporting(AppMode mode) {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.koordinatorDesa,
+        UserRole.koordinatorRt,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Laporan agregat dan impor data memerlukan koneksi server.',
+      );
+    }
+    if (mode != AppMode.operational) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Laporan agregat dan impor CSV hanya tersedia pada mode operasi utama.',
+      );
+    }
+  }
+
+  static const String _fakeCompatibilityNotice =
+      'Data agregat wilayah internal; format ekspor belum terverifikasi kompatibel dengan sistem pelaporan instansi eksternal.';
+
+  int? _suppressSmall(
+    int count,
+    int threshold,
+    String field,
+    List<String> out,
+  ) {
+    if (count > 0 && count < threshold) {
+      out.add(field);
+      return null;
+    }
+    return count;
+  }
+
+  @override
+  Future<AppResult<AggregateExportView>> fetchAggregateExport({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    final threshold = minCellSize < 5 ? 5 : minCellSize;
+    final visibleAreas = _scopedAreas();
+    final rows = <AggregateAreaSummary>[];
+    for (final area in visibleAreas) {
+      final areaHouseholds = _households
+          .where((h) => h.areaId == area.id)
+          .toList(growable: false);
+      final areaResidents = _residents
+          .where((r) => r.areaId == area.id)
+          .toList(growable: false);
+      final elderly = areaResidents.where((r) {
+        final upper = (r.ageBand ?? '').toUpperCase();
+        return upper == 'ELDERLY' || upper.startsWith('60');
+      }).length;
+      final childOrInfant = areaResidents.where((r) {
+        final upper = (r.ageBand ?? '').toUpperCase();
+        return upper == 'INFANT' || upper == 'CHILD';
+      }).length;
+      final activeNeeds = areaResidents
+          .where((r) => r.needCodes.isNotEmpty)
+          .length;
+      final verifiedNeeds = areaResidents
+          .where(
+            (r) =>
+                r.needCodes.isNotEmpty &&
+                r.priorityBand != PriorityBand.unassessed,
+          )
+          .length;
+      final suppressed = <String>[];
+      rows.add(
+        AggregateAreaSummary(
+          areaId: area.id,
+          areaLabel: area.name,
+          totalHouseholds: areaHouseholds.length,
+          totalResidents: areaResidents.length,
+          elderlyCount: _suppressSmall(
+            elderly,
+            threshold,
+            'elderly_count',
+            suppressed,
+          ),
+          childOrInfantCount: _suppressSmall(
+            childOrInfant,
+            threshold,
+            'child_or_infant_count',
+            suppressed,
+          ),
+          activeNeedsCount: _suppressSmall(
+            activeNeeds,
+            threshold,
+            'active_needs_count',
+            suppressed,
+          ),
+          verifiedNeedsCount: _suppressSmall(
+            verifiedNeeds,
+            threshold,
+            'verified_needs_count',
+            suppressed,
+          ),
+          suppressedFields: suppressed,
+        ),
+      );
+    }
+    return AggregateExportView(
+      mode: mode.wireName,
+      suppressionThreshold: threshold,
+      compatibilityNotice: _fakeCompatibilityNotice,
+      areas: rows,
+    );
+  });
+
+  @override
+  Future<AppResult<String>> exportAggregateCsv({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) async {
+    final res = await fetchAggregateExport(
+      mode: mode,
+      minCellSize: minCellSize,
+    );
+    return switch (res) {
+      AppSuccess<AggregateExportView>(data: final view) => AppSuccess<String>(
+        view.toCsvString(),
+      ),
+      AppError<AggregateExportView>(failure: final failure) => AppError<String>(
+        failure,
+      ),
+    };
+  }
+
+  List<List<String>> _parseCsvLines(String csvContent) {
+    final records = <List<String>>[];
+    var currentRow = <String>[];
+    final field = StringBuffer();
+    var inQuotes = false;
+    var justClosedQuote = false;
+    final runes = csvContent.runes.toList(growable: false);
+
+    void finishField() {
+      currentRow.add(field.toString().trim());
+      field.clear();
+      justClosedQuote = false;
+    }
+
+    void finishRow() {
+      finishField();
+      if (!(currentRow.length == 1 && currentRow.first.isEmpty)) {
+        records.add(currentRow);
+      }
+      currentRow = <String>[];
+    }
+
+    for (var i = 0; i < runes.length; i++) {
+      final ch = String.fromCharCode(runes[i]);
+      if (inQuotes) {
+        if (ch == '"') {
+          if (i + 1 < runes.length &&
+              String.fromCharCode(runes[i + 1]) == '"') {
+            field.write('"');
+            i++;
+          } else {
+            inQuotes = false;
+            justClosedQuote = true;
+          }
+        } else {
+          field.write(ch);
+        }
+      } else if (justClosedQuote) {
+        if (ch == ' ' || ch == '\t') {
+          continue;
+        } else if (ch == ',') {
+          finishField();
+        } else if (ch == '\r') {
+          if (i + 1 < runes.length &&
+              String.fromCharCode(runes[i + 1]) == '\n') {
+            i++;
+          }
+          finishRow();
+        } else if (ch == '\n') {
+          finishRow();
+        } else {
+          throw AppFailure.validation(
+            code: 'INVALID_INPUT',
+            userMessage:
+                'Karakter tidak valid setelah tanda kutip penutup CSV.',
+          );
+        }
+      } else {
+        if (ch == '"') {
+          if (field.toString().trim().isEmpty) {
+            field.clear();
+            inQuotes = true;
+          } else {
+            throw AppFailure.validation(
+              code: 'INVALID_INPUT',
+              userMessage: 'Format tanda kutip CSV tidak valid.',
+            );
+          }
+        } else if (ch == ',') {
+          finishField();
+        } else if (ch == '\r') {
+          if (i + 1 < runes.length &&
+              String.fromCharCode(runes[i + 1]) == '\n') {
+            i++;
+          }
+          finishRow();
+        } else if (ch == '\n') {
+          finishRow();
+        } else {
+          field.write(ch);
+        }
+      }
+    }
+
+    if (inQuotes) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Tanda kutip CSV tidak ditutup.',
+      );
+    }
+    if (field.isNotEmpty || currentRow.isNotEmpty) {
+      finishRow();
+    }
+    if (records.length < 2) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'CSV wajib memiliki header dan minimal 1 baris data.',
+      );
+    }
+    return records;
+  }
+
+  ({
+    List<CsvPreviewRowView> rows,
+    int validRows,
+    int duplicateRows,
+    int invalidRows,
+  })
+  _evaluateCsvImport(String csvContent) {
+    final records = _parseCsvLines(csvContent);
+    final header = records.first.map((h) => h.toLowerCase()).toList();
+    const expected = [
+      'area_label',
+      'household_code',
+      'display_name',
+      'age_band',
+    ];
+    if (header.length != expected.length ||
+        !expected.every((col) => header.contains(col))) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Header CSV wajib tepat: area_label,household_code,display_name,age_band (tanpa kolom identitas pribadi sensitif atau medis).',
+      );
+    }
+    final colIdx = {for (final key in expected) key: header.indexOf(key)};
+    final areasByName = {
+      for (final area in _scopedAreas()) area.name.toLowerCase(): area,
+    };
+    final existingKeys = _residents.map((r) {
+      final hh = _households.where((h) => h.id == r.householdId).firstOrNull;
+      return '${r.areaId}|${(hh?.localCode ?? '').toLowerCase()}|${r.displayName.toLowerCase()}';
+    }).toSet();
+    final seenInFile = <String>{};
+    final rows = <CsvPreviewRowView>[];
+    var valid = 0;
+    var dup = 0;
+    var invalid = 0;
+
+    for (var i = 1; i < records.length; i++) {
+      final row = records[i];
+      final rowNumber = i + 1;
+      if (row.length != expected.length) {
+        invalid++;
+        rows.add(
+          CsvPreviewRowView(
+            rowNumber: rowNumber,
+            areaLabel: '',
+            householdCode: '',
+            displayName: '',
+            ageBand: '',
+            status: CsvPreviewRowStatus.invalid,
+            reason: 'Jumlah kolom tidak sesuai header.',
+          ),
+        );
+        continue;
+      }
+      final areaLabel = row[colIdx['area_label']!];
+      final hhCode = row[colIdx['household_code']!];
+      final name = row[colIdx['display_name']!];
+      final ageBand = row[colIdx['age_band']!].toUpperCase();
+      final area = areasByName[areaLabel.toLowerCase()];
+      String? reason;
+      if (area == null) {
+        reason = 'Wilayah di luar cakupan atau tidak ditemukan.';
+      } else if (hhCode.isEmpty || hhCode.length > 32) {
+        reason = 'Kode keluarga wajib 1-32 karakter.';
+      } else if (name.isEmpty || name.length > 120) {
+        reason = 'Nama warga wajib 1-120 karakter.';
+      } else if (!const {
+        'INFANT',
+        'CHILD',
+        'ADULT',
+        'ELDERLY',
+      }.contains(ageBand)) {
+        reason = 'Kelompok usia harus INFANT, CHILD, ADULT, atau ELDERLY.';
+      }
+      if (reason != null) {
+        invalid++;
+        rows.add(
+          CsvPreviewRowView(
+            rowNumber: rowNumber,
+            areaLabel: areaLabel,
+            householdCode: hhCode,
+            displayName: name,
+            ageBand: ageBand,
+            status: CsvPreviewRowStatus.invalid,
+            reason: reason,
+          ),
+        );
+        continue;
+      }
+      final key = '${area!.id}|${hhCode.toLowerCase()}|${name.toLowerCase()}';
+      if (!seenInFile.add(key)) {
+        dup++;
+        rows.add(
+          CsvPreviewRowView(
+            rowNumber: rowNumber,
+            areaLabel: areaLabel,
+            householdCode: hhCode,
+            displayName: name,
+            ageBand: ageBand,
+            status: CsvPreviewRowStatus.duplicateInFile,
+            reason: 'Duplikat baris dalam teks CSV.',
+          ),
+        );
+      } else if (existingKeys.contains(key)) {
+        dup++;
+        rows.add(
+          CsvPreviewRowView(
+            rowNumber: rowNumber,
+            areaLabel: areaLabel,
+            householdCode: hhCode,
+            displayName: name,
+            ageBand: ageBand,
+            status: CsvPreviewRowStatus.duplicateExisting,
+            reason: 'Warga sudah terdaftar pada keluarga ini.',
+          ),
+        );
+      } else {
+        valid++;
+        rows.add(
+          CsvPreviewRowView(
+            rowNumber: rowNumber,
+            areaLabel: areaLabel,
+            householdCode: hhCode,
+            displayName: name,
+            ageBand: ageBand,
+            status: CsvPreviewRowStatus.valid,
+          ),
+        );
+      }
+    }
+    return (
+      rows: rows,
+      validRows: valid,
+      duplicateRows: dup,
+      invalidRows: invalid,
+    );
+  }
+
+  @override
+  Future<AppResult<CsvImportPreviewView>> previewCsvImport({
+    required String csvContent,
+    AppMode mode = AppMode.operational,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    final eval = _evaluateCsvImport(csvContent);
+    return CsvImportPreviewView(
+      totalRows: eval.rows.length,
+      validRows: eval.validRows,
+      duplicateRows: eval.duplicateRows,
+      invalidRows: eval.invalidRows,
+      canCommit: eval.invalidRows == 0 && eval.validRows > 0,
+      rows: eval.rows,
+    );
+  });
+
+  @override
+  Future<AppResult<CsvImportCommitResult>> commitCsvImport({
+    required String csvContent,
+    required String idempotencyKey,
+    AppMode mode = AppMode.operational,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    final cached = _csvImportIdempotency[idempotencyKey];
+    if (cached != null) return cached;
+    final eval = _evaluateCsvImport(csvContent);
+    if (eval.invalidRows > 0 || eval.validRows == 0) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Perbaiki baris tidak valid sebelum menyimpan data CSV.',
+      );
+    }
+    var importedHouseholds = 0;
+    var importedResidents = 0;
+    final now = DateTime.now().toUtc();
+    for (final row in eval.rows) {
+      if (row.status != CsvPreviewRowStatus.valid) continue;
+      final area = _scopedAreas()
+          .where((a) => a.name.toLowerCase() == row.areaLabel.toLowerCase())
+          .first;
+      var hh = _households
+          .where(
+            (h) =>
+                h.areaId == area.id &&
+                h.localCode.toLowerCase() == row.householdCode.toLowerCase(),
+          )
+          .firstOrNull;
+      if (hh == null) {
+        hh = HouseholdView(
+          id: _uuid.v4(),
+          areaId: area.id,
+          areaLabel: area.name,
+          localCode: row.householdCode,
+          memberCount: 1,
+          acknowledgedCurrentCycle: false,
+          hasPendingLocalAck: false,
+          version: 1,
+          rosterSource: 'Impor CSV tervalidasi',
+          rosterVerifiedAtUtc: now,
+        );
+        _households.add(hh);
+        importedHouseholds++;
+      } else {
+        final idx = _households.indexOf(hh);
+        hh = HouseholdView(
+          id: hh.id,
+          areaId: hh.areaId,
+          areaLabel: hh.areaLabel,
+          localCode: hh.localCode,
+          memberCount: hh.memberCount + 1,
+          acknowledgedCurrentCycle: hh.acknowledgedCurrentCycle,
+          hasPendingLocalAck: hh.hasPendingLocalAck,
+          version: hh.version + 1,
+          rosterSource: hh.rosterSource,
+          rosterVerifiedAtUtc: hh.rosterVerifiedAtUtc,
+        );
+        _households[idx] = hh;
+      }
+      _residents.add(
+        ResidentView(
+          id: _uuid.v4(),
+          householdId: hh.id,
+          areaId: area.id,
+          areaLabel: area.name,
+          displayName: row.displayName,
+          ageBand: row.ageBand,
+          priorityBand: PriorityBand.unassessed,
+          needCodes: const <String>[],
+          whereabouts: WhereaboutsStatus.unknown,
+          version: 1,
+        ),
+      );
+      importedResidents++;
+    }
+    final result = CsvImportCommitResult(
+      importedHouseholds: importedHouseholds,
+      importedResidents: importedResidents,
+      skippedDuplicates: eval.duplicateRows,
+    );
+    _csvImportIdempotency[idempotencyKey] = result;
+    _emitAll();
+    return result;
+  });
 
   @override
   String? get krbWmsProxyBaseUrl => null;

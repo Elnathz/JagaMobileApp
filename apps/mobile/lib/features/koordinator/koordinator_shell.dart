@@ -12,6 +12,7 @@ import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 import 'coordinator_outreach_widgets.dart';
+import 'reporting_csv_screen.dart';
 import 'roster_accounts_screen.dart';
 
 class KoordinatorShell extends StatefulWidget {
@@ -1780,6 +1781,26 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                           ? 'Tinjauan konflik, tamu & darurat (${controller.openGovernanceActionCount})'
                           : 'Tinjauan konflik, tamu & darurat',
                     ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('coordinator-open-reporting-button'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        jagaPageRoute<void>(
+                          context,
+                          ReportingCsvScreen(controller: controller),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.table_chart_outlined, size: 18),
+                    label: const Text('Ringkasan wilayah & impor CSV'),
                   ),
                 ),
               ],

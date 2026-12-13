@@ -63,6 +63,38 @@ class _RecordingRepo implements JagaRepository {
   void setForeground(bool isForeground) => inner.setForeground(isForeground);
 
   @override
+  bool get supportsReporting => inner.supportsReporting;
+
+  @override
+  Future<AppResult<AggregateExportView>> fetchAggregateExport({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => inner.fetchAggregateExport(mode: mode, minCellSize: minCellSize);
+
+  @override
+  Future<AppResult<String>> exportAggregateCsv({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => inner.exportAggregateCsv(mode: mode, minCellSize: minCellSize);
+
+  @override
+  Future<AppResult<CsvImportPreviewView>> previewCsvImport({
+    required String csvContent,
+    AppMode mode = AppMode.operational,
+  }) => inner.previewCsvImport(csvContent: csvContent, mode: mode);
+
+  @override
+  Future<AppResult<CsvImportCommitResult>> commitCsvImport({
+    required String csvContent,
+    required String idempotencyKey,
+    AppMode mode = AppMode.operational,
+  }) => inner.commitCsvImport(
+    csvContent: csvContent,
+    idempotencyKey: idempotencyKey,
+    mode: mode,
+  );
+
+  @override
   String? get krbWmsProxyBaseUrl => inner.krbWmsProxyBaseUrl;
 
   @override
@@ -82,6 +114,11 @@ class _RecordingRepo implements JagaRepository {
   Future<AppResult<EventLocalReceipt>> enqueueContingencyObservation(
     ContingencyObservationCommand command,
   ) => inner.enqueueContingencyObservation(command);
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => inner.enqueueVisitorObservation(command);
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueHelpRequest(

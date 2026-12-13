@@ -16,6 +16,7 @@ import '../network/handovers_api.dart';
 import '../network/inbox_api.dart';
 import '../network/public_api.dart';
 import '../network/recovery_api.dart';
+import '../network/reporting_api.dart';
 import '../network/road_reports_api.dart';
 import '../network/sync_api.dart';
 import '../network/wire_json.dart';
@@ -59,6 +60,7 @@ class HttpJagaRepository implements JagaRepository {
     GovernanceApi? governanceApi,
     HandoversApi? handoversApi,
     RecoveryApi? recoveryApi,
+    ReportingApi? reportingApi,
     SseTransport? realtimeTransport,
     bool initialForeground = false,
     String? publicCommunity,
@@ -76,6 +78,7 @@ class HttpJagaRepository implements JagaRepository {
        _governanceApi = governanceApi ?? GovernanceApi(client),
        _handoversApi = handoversApi ?? HandoversApi(client),
        _recoveryApi = recoveryApi ?? RecoveryApi(client),
+       _reportingApi = reportingApi ?? ReportingApi(client),
        _authApi = authApi ?? AuthApi(client),
        _publicCommunity = publicCommunity?.trim().isEmpty == true
            ? null
@@ -133,6 +136,7 @@ class HttpJagaRepository implements JagaRepository {
   final GovernanceApi _governanceApi;
   final HandoversApi _handoversApi;
   final RecoveryApi _recoveryApi;
+  final ReportingApi _reportingApi;
   late final RealtimeController _realtime;
   final String? _publicCommunity;
   int _sessionRevision = 0;
@@ -1335,6 +1339,7 @@ class HttpJagaRepository implements JagaRepository {
     String? cycleId,
     String? reportVersionId,
     String? operationId,
+    String? journalId,
     int? expectedVersion,
   }) => guardIo(() async {
     final revision = _sessionRevision;
@@ -1347,7 +1352,10 @@ class HttpJagaRepository implements JagaRepository {
             'Data untuk mencatat tindakan belum lengkap atau tidak valid.',
       );
     }
-    if (subjectKind == SubjectKind.task && session.role == UserRole.warga) {
+    if ((subjectKind == SubjectKind.task ||
+            subjectKind == SubjectKind.visitor ||
+            type == Jaga2EventType.contingencyObserved) &&
+        session.role == UserRole.warga) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     final receipt = await _outbox.enqueue(
@@ -1361,6 +1369,7 @@ class HttpJagaRepository implements JagaRepository {
       cycleId: cycleId,
       reportVersionId: reportVersionId,
       operationId: operationId,
+      journalId: journalId,
       expectedVersion: expectedVersion,
     );
     if (_isCurrent(revision)) {
@@ -1451,6 +1460,30 @@ class HttpJagaRepository implements JagaRepository {
       'authority_ref': command.authorityRef.trim(),
       'site_id': ?command.siteId,
       'kind': command.observedStatusCode.trim(),
+    },
+  );
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.visitorObserved,
+    subjectKind: SubjectKind.visitor,
+    subjectId: command.visitorId,
+    operationId: command.operationId,
+    journalId: command.journalId,
+    valid:
+        ((command.operationId != null &&
+                command.operationId!.trim().isNotEmpty) ||
+            (command.journalId != null &&
+                command.journalId!.trim().isNotEmpty)) &&
+        command.siteId.trim().isNotEmpty &&
+        command.observationCode.trim().isNotEmpty &&
+        command.observationCode.trim().length <= 32,
+    payload: {
+      'site_id': command.siteId.trim(),
+      'observation_code': command.observationCode.trim(),
     },
   );
 
@@ -2709,6 +2742,107 @@ class HttpJagaRepository implements JagaRepository {
     );
     _requireRevision(revision);
     return eval;
+  });
+
+  @override
+  bool get supportsReporting => true;
+
+  void _requireCoordinatorOperationalReporting(AppMode mode) {
+    if (_session.role != UserRole.koordinatorDesa &&
+        _session.role != UserRole.koordinatorRt) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya koordinator yang dapat mengakses laporan agregat dan impor data.',
+      );
+    }
+    if (mode != AppMode.operational) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Laporan agregat dan impor CSV hanya tersedia pada mode operasi utama.',
+      );
+    }
+  }
+
+  @override
+  Future<AppResult<AggregateExportView>> fetchAggregateExport({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    return _withBearerRetry(
+      (token) => _reportingApi.fetchAggregateExport(
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        mode: mode,
+        minCellSize: minCellSize,
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<String>> exportAggregateCsv({
+    AppMode mode = AppMode.operational,
+    int minCellSize = 5,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    return _withBearerRetry(
+      (token) => _reportingApi.fetchAggregateCsv(
+        accessToken: token,
+        mode: mode,
+        minCellSize: minCellSize,
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<CsvImportPreviewView>> previewCsvImport({
+    required String csvContent,
+    AppMode mode = AppMode.operational,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    if (csvContent.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Tempel atau pilih teks CSV sebelum memeriksa data.',
+      );
+    }
+    return _withBearerRetry(
+      (token) => _reportingApi.previewCsvImport(
+        csvContent: csvContent,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        mode: mode,
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<CsvImportCommitResult>> commitCsvImport({
+    required String csvContent,
+    required String idempotencyKey,
+    AppMode mode = AppMode.operational,
+  }) => guardIo(() async {
+    _requireCoordinatorOperationalReporting(mode);
+    if (csvContent.trim().isEmpty || idempotencyKey.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Data CSV dan kunci transaksi impor wajib tersedia.',
+      );
+    }
+    return _withBearerRetry(
+      (token) => _reportingApi.commitCsvImport(
+        csvContent: csvContent,
+        idempotencyKey: idempotencyKey.trim(),
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        mode: mode,
+      ),
+    );
   });
 
   @override
