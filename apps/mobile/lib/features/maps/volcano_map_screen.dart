@@ -1,9 +1,14 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/errors/app_failure.dart';
+import '../../core/errors/app_result.dart';
 import '../../core/maps/geo_math.dart';
 import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
@@ -48,12 +53,75 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   bool _showShelterLayer = true;
   bool _showAssemblyLayer = true;
   bool _showKrbLayer = false;
+  bool _isLoadingKrb = false;
+  KrbOverlayConfig? _liveKrbConfig;
+  String? _liveKrbProxyUrl;
   bool _isLocating = false;
   GeoFixResult? _lastLocationResult;
   String? _selectedSiteId;
   String? _selectedVolcanoId;
 
   static const LatLng _fallbackCenter = LatLng(-7.58, 110.44);
+
+  @override
+  void didUpdateWidget(covariant VolcanoMapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.krbOverlayConfig != widget.krbOverlayConfig) {
+      _liveKrbConfig = null;
+      _liveKrbProxyUrl = null;
+      _isLoadingKrb = false;
+    }
+  }
+
+  bool get _hasCustomKrbConfig =>
+      !identical(widget.krbOverlayConfig, KrbOverlayConfig.unverifiedDefault);
+
+  KrbOverlayConfig get _effectiveKrbConfig {
+    if (_hasCustomKrbConfig) return widget.krbOverlayConfig;
+    final proxyUrl = widget.controller.krbWmsProxyBaseUrl;
+    if (proxyUrl == null) return widget.krbOverlayConfig;
+    if (_liveKrbProxyUrl != proxyUrl) return widget.krbOverlayConfig;
+    return _liveKrbConfig ?? widget.krbOverlayConfig;
+  }
+
+  Future<void> _loadLiveKrbOverlay() async {
+    final proxyUrl = widget.controller.krbWmsProxyBaseUrl;
+    if (_isLoadingKrb || proxyUrl == null || _hasCustomKrbConfig) return;
+    setState(() {
+      _isLoadingKrb = true;
+      _liveKrbProxyUrl = proxyUrl;
+      _liveKrbConfig = const KrbOverlayConfig(
+        attribution: 'Badan Geologi, PVMBG',
+        state: KrbLayerState.loading,
+      );
+    });
+    final res = await widget.controller.fetchKrbLegendGraphic();
+    if (!mounted) return;
+    setState(() {
+      _isLoadingKrb = false;
+      _liveKrbProxyUrl = proxyUrl;
+      switch (res) {
+        case AppSuccess<Uint8List>(:final data):
+          _liveKrbConfig = KrbOverlayConfig(
+            attribution: 'Badan Geologi, PVMBG',
+            state: KrbLayerState.ready,
+            deliveryContractVerified: true,
+            fetchedAtUtc: DateTime.now().toUtc(),
+            legendGraphicBytes: data,
+            overlayLayerBuilder: (_) => _KrbWmsOverlayLayer(baseUrl: proxyUrl),
+          );
+        case AppError<Uint8List>(:final failure):
+          _liveKrbConfig = KrbOverlayConfig(
+            attribution: 'Badan Geologi, PVMBG',
+            state: failure.kind == AppFailureKind.offline
+                ? KrbLayerState.offline
+                : KrbLayerState.error,
+            errorDetail: failure.userMessage,
+          );
+      }
+    });
+  }
 
   String _capacityText(SiteView site) {
     if (site.capacity == null) return 'Kapasitas belum diketahui';
@@ -214,7 +282,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                     detail:
                         'Lihat status resmi jika tersedia. Jarak ke gunung bukan ukuran keamanan.',
                   ),
-                  KrbLegendSection(config: widget.krbOverlayConfig),
+                  KrbLegendSection(config: _effectiveKrbConfig),
                   const SizedBox(height: 10),
                   Text(
                     'Fasilitas Terverifikasi',
@@ -405,8 +473,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
           for (final volcano in verifiedVolcanoes)
             LatLng(volcano.latitude!, volcano.longitude!),
         ];
-        final canShowMap = points.isNotEmpty;
         final useOnlineTiles = widget.controller.enableOnlineMapTiles;
+        final canRenderRemoteOverlayCanvas =
+            useOnlineTiles && widget.controller.krbWmsProxyBaseUrl != null;
+        final canShowMap = points.isNotEmpty || canRenderRemoteOverlayCanvas;
         final showList = !canShowMap || _showListFallback;
         final cameraFit = points.length > 1
             ? CameraFit.bounds(
@@ -505,7 +575,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                       : s.kind == SiteKind.assembly
                       ? Icons.groups_outlined
                       : Icons.location_on_outlined,
-                  label: s.name,
+                  label: displaySiteName(s.name),
                   selected: selectedSite?.id == s.id,
                   accentColor: s.kind == SiteKind.assembly
                       ? c.infoText
@@ -574,6 +644,12 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
               style: tt.bodySmall,
             ),
             const SizedBox(height: 10),
+          ] else if (points.isEmpty) ...[
+            Text(
+              'Data gunung api resmi dan koordinat posko belum tersedia. Peta dasar dan area rawan tetap dapat dibuka.',
+              style: tt.bodySmall,
+            ),
+            const SizedBox(height: 10),
           ],
           if (!showList) ...[
             Text('Lapisan Peta', style: tt.labelLarge),
@@ -610,7 +686,14 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   tooltip: 'Area yang bisa terdampak aktivitas gunung api',
                   label: const Text('Area rawan'),
                   selected: _showKrbLayer,
-                  onSelected: (v) => setState(() => _showKrbLayer = v),
+                  onSelected: (v) {
+                    setState(() => _showKrbLayer = v);
+                    if (v &&
+                        !_hasCustomKrbConfig &&
+                        widget.controller.krbWmsProxyBaseUrl != null) {
+                      unawaited(_loadLiveKrbOverlay());
+                    }
+                  },
                 ),
               ],
             ),
@@ -623,9 +706,9 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
               child: _showKrbLayer
                   ? KrbOverlayStatusBanner(
                       key: ValueKey(
-                        'map-krb-banner-${widget.krbOverlayConfig.state.name}',
+                        'map-krb-banner-${_effectiveKrbConfig.state.name}',
                       ),
-                      config: widget.krbOverlayConfig,
+                      config: _effectiveKrbConfig,
                       onOpenLegend: () => _openLegend(context),
                     )
                   : const SizedBox.shrink(
@@ -744,7 +827,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                       ),
                       Text(_asOfText(site), style: tt.bodySmall),
                       const SizedBox(height: 8),
-                      Text(site.name, style: tt.titleMedium),
+                      Text(displaySiteName(site.name), style: tt.titleMedium),
                       const SizedBox(height: 2),
                       Text(siteKindLabel(site.kind), style: tt.bodyMedium),
                       const SizedBox(height: 8),
@@ -801,13 +884,13 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                           if (useOnlineTiles)
                             _OnlineBasemap(onTileError: _onTileError),
                           if (_showKrbLayer &&
-                              widget.krbOverlayConfig.canRenderOverlay)
+                              _effectiveKrbConfig.canRenderOverlay)
                             Opacity(
                               key: const ValueKey('map-krb-overlay-layer'),
                               opacity: krbOverlayOpacity,
-                              child: widget
-                                  .krbOverlayConfig
-                                  .overlayLayerBuilder!(context),
+                              child: _effectiveKrbConfig.overlayLayerBuilder!(
+                                context,
+                              ),
                             ),
                           // v0.6 extension slot: verified corridor PolylineLayer
                           // plugs directly underneath MarkerLayer.
@@ -887,7 +970,9 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                           ),
                           child: Text(
                             useOnlineTiles
-                                ? '© OpenStreetMap contributors'
+                                ? (_hasTileError
+                                      ? '© OpenStreetMap contributors · Grid cadangan'
+                                      : '© OpenStreetMap contributors')
                                 : 'Tanpa peta dasar. Bukan untuk navigasi.',
                             style: tt.bodySmall?.copyWith(
                               fontSize: 11,
@@ -950,7 +1035,10 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                       ),
                       Text(_asOfText(selectedSite), style: tt.bodySmall),
                       const SizedBox(height: 6),
-                      Text(selectedSite.name, style: tt.titleMedium),
+                      Text(
+                        displaySiteName(selectedSite.name),
+                        style: tt.titleMedium,
+                      ),
                       const SizedBox(height: 4),
                       Text(_siteDetail(selectedSite), style: tt.bodyMedium),
                       const SizedBox(height: 4),
@@ -1066,6 +1154,36 @@ class _OnlineBasemapState extends State<_OnlineBasemap> {
     maxNativeZoom: 17,
     tileProvider: _provider,
     errorTileCallback: widget.onTileError,
+  );
+}
+
+class _KrbWmsOverlayLayer extends StatefulWidget {
+  const _KrbWmsOverlayLayer({required this.baseUrl});
+
+  final String baseUrl;
+
+  @override
+  State<_KrbWmsOverlayLayer> createState() => _KrbWmsOverlayLayerState();
+}
+
+class _KrbWmsOverlayLayerState extends State<_KrbWmsOverlayLayer> {
+  late final _provider = NetworkTileProvider(
+    cachingProvider: const DisabledMapCachingProvider(),
+  );
+
+  @override
+  Widget build(BuildContext context) => TileLayer(
+    wmsOptions: WMSTileLayerOptions(
+      baseUrl: widget.baseUrl,
+      layers: const ['pmbgi:KRB_GA_2023_KSP'],
+      version: '1.1.1',
+      format: 'image/png',
+      transparent: true,
+      otherParameters: const {'tiled': 'true'},
+    ),
+    retinaMode: false,
+    userAgentPackageName: 'id.jaga.jaga_mobile',
+    tileProvider: _provider,
   );
 }
 

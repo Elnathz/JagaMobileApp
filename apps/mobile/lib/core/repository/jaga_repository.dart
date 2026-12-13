@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../errors/app_result.dart';
 import '../models/models.dart';
 
@@ -170,6 +172,12 @@ abstract interface class JagaRepository {
   Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
     MapContingencyCommand command,
   );
+
+  // --- Map & Geohazard KRB Proxy ---
+  String? get krbWmsProxyBaseUrl;
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  });
 
   void dispose();
 }

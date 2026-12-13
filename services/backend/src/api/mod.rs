@@ -19,3 +19,4 @@ pub mod scope;
 pub mod sites;
 pub mod sync;
 pub mod sync_pull;
+pub mod wms;

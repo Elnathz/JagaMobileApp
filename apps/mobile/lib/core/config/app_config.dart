@@ -12,6 +12,7 @@ class AppConfig {
     required this.apiBaseUrl,
     this.community,
     this.blockedReason,
+    this.enableOnlineMapTiles = false,
     this.connectTimeout = const Duration(seconds: 10),
     this.receiveTimeout = const Duration(seconds: 20),
   });
@@ -22,6 +23,7 @@ class AppConfig {
   /// Set when `API_URL` was provided but rejected; the app then runs SIMULASI
   /// instead of silently downgrading security.
   final String? blockedReason;
+  final bool enableOnlineMapTiles;
   final Duration connectTimeout;
   final Duration receiveTimeout;
 
@@ -38,11 +40,16 @@ class AppConfig {
     const raw = String.fromEnvironment('API_URL');
     const rawCommunity = String.fromEnvironment('COMMUNITY');
     const isRelease = bool.fromEnvironment('dart.vm.product');
+    const enableOnlineTiles = bool.fromEnvironment(
+      'ENABLE_ONLINE_MAP_TILES',
+      defaultValue: true,
+    );
     final cleanCommunity = rawCommunity.trim();
     return AppConfig.resolve(
       raw,
       isReleaseBuild: isRelease,
       community: cleanCommunity.isEmpty ? null : cleanCommunity,
+      enableOnlineMapTiles: enableOnlineTiles,
     );
   }
 
@@ -50,10 +57,15 @@ class AppConfig {
     String raw, {
     required bool isReleaseBuild,
     String? community,
+    bool enableOnlineMapTiles = false,
   }) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
-      return AppConfig(apiBaseUrl: null, community: community);
+      return AppConfig(
+        apiBaseUrl: null,
+        community: community,
+        enableOnlineMapTiles: enableOnlineMapTiles,
+      );
     }
 
     final uri = Uri.tryParse(trimmed);
@@ -62,21 +74,31 @@ class AppConfig {
         apiBaseUrl: null,
         community: community,
         blockedReason: 'INVALID_API_URL',
+        enableOnlineMapTiles: enableOnlineMapTiles,
       );
     }
     if (uri.scheme == 'https') {
-      return AppConfig(apiBaseUrl: trimmed, community: community);
+      return AppConfig(
+        apiBaseUrl: trimmed,
+        community: community,
+        enableOnlineMapTiles: enableOnlineMapTiles,
+      );
     }
 
     final isLoopback = loopbackHosts.contains(uri.host);
     if (uri.scheme == 'http' && isLoopback && !isReleaseBuild) {
-      return AppConfig(apiBaseUrl: trimmed, community: community);
+      return AppConfig(
+        apiBaseUrl: trimmed,
+        community: community,
+        enableOnlineMapTiles: enableOnlineMapTiles,
+      );
     }
 
     return AppConfig(
       apiBaseUrl: null,
       community: community,
       blockedReason: 'INSECURE_API_URL',
+      enableOnlineMapTiles: enableOnlineMapTiles,
     );
   }
 }
