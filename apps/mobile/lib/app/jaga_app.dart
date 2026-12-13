@@ -5,6 +5,7 @@ import '../core/maps/location_service.dart';
 import '../core/models/models.dart';
 import '../core/providers/core_providers.dart';
 import '../core/repository/jaga_repository.dart';
+import '../core/security/road_report_draft_store.dart';
 import '../features/guest/guest_shell.dart';
 import '../features/koordinator/koordinator_shell.dart';
 import '../features/onboarding/first_password_change_screen.dart';
@@ -43,6 +44,7 @@ class JagaApp extends ConsumerStatefulWidget {
     this.locationService,
     this.passwordChangeHandler,
     this.shareTextHandler,
+    this.roadDraftStore,
     this.skipSplash = false,
     this.enableOnlineMapTiles = false,
   });
@@ -51,6 +53,7 @@ class JagaApp extends ConsumerStatefulWidget {
   final LocationService? locationService;
   final PasswordChangeHandler? passwordChangeHandler;
   final ShareTextHandler? shareTextHandler;
+  final RoadReportDraftStore? roadDraftStore;
   final bool skipSplash;
   final bool enableOnlineMapTiles;
 
@@ -75,11 +78,17 @@ class _JagaAppState extends ConsumerState<JagaApp> {
         (widget.repository == null
             ? ref.read(passwordChangeHandlerProvider)
             : null);
+    final RoadReportDraftStore? roadDraftStore =
+        widget.roadDraftStore ??
+        (widget.repository == null
+            ? ref.read(roadReportDraftStoreProvider)
+            : null);
     _controller = AppController(
       repository: repo,
       locationService: locService,
       passwordChangeHandler: pwHandler,
       shareTextHandler: widget.shareTextHandler,
+      roadDraftStore: roadDraftStore,
       enableOnlineMapTiles: widget.enableOnlineMapTiles,
     );
     _hasPlayedOpening = widget.skipSplash;

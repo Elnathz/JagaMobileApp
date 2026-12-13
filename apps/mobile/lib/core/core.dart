@@ -21,4 +21,5 @@ export 'repository/fake_jaga_repository.dart';
 export 'repository/http_jaga_repository.dart';
 export 'repository/jaga_repository.dart';
 export 'security/device_key_store.dart';
+export 'security/road_report_draft_store.dart';
 export 'security/session_store.dart';

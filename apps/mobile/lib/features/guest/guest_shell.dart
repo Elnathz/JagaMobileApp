@@ -38,7 +38,7 @@ class _GuestShellState extends State<GuestShell> {
     ];
 
     return Scaffold(
-      extendBody: true,
+      extendBody: false,
       body: JagaAnimatedSwitcher(
         durationMs: 170,
         child: KeyedSubtree(
@@ -101,7 +101,7 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 118),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
         children: [
           if (widget.controller.isFixtureMode) ...[
             const JagaSimulationBanner(compact: true),

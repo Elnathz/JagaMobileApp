@@ -166,6 +166,10 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                 const JagaSimulationBanner(),
                 const SizedBox(height: 12),
               ],
+              if (widget.controller.isDrillMode) ...[
+                const JagaDrillBanner(compact: true),
+                const SizedBox(height: 12),
+              ],
               JagaSectionCard(
                 padding: EdgeInsets.zero,
                 child: Column(

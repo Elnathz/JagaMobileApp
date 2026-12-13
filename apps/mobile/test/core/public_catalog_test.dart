@@ -414,8 +414,13 @@ void main() {
         );
         for (final invalidSite in [
           site(latitude: 91),
+          site(latitude: -91),
+          site(longitude: 181),
+          site(latitude: double.nan),
+          site(longitude: double.infinity),
           site(latitude: 91, coordsVerified: false),
           site(latitude: -7.5, longitude: null, coordsVerified: false),
+          site(latitude: null, longitude: 110.4, coordsVerified: false),
         ]) {
           await expectLater(
             cache.replaceSitesSnapshot(
@@ -637,5 +642,30 @@ void main() {
         expect(head?.id, 'r-old');
       },
     );
+
+    test('filters corrupt NaN/infinity site cache rows on readback', () async {
+      await cache.replaceSitesSnapshot(
+        sites: [site(id: 'site-valid')],
+        dataMode: DataMode.fixture,
+      );
+      await db
+          .into(db.publicSites)
+          .insert(
+            PublicSitesCompanion.insert(
+              id: 'site-nan',
+              name: 'Korup NaN',
+              kind: SiteKind.shelter.name,
+              status: SiteStatus.open.name,
+              sourceLabel: 'Sumber terverifikasi',
+              dataMode: DataMode.fixture.wireName,
+              latitude: const Value(double.nan),
+              longitude: const Value(110.4),
+              coordsVerified: const Value(true),
+            ),
+          );
+
+      final rows = await cache.watchSites(dataMode: DataMode.fixture).first;
+      expect(rows.map((row) => row.id), ['site-valid']);
+    });
   });
 }
