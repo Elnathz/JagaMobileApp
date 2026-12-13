@@ -58,6 +58,57 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/geohazard/map-layer/wms:
+    get:
+      security: []
+      summary: Public cached WMS proxy for official PVMBG KRB hazard tiles and legends
+      parameters:
+        - name: service
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [WMS]
+        - name: request
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [GetMap, GetLegendGraphic]
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["1.1.1"]
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["image/png"]
+        - name: layers
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: layer
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: PNG image bytes (`GetMap` tile or `GetLegendGraphic`)
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "503":
+          $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/auth/login:
     post:
       security: []

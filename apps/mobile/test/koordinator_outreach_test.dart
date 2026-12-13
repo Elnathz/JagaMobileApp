@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
@@ -59,6 +61,14 @@ class _RecordingRepo implements JagaRepository {
 
   @override
   void setForeground(bool isForeground) => inner.setForeground(isForeground);
+
+  @override
+  String? get krbWmsProxyBaseUrl => inner.krbWmsProxyBaseUrl;
+
+  @override
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) => inner.fetchKrbLegendGraphic(layer: layer);
 
   @override
   void dispose() => inner.dispose();

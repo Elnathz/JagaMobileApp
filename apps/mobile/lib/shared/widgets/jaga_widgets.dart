@@ -79,7 +79,7 @@ class JagaDrillBanner extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       label:
-          'SIMULASI LATIHAN. Mode latihan terisolasi dari operasi nyata dan tidak mengirim peringatan darurat.',
+          'Mode latihan. Terpisah dari operasi nyata dan tidak mengirim peringatan darurat.',
       child: Container(
         width: double.infinity,
         padding: EdgeInsets.symmetric(
@@ -97,7 +97,7 @@ class JagaDrillBanner extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'SIMULASI LATIHAN · Terpisah dari operasi nyata dan tanpa siaran darurat.',
+                'Mode latihan · Terpisah dari operasi nyata dan tanpa siaran darurat.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: c.warningText,
                   fontWeight: FontWeight.w700,
@@ -238,13 +238,26 @@ final RegExp _fixtureOpPattern = RegExp(
 
 final RegExp _demoWordPattern = RegExp(r'\bdemo\b');
 
+final RegExp _fixtureParenPattern = RegExp(
+  r'\s*\((?:simulasi|fiktif|contoh|sintetis|demo)\)',
+  caseSensitive: false,
+);
+
+/// Cleans internal fixture/placeholder site or node labels for display without
+/// inventing field verification.
+String displaySiteName(String raw) {
+  final cleaned = raw.replaceAll(_fixtureParenPattern, '').trim();
+  return cleaned.isEmpty ? raw.trim() : cleaned;
+}
+
 bool _isFixtureText(String raw) {
   final lower = raw.trim().toLowerCase();
   return lower == 'fixture' ||
+      lower.contains('synthetic') ||
+      lower.contains('sintetis') ||
       lower.contains('simulasi') ||
       lower.contains('fiktif') ||
       lower.contains('contoh') ||
-      lower.contains('sintetis') ||
       _demoWordPattern.hasMatch(lower) ||
       _fixtureOpPattern.hasMatch(raw.trim());
 }

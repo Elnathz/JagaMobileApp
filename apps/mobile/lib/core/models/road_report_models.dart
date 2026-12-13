@@ -366,14 +366,21 @@ class CorridorRouteView {
 
   bool get isSafetyGuarantee => false;
 
-  bool canDisplayPolylineFor(RoadGraphSnapshotView currentSnapshot) {
+  bool isExpiredAt(DateTime nowUtc) =>
+      validUntilUtc != null && !validUntilUtc!.toUtc().isAfter(nowUtc.toUtc());
+
+  bool canDisplayPolylineFor(
+    RoadGraphSnapshotView currentSnapshot, {
+    DateTime? nowUtc,
+  }) {
     if (status != CorridorRouteStatus.available ||
         edgeIds.isEmpty ||
         geometry.length < 2 ||
         graphVersion != currentSnapshot.graphVersion ||
         routingRevision != currentSnapshot.routingRevision ||
         mode != currentSnapshot.mode ||
-        dataMode != currentSnapshot.dataMode) {
+        dataMode != currentSnapshot.dataMode ||
+        isExpiredAt(nowUtc ?? DateTime.now().toUtc())) {
       return false;
     }
     final check = _canDisplayCheck;

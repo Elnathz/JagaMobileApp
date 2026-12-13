@@ -4,6 +4,7 @@ import '../crypto/jaga2_codec.dart';
 import '../errors/app_failure.dart';
 import '../errors/app_result.dart';
 import '../models/models.dart';
+import '../security/device_clock_guard.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'auth_api.dart';
@@ -27,15 +28,21 @@ class AuthSessionClient {
     required AuthApi api,
     required SessionStore store,
     DeviceKeyManager? deviceKeys,
+    DeviceClockGuard? clockGuard,
     this.refreshLeeway = const Duration(seconds: 60),
+    DateTime Function()? nowUtc,
   }) : _api = api,
        _store = store,
-       _deviceKeys = deviceKeys ?? DeviceKeyManager(FlutterSecureSecretStore());
+       _deviceKeys = deviceKeys ?? DeviceKeyManager(FlutterSecureSecretStore()),
+       _clockGuard = clockGuard,
+       _nowUtc = nowUtc ?? (() => DateTime.now().toUtc());
 
   final AuthApi _api;
   final SessionStore _store;
   final DeviceKeyManager _deviceKeys;
+  final DeviceClockGuard? _clockGuard;
   final Duration refreshLeeway;
+  final DateTime Function() _nowUtc;
 
   Future<StoredSession>? _refreshInFlight;
   int _generation = 0;
@@ -116,6 +123,7 @@ class AuthSessionClient {
       }
 
       _requireCurrent(generation);
+      await _clockGuard?.evaluateAndAdvance(_nowUtc(), fromServer: true);
       assertSessionPersistable(session);
       await _commitSession(generation, session);
       return session;
@@ -128,11 +136,19 @@ class AuthSessionClient {
     final generation = _generation;
     final stored = await _store.read();
     if (generation != _generation || stored == null) return null;
-    if (stored.refreshExpiresAtUtc.isBefore(DateTime.now().toUtc())) {
+    if (stored.refreshExpiresAtUtc.isBefore(_nowUtc())) {
       await _commitSession(generation, null);
       return null;
     }
     return stored;
+  }
+
+  /// Verifies monotonic wall-clock continuity against persisted high-water
+  /// checkpoints so offline clock rollbacks lock private data (WBS 3.04).
+  Future<ClockContinuityStatus> evaluateClockContinuity() async {
+    final guard = _clockGuard;
+    if (guard == null) return ClockContinuityStatus.continuous;
+    return guard.evaluateAndAdvance(_nowUtc(), fromServer: false);
   }
 
   Future<AppResult<void>> changePassword({
@@ -222,13 +238,20 @@ class AuthSessionClient {
     final stored = await _requireSession();
     _requireCurrent(generation);
     _checkScope(stored, expected);
+    if (await evaluateClockContinuity() == ClockContinuityStatus.rolledBack) {
+      throw AppFailure.forbidden(
+        code: 'CLOCK_UNCERTAIN',
+        userMessage:
+            'Jam perangkat tidak konsisten. Sambungkan ke jaringan untuk verifikasi ulang.',
+      );
+    }
     final proof = _captureGrant;
     if (proof != null &&
         stored.deviceId == proof.lease.deviceId &&
         stored.keyId == proof.lease.keyId &&
         stored.leaseId == proof.lease.leaseId) {
       final elapsed = _monotonicClock.elapsed - proof.receivedAt;
-      final wallElapsed = DateTime.now().toUtc().difference(proof.localWallAt);
+      final wallElapsed = _nowUtc().difference(proof.localWallAt);
       final occurred = proof.lease.issuedAtUtc.add(elapsed);
       if ((wallElapsed - elapsed).abs() <= const Duration(seconds: 10) &&
           occurred
@@ -432,9 +455,7 @@ class AuthSessionClient {
         lease.dataMode.wireName != session.dataMode ||
         lease.scopeEpoch != session.scopeEpoch ||
         lease.rosterVersion < 1 ||
-        !lease.expiresAtUtc.isAfter(lease.issuedAtUtc) ||
-        lease.expiresAtUtc.difference(lease.issuedAtUtc) >
-            const Duration(hours: 72)) {
+        !isValid72hLease(lease.issuedAtUtc, lease.expiresAtUtc)) {
       return false;
     }
     try {

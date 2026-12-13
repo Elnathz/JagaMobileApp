@@ -207,7 +207,7 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
                   Text('Belum ada laporan tersedia', style: tt.titleMedium),
                   const SizedBox(height: 6),
                   Text(
-                    'Data gunung api belum tersedia pada cache lokal saat ini.',
+                    'Laporan gunung api resmi belum tersedia saat ini. Tarik untuk menyegarkan atau baca panduan di bawah.',
                     style: tt.bodyMedium,
                   ),
                 ],

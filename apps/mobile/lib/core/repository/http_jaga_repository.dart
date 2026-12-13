@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../database/jaga_database.dart';
 import '../database/public_cache.dart';
@@ -21,6 +22,7 @@ import '../network/wire_json.dart';
 import '../realtime/realtime_controller.dart';
 import '../realtime/realtime_notifier.dart';
 import '../realtime/sse_transport.dart';
+import '../security/device_clock_guard.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'http_outbox.dart';
@@ -60,7 +62,8 @@ class HttpJagaRepository implements JagaRepository {
     SseTransport? realtimeTransport,
     bool initialForeground = false,
     String? publicCommunity,
-  }) : _api = PublicApi(client),
+  }) : _client = client,
+       _api = PublicApi(client),
        _cache = PublicCache(database),
        _syncApi = SyncApi(client),
        _outbox = HttpOutbox(database),
@@ -82,6 +85,7 @@ class HttpJagaRepository implements JagaRepository {
            AuthSessionClient(
              api: authApi ?? AuthApi(client),
              store: SessionStore(FlutterSecureSecretStore()),
+             clockGuard: DeviceClockGuard(FlutterSecureSecretStore()),
            ) {
     _projectionReader = ScopedProjectionReader(database, _scopedCache);
     _realtime = RealtimeController(
@@ -115,6 +119,7 @@ class HttpJagaRepository implements JagaRepository {
     );
   }
 
+  final ApiClient _client;
   final PublicApi _api;
   final PublicCache _cache;
   final AuthSessionClient _sessionClient;
@@ -911,6 +916,8 @@ class HttpJagaRepository implements JagaRepository {
       final public = await publicRefresh;
       assertActive();
       if (public.failureOrNull case final failure?) throw failure;
+      await _refreshRoadGraphFor(session.appMode, dataMode: session.dataMode);
+      assertActive();
       final now = DateTime.now().toUtc();
       _emitSync(isSyncing: false, lastServerContactUtc: now);
       return SyncRunResult(
@@ -2542,6 +2549,40 @@ class HttpJagaRepository implements JagaRepository {
     );
     _requireRevision(revision);
     return eval;
+  });
+
+  @override
+  String? get krbWmsProxyBaseUrl {
+    final raw = _client.baseUrl?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final uri = Uri.tryParse(raw);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    final normalized = raw.replaceAll(RegExp(r'/+$'), '');
+    return '$normalized/api/v1/public/geohazard/map-layer/wms?';
+  }
+
+  @override
+  Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
+    String layer = 'pmbgi:KRB_GA_2023_KSP',
+  }) => guardIo(() async {
+    final bytes = await _client.getBytes(
+      '/api/v1/public/geohazard/map-layer/wms',
+      query: {
+        'service': 'WMS',
+        'request': 'GetLegendGraphic',
+        'version': '1.1.1',
+        'format': 'image/png',
+        'layer': layer,
+      },
+    );
+    if (bytes.length < 8 ||
+        bytes[0] != 0x89 ||
+        bytes[1] != 0x50 ||
+        bytes[2] != 0x4E ||
+        bytes[3] != 0x47) {
+      throw AppFailure.malformedPayload();
+    }
+    return bytes;
   });
 
   @override

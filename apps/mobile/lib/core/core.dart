@@ -1,6 +1,7 @@
 export 'config/app_config.dart';
 export 'crypto/jaga2_codec.dart';
 export 'crypto/jcs_canonicalizer.dart';
+export 'crypto/qr_relay_scanner.dart';
 export 'database/jaga_database.dart';
 export 'database/outbox_dao.dart';
 export 'database/public_cache.dart';
@@ -34,7 +35,9 @@ export 'realtime/sse_frame.dart';
 export 'realtime/sse_transport.dart';
 export 'repository/fake_jaga_repository.dart';
 export 'repository/http_jaga_repository.dart';
+export 'repository/http_outbox.dart';
 export 'repository/jaga_repository.dart';
+export 'security/device_clock_guard.dart';
 export 'security/device_key_store.dart';
 export 'security/road_report_draft_store.dart';
 export 'security/session_store.dart';
