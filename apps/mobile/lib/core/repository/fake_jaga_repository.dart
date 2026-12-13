@@ -1396,6 +1396,22 @@ class FakeJagaRepository implements JagaRepository {
         );
       }
       final req = _helpRequests[rIdx];
+      if (_session.role == UserRole.koordinatorRt &&
+          _areaIdForSubject(req.subjectKind, req.subjectId) !=
+              _session.areaId) {
+        throw AppFailure.forbidden(
+          code: 'OUT_OF_SCOPE',
+          userMessage:
+              'Tidak berwenang menugaskan permintaan bantuan dari wilayah RT lain.',
+        );
+      }
+      if (req.subjectKind != subjectKind || req.subjectId != subjectId) {
+        throw AppFailure.validation(
+          code: 'SUBJECT_MISMATCH',
+          userMessage:
+              'Target penugasan harus sama dengan subjek permintaan bantuan terkait.',
+        );
+      }
       if (command.expectedVersion != null &&
           req.version != command.expectedVersion) {
         throw const AppFailure(
@@ -1468,6 +1484,15 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     final current = _tasks[tIdx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(current.subjectKind, current.subjectId) !=
+            _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang mengubah petugas tugas di wilayah RT lain.',
+      );
+    }
     if (command.expectedVersion != null &&
         current.version != command.expectedVersion) {
       throw const AppFailure(
@@ -1523,6 +1548,14 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     final req = _helpRequests[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(req.subjectKind, req.subjectId) != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang menutup permintaan bantuan dari wilayah RT lain.',
+      );
+    }
     if (command.expectedVersion != null &&
         req.version != command.expectedVersion) {
       throw const AppFailure(
@@ -1561,6 +1594,14 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     final task = _tasks[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(task.subjectKind, task.subjectId) !=
+            _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Tidak berwenang meninjau tugas di wilayah RT lain.',
+      );
+    }
     if (task.status != 'OUTCOME_RECORDED') {
       throw AppFailure.validation(
         code: 'TASK_NOT_READY_FOR_REVIEW',

@@ -183,7 +183,8 @@ class _CoordinatorHouseholdsSectionState
                           child: const Text('Detail keluarga'),
                         ),
                         if (controller.canManageRoster &&
-                            !hh.acknowledgedCurrentCycle)
+                            !hh.acknowledgedCurrentCycle &&
+                            !hh.hasPendingLocalAck)
                           FilledButton.tonal(
                             key: ValueKey('hh-outreach-${hh.id}'),
                             style: FilledButton.styleFrom(
@@ -410,7 +411,8 @@ Future<void> showHouseholdDetailSheet(
                     ),
                   ),
               if (controller.canManageRoster &&
-                  !household.acknowledgedCurrentCycle) ...[
+                  !household.acknowledgedCurrentCycle &&
+                  !household.hasPendingLocalAck) ...[
                 const SizedBox(height: 6),
                 SizedBox(
                   width: double.infinity,
@@ -767,11 +769,12 @@ class _CoordinatorHelpAndTasksScreenState
     final controller = widget.controller;
     final c = context.jaga;
     final unconfirmed = controller.households
-        .where((h) => !h.acknowledgedCurrentCycle)
+        .where((h) => !h.acknowledgedCurrentCycle && !h.hasPendingLocalAck)
         .toList();
     if (unconfirmed.isEmpty) {
       setState(() {
-        _error = 'Semua keluarga pada cakupan saat ini sudah terkonfirmasi.';
+        _error =
+            'Semua keluarga pada cakupan saat ini sudah terkonfirmasi atau menunggu pengiriman.';
         _feedback = null;
       });
       return;

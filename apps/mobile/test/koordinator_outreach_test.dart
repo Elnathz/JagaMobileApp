@@ -512,6 +512,135 @@ void main() {
           },
         );
       }
+
+      test(
+        'FakeJagaRepository enforces RT scope on resolve/assign/review and rejects request-subject mismatch',
+        () async {
+          final repo = FakeJagaRepository();
+          addTearDown(repo.dispose);
+          await repo.login(
+            username: 'koor_rt',
+            password: 'demo-password',
+            deviceLabel: 'RT-01-HP',
+          );
+
+          // req702 belongs to household hh8 in RT02; RT01 coordinator cannot resolve or assign it.
+          const req702 = '10000000-0000-4000-8000-000000000702';
+          const req701 = '10000000-0000-4000-8000-000000000701';
+          const budiId = '10000000-0000-4000-8000-000000000601';
+          const rt1VolunteerUuid = '10000000-0000-4000-8000-000000000016';
+
+          final crossRtResolve = await repo.executeAdmin(
+            const AdminCommand(
+              action: 'RESOLVE_REQUEST',
+              idempotencyKey: 'cross-rt-resolve-1',
+              payload: <String, dynamic>{
+                'request_id': req702,
+                'status': 'RESOLVED',
+                'reason': 'Coba tutup lintas RT',
+              },
+            ),
+          );
+          expect(crossRtResolve, isA<AppError<AdminResult>>());
+          expect(
+            (crossRtResolve as AppError<AdminResult>).failure.code,
+            'OUT_OF_SCOPE',
+          );
+
+          // Assigning RT01 req701 (subject Sari) with wrong resident_id (Budi) fails SUBJECT_MISMATCH
+          final mismatchAssign = await repo.executeAdmin(
+            const AdminCommand(
+              action: 'ASSIGN_TASK',
+              idempotencyKey: 'mismatch-assign-1',
+              payload: <String, dynamic>{
+                'kind': 'ASSISTANCE',
+                'request_id': req701,
+                'subject_kind': 'resident',
+                'resident_id': budiId,
+                'assignee_membership_id': rt1VolunteerUuid,
+              },
+            ),
+          );
+          expect(mismatchAssign, isA<AppError<AdminResult>>());
+          expect(
+            (mismatchAssign as AppError<AdminResult>).failure.code,
+            'SUBJECT_MISMATCH',
+          );
+        },
+      );
+
+      testWidgets(
+        'Outreach picker and household outreach actions exclude households with pending local acknowledgement',
+        (tester) async {
+          final repo = FakeJagaRepository();
+          addTearDown(repo.dispose);
+
+          // Resident in RT02-HH08 submits offline ack -> hasPendingLocalAck = true
+          await repo.login(
+            username: 'warga',
+            password: 'demo-password',
+            deviceLabel: 'Warga-HP',
+          );
+          const hh8Id = '10000000-0000-4000-8000-000000000508';
+          await repo.enqueueAcknowledgement(
+            const AckCommand(
+              cycleId: '10000000-0000-4000-8000-000000000041',
+              reportVersionId: '10000000-0000-4000-8000-000000000031',
+              householdId: hh8Id,
+              channel: 'app',
+              confirmationMethod: 'app_button',
+              mode: AppMode.operational,
+            ),
+          );
+
+          final controller = AppController(repository: repo);
+          addTearDown(controller.dispose);
+          await controller.signIn(
+            username: 'koor_desa',
+            password: 'demo-password',
+          );
+
+          await tester.pumpWidget(
+            _wrap(
+              controller: controller,
+              child: KoordinatorShell(controller: controller),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Keluarga list must NOT show Tugaskan kunjungan for pending-ack hh8
+          await tester.tap(find.text('Warga'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keluarga'));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('hh-outreach-$hh8Id')),
+            findsNothing,
+          );
+
+          // Open Beranda -> Lihat bantuan -> Kunjungan baru picker must exclude hh8
+          await tester.tap(find.text('Beranda'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('coordinator-help')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey('tasks-proactive-outreach-button')),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('pick-outreach-hh-$hh8Id')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(
+              const ValueKey(
+                'pick-outreach-hh-10000000-0000-4000-8000-000000000509',
+              ),
+            ),
+            findsOneWidget,
+          );
+        },
+      );
     },
   );
 }
