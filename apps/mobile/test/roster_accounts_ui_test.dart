@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
@@ -27,6 +28,10 @@ Widget _wrap({
 }
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+  });
+
   group(
     'WBS 3.03 / UI29, UI30, UI36: Roster CRUD, No-Account Inclusion, Duplicate Warning & Account/Grant Lifecycle',
     () {

@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
@@ -69,6 +70,10 @@ Future<void> _scrollToAndEnsure(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+  });
+
   group('WBS 3.15 / UI46, UI47, UI50: Drill, Shift Handover & Notifications', () {
     testWidgets(
       'UI46 enforces role scope, offline idempotent retry, self-ack rejection, lost-device flow, and HttpJagaRepository fail-closed',

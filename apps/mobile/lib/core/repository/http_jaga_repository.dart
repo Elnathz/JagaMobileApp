@@ -333,6 +333,28 @@ class HttpJagaRepository implements JagaRepository {
       AppError<AdminResult>(_unavailable('Perubahan admin'));
 
   @override
+  bool get supportsRoadReports => false;
+
+  @override
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) =>
+      Stream<RoadGraphSnapshotView?>.value(null);
+
+  @override
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) =>
+      Stream<List<RoadReportView>>.value(const <RoadReportView>[]);
+
+  @override
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  ) async => AppError<RoadReportView>(_unavailable('Pelaporan kondisi jalan'));
+
+  @override
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  ) async =>
+      AppError<VerifyRoadReportResult>(_unavailable('Verifikasi akses jalan'));
+
+  @override
   Future<AppResult<String>> exportQr(String eventId) async =>
       AppError<String>(_unavailable('Ekspor QR'));
 

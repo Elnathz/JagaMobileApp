@@ -33,6 +33,42 @@ class _QueuedFakeEvent {
   final Map<String, dynamic> payload;
 }
 
+class _StoredRoadReport {
+  _StoredRoadReport({
+    required this.reportId,
+    required this.graphVersion,
+    required this.segmentId,
+    required this.segmentLabel,
+    required this.category,
+    required this.observedAtUtc,
+    required this.receivedAtUtc,
+    required this.state,
+    required this.version,
+    required this.mode,
+    required this.reporterAccountId,
+    this.direction,
+    this.profile,
+    this.note,
+  });
+
+  final String reportId;
+  final int graphVersion;
+  final String segmentId;
+  final String segmentLabel;
+  final RoadReportCategory category;
+  final RoadDirection? direction;
+  final RoadTravelProfile? profile;
+  final DateTime observedAtUtc;
+  final DateTime receivedAtUtc;
+  RoadReportState state;
+  int version;
+  final String? note;
+  final AppMode mode;
+  final String reporterAccountId;
+  String? verifyReason;
+  RoadVerifyDecision? verifyDecision;
+}
+
 /// Deterministic, in-memory SIMULASI fixture repository for WBS 1.05.
 ///
 /// NOTE: In-memory only (not restart-durable; Drift SQLite durability is WBS 1.07).
@@ -79,6 +115,7 @@ class FakeJagaRepository implements JagaRepository {
   final _dashboardCtrl = StreamController<DashboardView>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
+  final _roadChangesCtrl = StreamController<void>.broadcast();
   final _handoverChangesCtrl = StreamController<void>.broadcast();
 
   late List<VolcanoView> _volcanoes;
@@ -102,6 +139,15 @@ class FakeJagaRepository implements JagaRepository {
       <String, ({String payloadHash, HandoverRecordView data})>{};
   final List<_QueuedFakeEvent> _outbox = <_QueuedFakeEvent>[];
   final Map<String, String> _qrEnvelopes = <String, String>{};
+  final Map<AppMode, RoadGraphSnapshotView> _roadGraphs =
+      <AppMode, RoadGraphSnapshotView>{};
+  final Map<AppMode, List<_StoredRoadReport>> _roadReports =
+      <AppMode, List<_StoredRoadReport>>{};
+  final Map<String, ({String payloadHash, RoadReportView data})>
+  _roadCreateReceipts = <String, ({String payloadHash, RoadReportView data})>{};
+  final Map<String, ({String payloadHash, VerifyRoadReportResult data})>
+  _roadVerifyReceipts =
+      <String, ({String payloadHash, VerifyRoadReportResult data})>{};
   final Map<String, AdminResult> _adminReceiptCache = <String, AdminResult>{};
   DateTime? _lastServerContactUtc;
 
@@ -453,6 +499,7 @@ class FakeJagaRepository implements JagaRepository {
       ),
     ];
 
+    _seedRoadGraphs(now);
     // Operational shift handover sample; drill namespace starts isolated/empty.
     _handovers
       ..clear()
@@ -474,6 +521,169 @@ class FakeJagaRepository implements JagaRepository {
           status: HandoverStatus.waitingAck,
         ),
       );
+  }
+
+  void _seedRoadGraphs(DateTime now) {
+    RoadGraphSnapshotView buildGraph(AppMode mode) {
+      final isDrill = mode == AppMode.drill;
+      final nPrefix = isDrill
+          ? '20000000-0000-4000-8000-0000000006'
+          : '10000000-0000-4000-8000-0000000006';
+      final sPrefix = isDrill
+          ? '20000000-0000-4000-8000-0000000007'
+          : '10000000-0000-4000-8000-0000000007';
+      const pA = RoadPointView(latitude: -7.5850, longitude: 110.4380);
+      const pB = RoadPointView(latitude: -7.5970, longitude: 110.4365);
+      const pC = RoadPointView(latitude: -7.5980, longitude: 110.4310);
+      const pD = RoadPointView(latitude: -7.6100, longitude: 110.4300);
+
+      final nodes = <RoadNodeView>[
+        RoadNodeView(
+          nodeId: '${nPrefix}01',
+          label: 'Titik Kumpul Lapangan Tanjungreka',
+          kind: 'ASSEMBLY',
+          latitude: pA.latitude,
+          longitude: pA.longitude,
+          siteId: '10000000-0000-4000-8000-000000000302',
+        ),
+        RoadNodeView(
+          nodeId: '${nPrefix}02',
+          label: 'Simpang Timur Kali Kuning',
+          kind: 'CORRIDOR_JUNCTION',
+          latitude: pB.latitude,
+          longitude: pB.longitude,
+        ),
+        RoadNodeView(
+          nodeId: '${nPrefix}03',
+          label: 'Jalur Barat Dusun Krajan',
+          kind: 'CORRIDOR_JUNCTION',
+          latitude: pC.latitude,
+          longitude: pC.longitude,
+        ),
+        RoadNodeView(
+          nodeId: '${nPrefix}04',
+          label: 'Posko Balai Desa Tanjungreka',
+          kind: 'SHELTER',
+          latitude: pD.latitude,
+          longitude: pD.longitude,
+          siteId: _poskoGrantedSiteId,
+          manualStartAllowed: false,
+        ),
+      ];
+
+      final segments = <RoadSegmentView>[
+        RoadSegmentView(
+          segmentId: '${sPrefix}01',
+          fromNodeId: nodes[0].nodeId,
+          toNodeId: nodes[1].nodeId,
+          label: 'Lapangan Tanjungreka - Simpang Kali Kuning',
+          geometry: const <RoadPointView>[pA, pB],
+          lengthM: 200,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.wheelchair,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+        RoadSegmentView(
+          segmentId: '${sPrefix}02',
+          fromNodeId: nodes[1].nodeId,
+          toNodeId: nodes[3].nodeId,
+          label: 'Simpang Kali Kuning - Posko Balai Desa',
+          geometry: const <RoadPointView>[pB, pD],
+          lengthM: 300,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.wheelchair,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+        RoadSegmentView(
+          segmentId: '${sPrefix}03',
+          fromNodeId: nodes[0].nodeId,
+          toNodeId: nodes[2].nodeId,
+          label: 'Lapangan Tanjungreka - Jalur Barat Krajan',
+          geometry: const <RoadPointView>[pA, pC],
+          lengthM: 400,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+        RoadSegmentView(
+          segmentId: '${sPrefix}04',
+          fromNodeId: nodes[2].nodeId,
+          toNodeId: nodes[3].nodeId,
+          label: 'Jalur Barat Krajan - Posko Balai Desa',
+          geometry: const <RoadPointView>[pC, pD],
+          lengthM: 400,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+      ];
+
+      return RoadGraphSnapshotView(
+        graphVersion: 1,
+        routingRevision: 1,
+        asOfUtc: now,
+        sourceRef: isDrill
+            ? 'SIMULASI LATIHAN · Graf koridor contoh'
+            : 'SIMULASI · Graf koridor contoh',
+        mode: mode,
+        dataMode: DataMode.fixture,
+        nodes: nodes,
+        segments: segments,
+      );
+    }
+
+    _roadGraphs[AppMode.operational] = buildGraph(AppMode.operational);
+    _roadGraphs[AppMode.drill] = buildGraph(AppMode.drill);
+
+    _roadReports[AppMode.operational] = <_StoredRoadReport>[
+      _StoredRoadReport(
+        reportId: '10000000-0000-4000-8000-000000000801',
+        graphVersion: 1,
+        segmentId: '10000000-0000-4000-8000-000000000702',
+        segmentLabel: 'Simpang Kali Kuning - Posko Balai Desa',
+        category: RoadReportCategory.partial,
+        direction: RoadDirection.oneWay,
+        profile: RoadTravelProfile.evacVehicle,
+        observedAtUtc: now.subtract(const Duration(minutes: 12)),
+        receivedAtUtc: now.subtract(const Duration(minutes: 10)),
+        state: RoadReportState.pending,
+        version: 1,
+        note: 'Bahu jalan dekat jembatan menyempit karena material abu.',
+        mode: AppMode.operational,
+        reporterAccountId: '10000000-0000-4000-8000-000000000014',
+      ),
+    ];
+    _roadReports[AppMode.drill] = <_StoredRoadReport>[];
   }
 
   String? _areaIdForSubject(String subjectKind, String subjectId) {
@@ -732,7 +942,65 @@ class FakeJagaRepository implements JagaRepository {
           ? List<InboxItemView>.unmodifiable(_inbox)
           : const <InboxItemView>[],
     );
+    _roadChangesCtrl.add(null);
     _handoverChangesCtrl.add(null);
+  }
+
+  RoadGraphSnapshotView? _visibleRoadGraph(AppMode mode) {
+    if (mode == AppMode.drill && !_canReadPrivateScope) {
+      return null;
+    }
+    return _roadGraphs[mode];
+  }
+
+  List<RoadReportView> _visibleRoadReports(AppMode mode) {
+    if (!_canReadPrivateScope) return const <RoadReportView>[];
+    final items = _roadReports[mode] ?? const <_StoredRoadReport>[];
+    final canSeeAllQueue =
+        _session.role == UserRole.koordinatorDesa ||
+        _session.role == UserRole.koordinatorRt ||
+        _session.capabilities.contains('verify_road_report');
+    final filtered = canSeeAllQueue
+        ? items
+        : items.where((r) => r.reporterAccountId == _session.accountId);
+    return filtered.map(_toRoadReportView).toList(growable: false);
+  }
+
+  RoadReportView _toRoadReportView(_StoredRoadReport r) => RoadReportView(
+    reportId: r.reportId,
+    graphVersion: r.graphVersion,
+    segmentId: r.segmentId,
+    segmentLabel: r.segmentLabel,
+    category: r.category,
+    direction: r.direction,
+    profile: r.profile,
+    observedAtUtc: r.observedAtUtc,
+    receivedAtUtc: r.receivedAtUtc,
+    state: r.state,
+    version: r.version,
+    note: r.note,
+    mode: r.mode,
+    isOwnReport:
+        _session.accountId != null && r.reporterAccountId == _session.accountId,
+    verifyReason: r.verifyReason,
+    verifyDecision: r.verifyDecision,
+  );
+
+  /// Test helper to simulate graph publication version drift for CAS testing (T38/T40).
+  void setRoadGraphVersionForTesting(AppMode mode, int graphVersion) {
+    final current = _roadGraphs[mode];
+    if (current == null) return;
+    _roadGraphs[mode] = RoadGraphSnapshotView(
+      graphVersion: graphVersion,
+      routingRevision: current.routingRevision + 1,
+      asOfUtc: DateTime.now().toUtc(),
+      sourceRef: current.sourceRef,
+      mode: current.mode,
+      dataMode: current.dataMode,
+      nodes: current.nodes,
+      segments: current.segments,
+    );
+    _emitAll();
   }
 
   void _assertCanMutateLocally({
@@ -2618,6 +2886,357 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  bool get supportsRoadReports => true;
+
+  @override
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) => _seeded(
+    () => _visibleRoadGraph(mode),
+    _roadChangesCtrl.stream.map((_) => _visibleRoadGraph(mode)),
+  );
+
+  @override
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) => _seeded(
+    () => _visibleRoadReports(mode),
+    _roadChangesCtrl.stream.map((_) => _visibleRoadReports(mode)),
+  );
+
+  @override
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message:
+            'Koneksi terputus. Draf laporan tersimpan sementara dan dapat dikirim ulang dengan ID yang sama saat online.',
+      );
+    }
+    final idemClean = command.idempotencyKey.trim();
+    if (idemClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Idempotency-Key laporan wajib diisi.',
+      );
+    }
+    final noteClean = command.note?.trim();
+    if (noteClean != null && noteClean.length > 240) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Catatan laporan maksimal 240 karakter.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    if (command.observedAtUtc.isAfter(now.add(const Duration(minutes: 5)))) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Waktu pengamatan tidak boleh melampaui waktu sekarang.',
+      );
+    }
+
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'mode': command.mode.wireName,
+              'graph_version': command.graphVersion,
+              'segment_id': command.segmentId,
+              'category': command.category.wireName,
+              'direction': command.direction?.wireName,
+              'profile': command.profile?.wireName,
+              'observed_at': command.observedAtUtc.toIso8601String(),
+              'note': noteClean?.isEmpty == true ? null : noteClean,
+            }),
+          ),
+        )
+        .toString();
+
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:$idemClean';
+    final cached = _roadCreateReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) {
+        return cached.data;
+      }
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key laporan sudah dipakai dengan isi berbeda.',
+      );
+    }
+
+    final graph = _roadGraphs[command.mode];
+    if (graph == null) {
+      throw AppFailure.notFound();
+    }
+    if (graph.graphVersion != command.graphVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'GRAPH_VERSION_STALE',
+        userMessage:
+            'Versi peta koridor telah berubah. Muat ulang daftar ruas sebelum melapor.',
+      );
+    }
+    final segment = graph.segments
+        .where((s) => s.segmentId == command.segmentId)
+        .firstOrNull;
+    if (segment == null) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Ruas jalan tidak ditemukan pada versi graf aktif.',
+      );
+    }
+
+    final stored = _StoredRoadReport(
+      reportId: _uuid.v4(),
+      graphVersion: graph.graphVersion,
+      segmentId: segment.segmentId,
+      segmentLabel: segment.label,
+      category: command.category,
+      direction: command.direction,
+      profile: command.profile,
+      observedAtUtc: command.observedAtUtc.toUtc(),
+      receivedAtUtc: now,
+      state: RoadReportState.pending,
+      version: 1,
+      note: noteClean?.isEmpty == true ? null : noteClean,
+      mode: command.mode,
+      reporterAccountId: _session.accountId!,
+    );
+    _roadReports
+        .putIfAbsent(command.mode, () => <_StoredRoadReport>[])
+        .insert(0, stored);
+
+    final view = _toRoadReportView(stored);
+    _roadCreateReceipts[receiptKey] = (payloadHash: payloadHash, data: view);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return view;
+  });
+
+  bool _hasRoadVerifyAuthority() {
+    if (_session.role == UserRole.koordinatorDesa && _session.areaId == null) {
+      return true;
+    }
+    if (_session.capabilities.contains('verify_road_report') &&
+        _session.areaId == null) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Verifikasi akses jalan hanya dapat dilakukan saat online.',
+      );
+    }
+    final reasonClean = command.reason.trim();
+    if (reasonClean.isEmpty || reasonClean.length > 240) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Alasan verifikasi wajib diisi (1–240 karakter).',
+      );
+    }
+    final sourceRefClean = command.sourceRef?.trim();
+    if (sourceRefClean != null && sourceRefClean.length > 120) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Sumber verifikasi maksimal 120 karakter.',
+      );
+    }
+    if (command.decision == RoadVerifyDecision.openReviewed &&
+        command.reviewDueUtc == null) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Batas waktu tinjau ulang wajib diisi saat membuka kembali ruas jalan.',
+      );
+    }
+    if (!_hasRoadVerifyAuthority()) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya koordinator desa atau petugas dengan izin verifikasi jalan desa yang berwenang.',
+      );
+    }
+
+    final list = _roadReports[command.mode];
+    final idx = list?.indexWhere((r) => r.reportId == command.reportId) ?? -1;
+    if (list == null || idx < 0) {
+      throw AppFailure.notFound();
+    }
+    final report = list[idx];
+    if (report.reporterAccountId == _session.accountId) {
+      throw AppFailure.forbidden(
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        userMessage:
+            'Pelapor tidak diizinkan memverifikasi atau menyetujui laporannya sendiri.',
+      );
+    }
+
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'report_id': command.reportId,
+              'decision': command.decision.wireName,
+              'expected_version': command.expectedVersion,
+              'expected_routing_revision': command.expectedRoutingRevision,
+              'reason': reasonClean,
+              'review_due': command.reviewDueUtc?.toUtc().toIso8601String(),
+              'source_ref': sourceRefClean?.isEmpty == true
+                  ? null
+                  : sourceRefClean,
+            }),
+          ),
+        )
+        .toString();
+    final idemClean = command.idempotencyKey.trim();
+    final verifyReceiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:${command.reportId}:$idemClean';
+    final cached = _roadVerifyReceipts[verifyReceiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) {
+        return cached.data;
+      }
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key verifikasi sudah dipakai dengan keputusan berbeda.',
+      );
+    }
+
+    final graph = _roadGraphs[command.mode];
+    if (graph == null) {
+      throw AppFailure.notFound();
+    }
+    if (report.version != command.expectedVersion ||
+        report.state != RoadReportState.pending) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi laporan jalan telah berubah atau sudah diproses.',
+      );
+    }
+    if (graph.routingRevision != command.expectedRoutingRevision) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'ROUTING_REVISION_STALE',
+        userMessage:
+            'Revisi kondisi jalan telah berubah. Muat ulang antrean sebelum memverifikasi.',
+      );
+    }
+    if (command.decision != RoadVerifyDecision.rejected &&
+        report.graphVersion != graph.graphVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'GRAPH_VERSION_STALE',
+        userMessage:
+            'Laporan berasal dari versi peta koridor lama. Muat ulang ruas terbaru.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    final newVersion = report.version + 1;
+    report.version = newVersion;
+    report.verifyReason = reasonClean;
+    report.verifyDecision = command.decision;
+
+    if (command.decision == RoadVerifyDecision.rejected) {
+      report.state = RoadReportState.rejected;
+      final out = VerifyRoadReportResult(
+        reportId: report.reportId,
+        reportState: RoadReportState.rejected,
+        reportVersion: newVersion,
+        routingRevision: graph.routingRevision,
+        reason: reasonClean,
+        sourceRef: sourceRefClean,
+      );
+      _roadVerifyReceipts[verifyReceiptKey] = (
+        payloadHash: payloadHash,
+        data: out,
+      );
+      _lastServerContactUtc = now;
+      _emitAll();
+      return out;
+    }
+
+    final restrictionState = switch (command.decision) {
+      RoadVerifyDecision.closed => RoadRestrictionStatus.closed,
+      RoadVerifyDecision.limited => RoadRestrictionStatus.limited,
+      RoadVerifyDecision.unknown => RoadRestrictionStatus.unknown,
+      RoadVerifyDecision.openReviewed => RoadRestrictionStatus.openReviewed,
+      RoadVerifyDecision.rejected => throw StateError('Unreachable'),
+    };
+
+    report.state = RoadReportState.verified;
+    final newRevision = graph.routingRevision + 1;
+    final effectiveSource = (sourceRefClean == null || sourceRefClean.isEmpty)
+        ? graph.sourceRef
+        : sourceRefClean;
+    final updatedSegments = graph.segments
+        .map(
+          (s) => s.segmentId == report.segmentId
+              ? s.copyWith(
+                  status: () => restrictionState,
+                  reviewDueUtc: () => command.reviewDueUtc?.toUtc(),
+                  restrictionReason: () => reasonClean,
+                  sourceRef: effectiveSource,
+                )
+              : s,
+        )
+        .toList(growable: false);
+    _roadGraphs[command.mode] = graph.copyWith(
+      routingRevision: newRevision,
+      asOfUtc: now,
+      segments: updatedSegments,
+    );
+
+    _inbox.insert(
+      0,
+      InboxItemView(
+        id: 'road-restriction:${report.segmentId}:$newRevision',
+        kind: 'road_restriction',
+        title: 'Status akses jalan diperbarui',
+        body: '${report.segmentLabel}: $reasonClean',
+        createdAtUtc: now,
+        isRead: false,
+      ),
+    );
+
+    final out = VerifyRoadReportResult(
+      reportId: report.reportId,
+      reportState: RoadReportState.verified,
+      reportVersion: newVersion,
+      routingRevision: newRevision,
+      restrictionStatus: restrictionState,
+      reviewDueUtc: command.reviewDueUtc?.toUtc(),
+      reason: reasonClean,
+      sourceRef: effectiveSource,
+    );
+    _roadVerifyReceipts[verifyReceiptKey] = (
+      payloadHash: payloadHash,
+      data: out,
+    );
+    _lastServerContactUtc = now;
+    _emitAll();
+    return out;
+  });
+
+  @override
   Future<AppResult<String>> exportQr(String eventId) => guardIo(() async {
     _assertCanMutateLocally(
       allowedRoles: const <UserRole>{
@@ -2978,5 +3597,6 @@ class FakeJagaRepository implements JagaRepository {
     _dashboardCtrl.close();
     _syncCtrl.close();
     _inboxCtrl.close();
+    _roadChangesCtrl.close();
   }
 }

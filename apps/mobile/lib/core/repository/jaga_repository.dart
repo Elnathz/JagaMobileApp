@@ -45,6 +45,7 @@ abstract interface class JagaRepository {
   Stream<DashboardView> watchDashboard();
 
   // --- Sync, SSE & Durable Inbox ---
+  bool get supportsRoadReports => true;
   Stream<SyncView> watchSync();
   Stream<List<InboxItemView>> watchInbox();
   Future<AppResult<SyncRunResult>> syncNow();
@@ -76,6 +77,16 @@ abstract interface class JagaRepository {
   // --- Online-Only Admin Mutations ---
   bool get supportsRosterAccountAdmin;
   Future<AppResult<AdminResult>> executeAdmin(AdminCommand command);
+
+  // --- Corridor Road Reports & Verification (v0.6 / WBS 3.19) ---
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode);
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode);
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  );
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  );
 
   // --- Signed Single-Event QR Relay (JAGA2) ---
   Future<AppResult<String>> exportQr(String eventId);

@@ -8,6 +8,7 @@ import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
 import '../maps/volcano_map_screen.dart';
 import '../reports/report_detail_screen.dart';
+import '../roads/road_report_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 
 class WargaShell extends StatefulWidget {
@@ -394,6 +395,25 @@ class _WargaHomeTab extends StatelessWidget {
                           appBar: AppBar(title: const Text('Panduan')),
                           body: GuidesScreen(controller: controller),
                         ),
+                      ),
+                    );
+                  },
+                ),
+                Divider(color: c.borderHairline, height: 1),
+                ListTile(
+                  key: const ValueKey('warga-open-road-reports'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.add_road_outlined, color: c.primary),
+                  title: const Text('Kondisi & Laporan Jalan'),
+                  subtitle: const Text(
+                    'Pantau akses koridor dan laporkan hambatan jalur',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      jagaPageRoute<void>(
+                        context,
+                        RoadConditionsScreen(controller: controller),
                       ),
                     );
                   },

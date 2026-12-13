@@ -6,6 +6,7 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
+import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
 import 'roster_accounts_screen.dart';
@@ -707,6 +708,17 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
                   ),
                   style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                   child: const Text('Buka peta'),
+                ),
+                TextButton(
+                  key: const ValueKey('coordinator-open-road-reports'),
+                  onPressed: () => Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      RoadConditionsScreen(controller: controller),
+                    ),
+                  ),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: const Text('Verifikasi akses jalan'),
                 ),
               ],
             ),
