@@ -133,5 +133,29 @@ abstract interface class JagaRepository {
     MapContingencyCommand command,
   );
 
+  // --- Disaster Lifecycle & Recovery Monitoring (WBS 3.21 / FR39–41) ---
+  bool get supportsRecovery => false;
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode);
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  );
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  );
+  Future<AppResult<List<RecoveryCaseHistoryView>>> fetchRecoveryCaseHistory(
+    String caseId,
+  );
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode);
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionLifecyclePhaseCommand command,
+  );
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  });
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  );
+
   void dispose();
 }

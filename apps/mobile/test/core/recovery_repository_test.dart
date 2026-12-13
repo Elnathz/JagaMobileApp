@@ -1,0 +1,346 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jaga_mobile/core/core.dart';
+
+class _QueuedRecoveryAdapter implements HttpClientAdapter {
+  final List<(String method, String path, Map<String, dynamic>? body)>
+  requests = <(String, String, Map<String, dynamic>?)>[];
+  final List<ResponseBody Function(RequestOptions options)> _handlers =
+      <ResponseBody Function(RequestOptions options)>[];
+
+  void enqueueJson(int statusCode, Map<String, dynamic> body) {
+    _handlers.add((_) {
+      return ResponseBody.fromString(
+        jsonEncode(body),
+        statusCode,
+        headers: <String, List<String>>{
+          Headers.contentTypeHeader: <String>['application/json'],
+        },
+      );
+    });
+  }
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    Map<String, dynamic>? parsedBody;
+    if (options.data is Map<String, dynamic>) {
+      parsedBody = options.data as Map<String, dynamic>;
+    }
+    requests.add((options.method, options.path, parsedBody));
+    if (_handlers.isEmpty) {
+      throw StateError(
+        'No stubbed response for ${options.method} ${options.path}',
+      );
+    }
+    return _handlers.removeAt(0)(options);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Map<String, dynamic> _envelope(
+  Object? data, {
+  String mode = 'fixture',
+  int scopeEpoch = 1,
+}) {
+  return <String, dynamic>{
+    'data': data,
+    'meta': <String, dynamic>{
+      'request_id': 'req-recovery-1',
+      'server_time': '2026-12-13T10:00:00Z',
+      'mode': mode,
+      'scope_epoch': scopeEpoch,
+    },
+  };
+}
+
+void main() {
+  const opId = '10000000-0000-4000-8000-000000000001';
+  const caseId = '10000000-0000-4000-8000-000000000002';
+  const communityId = '10000000-0000-4000-8000-000000000003';
+  const subjectId = '10000000-0000-4000-8000-000000000004';
+
+  group('WBS 3.21 RecoveryApi wire & cross-mode isolation', () {
+    test(
+      'parses recovery cases, lifecycle phase, and evaluation while rejecting cross-mode leaks',
+      () async {
+        final adapter = _QueuedRecoveryAdapter();
+        final dio = Dio(BaseOptions(baseUrl: 'https://jaga.example.invalid'))
+          ..httpClientAdapter = adapter;
+        final api = RecoveryApi(ApiClient(dio));
+
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'items': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'case_id': caseId,
+                'mode': 'operational',
+                'source_operation_id': opId,
+                'original_help_id': null,
+                'subject_kind': 'household',
+                'subject_ref': 'RT01-HH01',
+                'category': 'shelter_support',
+                'status': 'OPEN',
+                'assignee_ref': null,
+                'next_review_at': '2026-12-14T08:00:00Z',
+                'version': 1,
+                'created_at': '2026-12-13T09:00:00Z',
+                'updated_at': '2026-12-13T09:00:00Z',
+              },
+            ],
+            'next_cursor': null,
+          }),
+        );
+
+        final cases = await api.fetchRecoveryCases(
+          mode: AppMode.operational,
+          accessToken: 'tok',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 1,
+        );
+        expect(cases.length, 1);
+        expect(cases.first.caseId, caseId);
+        expect(cases.first.status, RecoveryCaseStatus.open);
+        expect(cases.first.mode, AppMode.operational);
+
+        // Cross-mode leak: server returns drill item under operational query -> rejected fail-closed
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'items': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'case_id': caseId,
+                'mode': 'drill',
+                'source_operation_id': opId,
+                'original_help_id': null,
+                'subject_kind': 'household',
+                'subject_ref': 'RT01-HH01',
+                'category': 'shelter_support',
+                'status': 'OPEN',
+                'assignee_ref': null,
+                'next_review_at': null,
+                'version': 1,
+                'created_at': '2026-12-13T09:00:00Z',
+                'updated_at': '2026-12-13T09:00:00Z',
+              },
+            ],
+            'next_cursor': null,
+          }),
+        );
+        await expectLater(
+          api.fetchRecoveryCases(
+            mode: AppMode.operational,
+            accessToken: 'tok',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 1,
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'MODE_ISOLATION_VIOLATION',
+            ),
+          ),
+        );
+
+        // Evaluation parsing with nullable RT-scoped unlisted_visitors_unmatched
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'operation_id': opId,
+            'mode': 'operational',
+            'operation_status': 'CLOSED',
+            'snapshot_version': 2,
+            'small_cell_suppressed': true,
+            'external_view': true,
+            'notes': 'Evaluasi pasca penutupan',
+            'as_of': '2026-12-13T10:00:00Z',
+            'disclaimer': 'Bukan penilaian kelayakan rumah.',
+            'metrics': <String, dynamic>{
+              'initial_targets_count': 16,
+              'active_targets_count': 16,
+              'verified_shelter': 10,
+              'verified_assembly': 2,
+              'verified_departed': 1,
+              'verified_elsewhere': 0,
+              'verified_checked_out': 1,
+              'verified_returned': 1,
+              'reported_unverified': 0,
+              'unknown': 1,
+              'conflicts': 0,
+              'unlisted_visitors_unmatched': null,
+              'unmet_needs_open': 2,
+              'help_requests_open': 1,
+              'recovery_cases_open': 1,
+              'recovery_cases_resolved': 0,
+              'recovery_cases_closed': 0,
+              'area_breakdown': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'area_label': 'RT 01',
+                  'total_targets': null,
+                  'verified_shelter': null,
+                  'verified_other': null,
+                  'unknown': null,
+                  'suppressed': true,
+                },
+              ],
+            },
+          }),
+        );
+        final eval = await api.fetchOperationEvaluation(
+          operationId: opId,
+          expectedMode: AppMode.operational,
+          external: true,
+          accessToken: 'tok',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 1,
+        );
+        expect(eval.smallCellSuppressed, isTrue);
+        expect(eval.metrics.unlistedVisitorsUnmatched, isNull);
+        expect(eval.metrics.recoveryCasesOpen, 1);
+        expect(eval.metrics.areaBreakdown.single.suppressed, isTrue);
+
+        // Lifecycle phase parsing
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'community_id': communityId,
+            'mode': 'operational',
+            'phase': 'RECOVERY',
+            'authority_ref': 'BPBD-02',
+            'authority_source': 'BPBD',
+            'authority_issued_at': '2026-12-13T09:30:00Z',
+            'operation_id': opId,
+            'version': 3,
+            'updated_at': '2026-12-13T09:31:00Z',
+            'manual_authority_only': true,
+          }),
+        );
+        final phase = await api.fetchLifecyclePhase(
+          mode: AppMode.operational,
+          accessToken: 'tok',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 1,
+        );
+        expect(phase.phase, DisasterLifecyclePhase.recovery);
+        expect(phase.manualAuthorityOnly, isTrue);
+        expect(phase.version, 3);
+      },
+    );
+  });
+
+  group('WBS 3.21 FakeJagaRepository recovery & CAS isolation', () {
+    test(
+      'isolates operational vs drill recovery, enforces CAS & role bounds, and keeps cases open across ops',
+      () async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        final loginRes = await repo.login(
+          username: 'koor_desa',
+          password: 'password-demo-valid',
+          deviceLabel: 'Test Device',
+        );
+        expect(loginRes, isA<AppSuccess<SessionState>>());
+
+        final createdOp = await repo.createRecoveryCase(
+          const CreateRecoveryCaseCommand(
+            mode: AppMode.operational,
+            sourceOperationId: opId,
+            subjectKind: 'household',
+            subjectId: subjectId,
+            category: 'medication_continuity',
+          ),
+        );
+        expect(createdOp, isA<AppSuccess<RecoveryCaseView>>());
+        final caseView = (createdOp as AppSuccess<RecoveryCaseView>).data;
+
+        final opCases = await repo
+            .watchRecoveryCases(AppMode.operational)
+            .first;
+        final drillCases = await repo.watchRecoveryCases(AppMode.drill).first;
+        expect(opCases.length, 1);
+        expect(drillCases, isEmpty);
+
+        // Stale CAS expectedVersion fails with conflict
+        final staleAct = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: 99,
+            action: 'follow_up',
+            reason: 'Cek lapangan',
+          ),
+        );
+        expect(staleAct, isA<AppError<RecoveryCaseView>>());
+        expect(
+          (staleAct as AppError<RecoveryCaseView>).failure.kind,
+          AppFailureKind.conflict,
+        );
+
+        // Valid CAS action advances version
+        final validAct = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: caseView.version,
+            action: 'follow_up',
+            reason: 'Koordinasi ulang',
+          ),
+        );
+        expect(validAct, isA<AppSuccess<RecoveryCaseView>>());
+        expect((validAct as AppSuccess<RecoveryCaseView>).data.version, 2);
+
+        // Lifecycle phase transition isolated to operational
+        final phaseRes = await repo.transitionLifecyclePhase(
+          TransitionLifecyclePhaseCommand(
+            mode: AppMode.operational,
+            phase: DisasterLifecyclePhase.recovery,
+            authorityRef: 'SIMULASI-REC-01',
+            authoritySource: 'Koordinator Simulasi',
+            authorityIssuedAtUtc: DateTime.utc(2026, 12, 13, 10, 0),
+            operationId: opId,
+            reason: 'Masa pemulihan dimulai',
+          ),
+        );
+        expect(phaseRes, isA<AppSuccess<LifecyclePhaseView>>());
+        expect(
+          (await repo.watchLifecyclePhase(AppMode.operational).first)?.phase,
+          DisasterLifecyclePhase.recovery,
+        );
+        expect(await repo.watchLifecyclePhase(AppMode.drill).first, isNull);
+
+        // Warga cannot create or mutate recovery cases
+        final wargaLogin = await repo.login(
+          username: 'warga',
+          password: 'password-demo-valid',
+          deviceLabel: 'Test Device',
+        );
+        expect(wargaLogin, isA<AppSuccess<SessionState>>());
+        final denied = await repo.createRecoveryCase(
+          const CreateRecoveryCaseCommand(
+            mode: AppMode.operational,
+            sourceOperationId: opId,
+            subjectKind: 'household',
+            subjectId: subjectId,
+            category: 'shelter_support',
+          ),
+        );
+        expect(denied, isA<AppError<RecoveryCaseView>>());
+        expect(
+          (denied as AppError<RecoveryCaseView>).failure.kind,
+          AppFailureKind.forbidden,
+        );
+      },
+    );
+  });
+}

@@ -35,6 +35,48 @@ class _RecordingRepo implements JagaRepository {
   bool get supportsHandovers => inner.supportsHandovers;
 
   @override
+  bool get supportsRecovery => inner.supportsRecovery;
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
+      inner.watchRecoveryCases(mode);
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) => inner.createRecoveryCase(command);
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) => inner.actOnRecoveryCase(command);
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryView>>> fetchRecoveryCaseHistory(
+    String caseId,
+  ) => inner.fetchRecoveryCaseHistory(caseId);
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) =>
+      inner.watchLifecyclePhase(mode);
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionLifecyclePhaseCommand command,
+  ) => inner.transitionLifecyclePhase(command);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  }) => inner.fetchOperationEvaluation(operationId, external: external);
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  ) => inner.createOperationEvaluation(command);
+
+  @override
   List<VolunteerCandidateView> volunteerCandidates() =>
       inner.volunteerCandidates();
 

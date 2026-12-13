@@ -126,6 +126,15 @@ class FakeJagaRepository implements JagaRepository {
   final _roadChangesCtrl = StreamController<void>.broadcast();
   final _handoverChangesCtrl = StreamController<void>.broadcast();
   final _governanceCtrl = StreamController<void>.broadcast();
+  final _recoveryCtrl = StreamController<void>.broadcast();
+
+  final Map<AppMode, List<RecoveryCaseView>> _recoveryCases =
+      <AppMode, List<RecoveryCaseView>>{
+        AppMode.operational: <RecoveryCaseView>[],
+        AppMode.drill: <RecoveryCaseView>[],
+      };
+  final Map<AppMode, LifecyclePhaseView> _lifecyclePhases =
+      <AppMode, LifecyclePhaseView>{};
 
   late List<VolcanoView> _volcanoes;
   ReportVersionView? _latestReport;
@@ -1036,6 +1045,7 @@ class FakeJagaRepository implements JagaRepository {
     _roadChangesCtrl.add(null);
     _handoverChangesCtrl.add(null);
     _governanceCtrl.add(null);
+    _recoveryCtrl.add(null);
   }
 
   RoadGraphSnapshotView? _visibleRoadGraph(AppMode mode) {
@@ -4380,10 +4390,258 @@ class FakeJagaRepository implements JagaRepository {
     return updated;
   });
 
+  // --- Disaster Lifecycle & Recovery Monitoring (WBS 3.21 / FR39–41) ---
+
+  @override
+  bool get supportsRecovery => true;
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) => _seeded(
+    () => _canReadPrivateScope
+        ? List<RecoveryCaseView>.unmodifiable(
+            _recoveryCases[mode] ?? const <RecoveryCaseView>[],
+          )
+        : const <RecoveryCaseView>[],
+    _recoveryCtrl.stream.map(
+      (_) => _canReadPrivateScope
+          ? List<RecoveryCaseView>.unmodifiable(
+              _recoveryCases[mode] ?? const <RecoveryCaseView>[],
+            )
+          : const <RecoveryCaseView>[],
+    ),
+  );
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) => guardIo(() async {
+    if (!_canReadPrivateScope) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (_session.role != UserRole.koordinatorDesa &&
+        _session.role != UserRole.koordinatorRt) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Pembuatan kasus pemulihan memerlukan koneksi server.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    final created = RecoveryCaseView(
+      caseId: _uuid.v4(),
+      mode: command.mode,
+      sourceOperationId: command.sourceOperationId,
+      originalHelpId: command.originalHelpId,
+      subjectKind: command.subjectKind,
+      subjectRef: command.subjectId,
+      category: command.category,
+      status: RecoveryCaseStatus.open,
+      nextReviewAtUtc: command.nextReviewAtUtc,
+      version: 1,
+      createdAtUtc: now,
+      updatedAtUtc: now,
+    );
+    _recoveryCases[command.mode] = <RecoveryCaseView>[
+      created,
+      ...(_recoveryCases[command.mode] ?? const <RecoveryCaseView>[]),
+    ];
+    _lastServerContactUtc = now;
+    _emitAll();
+    return created;
+  });
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) => guardIo(() async {
+    if (!_canReadPrivateScope) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (_session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Tindakan kasus pemulihan memerlukan koneksi server.',
+      );
+    }
+    final list = _recoveryCases[command.mode] ?? <RecoveryCaseView>[];
+    final idx = list.indexWhere((c) => c.caseId == command.caseId);
+    if (idx == -1) throw AppFailure.notFound();
+    final current = list[idx];
+    if (current.version != command.expectedVersion) {
+      throw AppFailure.conflict(
+        code: 'VERSION_CONFLICT',
+        userMessage:
+            'Versi kasus pemulihan berubah; muat ulang sebelum menyimpan.',
+      );
+    }
+    final nextStatus = switch (command.action) {
+      'assign' || 'follow_up' => RecoveryCaseStatus.inProgress,
+      'submit_review' => RecoveryCaseStatus.pendingReview,
+      'resolve' => RecoveryCaseStatus.resolved,
+      'close' => RecoveryCaseStatus.closed,
+      'reopen' => RecoveryCaseStatus.open,
+      _ => throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Aksi kasus pemulihan tidak dikenali.',
+      ),
+    };
+    final now = DateTime.now().toUtc();
+    final updated = RecoveryCaseView(
+      caseId: current.caseId,
+      mode: current.mode,
+      sourceOperationId: current.sourceOperationId,
+      originalHelpId: current.originalHelpId,
+      subjectKind: current.subjectKind,
+      subjectRef: current.subjectRef,
+      category: current.category,
+      status: nextStatus,
+      assigneeRef: command.assigneeMembershipId ?? current.assigneeRef,
+      nextReviewAtUtc: command.nextReviewAtUtc ?? current.nextReviewAtUtc,
+      version: current.version + 1,
+      createdAtUtc: current.createdAtUtc,
+      updatedAtUtc: now,
+    );
+    list[idx] = updated;
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
+  Future<AppResult<List<RecoveryCaseHistoryView>>> fetchRecoveryCaseHistory(
+    String caseId,
+  ) => guardIo(() async {
+    if (!_canReadPrivateScope) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    return const <RecoveryCaseHistoryView>[];
+  });
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) => _seeded(
+    () => _canReadPrivateScope ? _lifecyclePhases[mode] : null,
+    _recoveryCtrl.stream.map(
+      (_) => _canReadPrivateScope ? _lifecyclePhases[mode] : null,
+    ),
+  );
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionLifecyclePhaseCommand command,
+  ) => guardIo(() async {
+    if (!_canReadPrivateScope) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (_session.role != UserRole.koordinatorDesa) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Peralihan tahap bencana memerlukan koneksi server.',
+      );
+    }
+    final current = _lifecyclePhases[command.mode];
+    if (command.expectedVersion != null &&
+        current != null &&
+        current.version != command.expectedVersion) {
+      throw AppFailure.conflict(
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi tahap bencana berubah.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    final next = LifecyclePhaseView(
+      communityId: _communityId,
+      mode: command.mode,
+      phase: command.phase,
+      authorityRef: command.authorityRef,
+      authoritySource: command.authoritySource,
+      authorityIssuedAtUtc: command.authorityIssuedAtUtc,
+      operationId: command.operationId,
+      version: (current?.version ?? 0) + 1,
+      updatedAtUtc: now,
+      manualAuthorityOnly: true,
+    );
+    _lifecyclePhases[command.mode] = next;
+    _lastServerContactUtc = now;
+    _emitAll();
+    return next;
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> fetchOperationEvaluation(
+    String operationId, {
+    bool external = false,
+  }) => guardIo(() async {
+    if (!_canReadPrivateScope) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    final mode = _activeOperation?.mode ?? _session.appMode;
+    final opCases = (_recoveryCases[mode] ?? const <RecoveryCaseView>[])
+        .where((c) => c.sourceOperationId == operationId)
+        .toList();
+    return OperationEvaluationView(
+      operationId: operationId,
+      mode: mode,
+      operationStatus: _activeOperation?.status ?? 'OPEN',
+      smallCellSuppressed: external,
+      externalView: external,
+      asOfUtc: DateTime.now().toUtc(),
+      disclaimer:
+          'Evaluasi agregat simulasi JAGA; bukan catatan medis atau kelayakan rumah.',
+      metrics: EvaluationMetricsView(
+        initialTargetsCount: _activeOperation?.targetPersonCount ?? 0,
+        activeTargetsCount: _activeOperation?.targetPersonCount ?? 0,
+        verifiedShelter: _activeOperation?.verifiedCount ?? 0,
+        verifiedAssembly: 0,
+        verifiedDeparted: 0,
+        verifiedElsewhere: 0,
+        verifiedCheckedOut: 0,
+        verifiedReturned: 0,
+        reportedUnverified: 0,
+        unknown: 0,
+        conflicts: _activeOperation?.conflictCount ?? 0,
+        unlistedVisitorsUnmatched: _session.role == UserRole.koordinatorDesa
+            ? 0
+            : null,
+        unmetNeedsOpen: 0,
+        helpRequestsOpen: _helpRequests
+            .where((h) => h.status != 'RESOLVED')
+            .length,
+        recoveryCasesOpen: opCases
+            .where(
+              (c) =>
+                  c.status != RecoveryCaseStatus.resolved &&
+                  c.status != RecoveryCaseStatus.closed,
+            )
+            .length,
+        recoveryCasesResolved: opCases
+            .where((c) => c.status == RecoveryCaseStatus.resolved)
+            .length,
+        recoveryCasesClosed: opCases
+            .where((c) => c.status == RecoveryCaseStatus.closed)
+            .length,
+        areaBreakdown: const <AreaEvaluationCellView>[],
+      ),
+    );
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createOperationEvaluation(
+    CreateOperationEvaluationCommand command,
+  ) => fetchOperationEvaluation(
+    command.operationId,
+    external: command.externalSuppressed,
+  );
+
   @override
   void dispose() {
     _handoverChangesCtrl.close();
     _governanceCtrl.close();
+    _recoveryCtrl.close();
     _sessionCtrl.close();
     _volcanoesCtrl.close();
     _reportCtrl.close();
