@@ -112,9 +112,7 @@ jobs:
           fi
 
       - name: cargo test
-        run: |
-          ls -la migrations
-          cargo test --locked -- --test-threads=1
+        run: cargo test --locked
 
       - name: Build release container & verify separated DB roles + smoke API
         working-directory: .
