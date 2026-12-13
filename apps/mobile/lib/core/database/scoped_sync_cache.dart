@@ -62,7 +62,7 @@ class ScopedSyncCache {
         expectedPriorScopeEpoch: currentMeta?.scopeEpoch,
         newScopeEpoch: session.scopeEpoch,
         nextCursor: bootstrap.snapshot.cursor,
-        reconcileOverlays: false,
+        expectedOriginDataMode: session.dataMode.wireName,
         applyProjections: () async {
           await _write(
             session,
@@ -94,7 +94,7 @@ class ScopedSyncCache {
         expectedScopeEpoch: session.scopeEpoch,
         expectedPriorCursor: prior.cursor,
         nextCursor: page.nextCursor,
-        reconcileOverlays: false,
+        expectedOriginDataMode: session.dataMode.wireName,
         applyProjections: () async {
           final current = await read(session);
           if (current == null ||
@@ -116,9 +116,10 @@ class ScopedSyncCache {
             final entity = change.entity;
             final kind = change.entityKind;
             final id = change.entityId;
-            final compound = kind == 'person_operation_state';
+            final compound = syncProjectionHasCompoundId(kind);
             final operationId = compound ? change.scopeOperationId : null;
-            if (compound && operationId == null) {
+            if ((compound || kind == 'stay') &&
+                change.scopeOperationId == null) {
               throw AppFailure.malformedPayload();
             }
             final key = syncProjectionKey(kind, id, operationId);
@@ -126,13 +127,9 @@ class ScopedSyncCache {
               projections.remove(key);
               continue;
             }
-            final idField = compound
-                ? 'resident_id'
-                : kind == 'recovery_case'
-                ? 'case_id'
-                : 'id';
-            if (entity[idField] != id ||
-                (compound && entity['operation_id'] != operationId)) {
+            if (entity[syncProjectionIdField(kind)] != id ||
+                ((compound || kind == 'stay') &&
+                    entity['operation_id'] != change.scopeOperationId)) {
               throw AppFailure.malformedPayload();
             }
             projections[key] = entity;

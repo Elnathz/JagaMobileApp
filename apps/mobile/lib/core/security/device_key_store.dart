@@ -82,7 +82,7 @@ class DeviceKeyManager {
 
   final SecretKeyStore _store;
   Future<void> _queueTail = Future<void>.value();
-  Future<DeviceKeyMaterial>? _activeLoad;
+  final _activeLoads = <String, Future<DeviceKeyMaterial>>{};
 
   Future<T> _enqueueExclusive<T>(Future<T> Function() op) {
     final previous = _queueTail;
@@ -97,22 +97,26 @@ class DeviceKeyManager {
 
   /// Loads the existing per-install Ed25519 keypair or generates a new one once.
   /// Concurrent `loadOrCreate()` calls coalesce onto a single serialized run.
-  Future<DeviceKeyMaterial> loadOrCreate() {
-    final active = _activeLoad;
+  Future<DeviceKeyMaterial> loadOrCreate({String? namespace}) {
+    final storageKey = namespace == null
+        ? _recordStorageKey
+        : '$_recordStorageKey.$namespace';
+    final active = _activeLoads[storageKey];
     if (active != null) return active;
 
     late final Future<DeviceKeyMaterial> created;
-    created = _enqueueExclusive(_loadOrCreateInternal).whenComplete(() {
-      if (identical(_activeLoad, created)) {
-        _activeLoad = null;
-      }
-    });
-    _activeLoad = created;
+    created = _enqueueExclusive(() => _loadOrCreateInternal(storageKey))
+        .whenComplete(() {
+          if (identical(_activeLoads[storageKey], created)) {
+            _activeLoads.remove(storageKey);
+          }
+        });
+    _activeLoads[storageKey] = created;
     return created;
   }
 
-  Future<DeviceKeyMaterial> _loadOrCreateInternal() async {
-    final raw = await _store.read(_recordStorageKey);
+  Future<DeviceKeyMaterial> _loadOrCreateInternal(String storageKey) async {
+    final raw = await _store.read(storageKey);
     if (raw != null) {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) {
@@ -139,15 +143,16 @@ class DeviceKeyManager {
         keyPair: keyPair,
       );
     }
-    return _rotateInternal();
+    return _rotateInternal(storageKey);
   }
 
   /// Generates a brand-new Ed25519 keypair and fresh UUID `key_id` written
   /// atomically as one secure-storage record, strictly serialized by mutex queue.
   /// Never reuses an old `key_id`.
-  Future<DeviceKeyMaterial> rotate() => _enqueueExclusive(_rotateInternal);
+  Future<DeviceKeyMaterial> rotate() =>
+      _enqueueExclusive(() => _rotateInternal(_recordStorageKey));
 
-  Future<DeviceKeyMaterial> _rotateInternal() async {
+  Future<DeviceKeyMaterial> _rotateInternal(String storageKey) async {
     final keyPair = await _ed25519.newKeyPair();
     final seedBytes = await keyPair.extractPrivateKeyBytes();
     final pubKey = await keyPair.extractPublicKey();
@@ -157,7 +162,7 @@ class DeviceKeyManager {
       'key_id': keyId,
       'seed_b64': Jaga2Codec.encodeBase64UrlNoPad(seedBytes),
     });
-    await _store.write(_recordStorageKey, record);
+    await _store.write(storageKey, record);
 
     return DeviceKeyMaterial(
       keyId: keyId,

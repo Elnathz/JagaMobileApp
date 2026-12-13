@@ -8104,6 +8104,28 @@ class $OutboxEventsTable extends OutboxEvents
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _originDataModeMeta = const VerificationMeta(
+    'originDataMode',
+  );
+  @override
+  late final GeneratedColumn<String> originDataMode = GeneratedColumn<String>(
+    'origin_data_mode',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _originScopeEpochMeta = const VerificationMeta(
+    'originScopeEpoch',
+  );
+  @override
+  late final GeneratedColumn<int> originScopeEpoch = GeneratedColumn<int>(
+    'origin_scope_epoch',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _canonicalBodyBytesMeta =
       const VerificationMeta('canonicalBodyBytes');
   @override
@@ -8232,6 +8254,8 @@ class $OutboxEventsTable extends OutboxEvents
     keyId,
     leaseId,
     origin,
+    originDataMode,
+    originScopeEpoch,
     canonicalBodyBytes,
     signatureBytes,
     bodySha256Hex,
@@ -8356,6 +8380,24 @@ class $OutboxEventsTable extends OutboxEvents
       );
     } else if (isInserting) {
       context.missing(_originMeta);
+    }
+    if (data.containsKey('origin_data_mode')) {
+      context.handle(
+        _originDataModeMeta,
+        originDataMode.isAcceptableOrUnknown(
+          data['origin_data_mode']!,
+          _originDataModeMeta,
+        ),
+      );
+    }
+    if (data.containsKey('origin_scope_epoch')) {
+      context.handle(
+        _originScopeEpochMeta,
+        originScopeEpoch.isAcceptableOrUnknown(
+          data['origin_scope_epoch']!,
+          _originScopeEpochMeta,
+        ),
+      );
     }
     if (data.containsKey('canonical_body_bytes')) {
       context.handle(
@@ -8505,6 +8547,14 @@ class $OutboxEventsTable extends OutboxEvents
         DriftSqlType.string,
         data['${effectivePrefix}origin'],
       )!,
+      originDataMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}origin_data_mode'],
+      ),
+      originScopeEpoch: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}origin_scope_epoch'],
+      ),
       canonicalBodyBytes: attachedDatabase.typeMapping.read(
         DriftSqlType.blob,
         data['${effectivePrefix}canonical_body_bytes'],
@@ -8567,6 +8617,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
   final String keyId;
   final String leaseId;
   final String origin;
+  final String? originDataMode;
+  final int? originScopeEpoch;
   final Uint8List canonicalBodyBytes;
   final Uint8List signatureBytes;
   final String bodySha256Hex;
@@ -8590,6 +8642,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
     required this.keyId,
     required this.leaseId,
     required this.origin,
+    this.originDataMode,
+    this.originScopeEpoch,
     required this.canonicalBodyBytes,
     required this.signatureBytes,
     required this.bodySha256Hex,
@@ -8616,6 +8670,12 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
     map['key_id'] = Variable<String>(keyId);
     map['lease_id'] = Variable<String>(leaseId);
     map['origin'] = Variable<String>(origin);
+    if (!nullToAbsent || originDataMode != null) {
+      map['origin_data_mode'] = Variable<String>(originDataMode);
+    }
+    if (!nullToAbsent || originScopeEpoch != null) {
+      map['origin_scope_epoch'] = Variable<int>(originScopeEpoch);
+    }
     map['canonical_body_bytes'] = Variable<Uint8List>(canonicalBodyBytes);
     map['signature_bytes'] = Variable<Uint8List>(signatureBytes);
     map['body_sha256_hex'] = Variable<String>(bodySha256Hex);
@@ -8651,6 +8711,12 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
       keyId: Value(keyId),
       leaseId: Value(leaseId),
       origin: Value(origin),
+      originDataMode: originDataMode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(originDataMode),
+      originScopeEpoch: originScopeEpoch == null && nullToAbsent
+          ? const Value.absent()
+          : Value(originScopeEpoch),
       canonicalBodyBytes: Value(canonicalBodyBytes),
       signatureBytes: Value(signatureBytes),
       bodySha256Hex: Value(bodySha256Hex),
@@ -8690,6 +8756,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
       keyId: serializer.fromJson<String>(json['keyId']),
       leaseId: serializer.fromJson<String>(json['leaseId']),
       origin: serializer.fromJson<String>(json['origin']),
+      originDataMode: serializer.fromJson<String?>(json['originDataMode']),
+      originScopeEpoch: serializer.fromJson<int?>(json['originScopeEpoch']),
       canonicalBodyBytes: serializer.fromJson<Uint8List>(
         json['canonicalBodyBytes'],
       ),
@@ -8726,6 +8794,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
       'keyId': serializer.toJson<String>(keyId),
       'leaseId': serializer.toJson<String>(leaseId),
       'origin': serializer.toJson<String>(origin),
+      'originDataMode': serializer.toJson<String?>(originDataMode),
+      'originScopeEpoch': serializer.toJson<int?>(originScopeEpoch),
       'canonicalBodyBytes': serializer.toJson<Uint8List>(canonicalBodyBytes),
       'signatureBytes': serializer.toJson<Uint8List>(signatureBytes),
       'bodySha256Hex': serializer.toJson<String>(bodySha256Hex),
@@ -8752,6 +8822,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
     String? keyId,
     String? leaseId,
     String? origin,
+    Value<String?> originDataMode = const Value.absent(),
+    Value<int?> originScopeEpoch = const Value.absent(),
     Uint8List? canonicalBodyBytes,
     Uint8List? signatureBytes,
     String? bodySha256Hex,
@@ -8775,6 +8847,12 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
     keyId: keyId ?? this.keyId,
     leaseId: leaseId ?? this.leaseId,
     origin: origin ?? this.origin,
+    originDataMode: originDataMode.present
+        ? originDataMode.value
+        : this.originDataMode,
+    originScopeEpoch: originScopeEpoch.present
+        ? originScopeEpoch.value
+        : this.originScopeEpoch,
     canonicalBodyBytes: canonicalBodyBytes ?? this.canonicalBodyBytes,
     signatureBytes: signatureBytes ?? this.signatureBytes,
     bodySha256Hex: bodySha256Hex ?? this.bodySha256Hex,
@@ -8810,6 +8888,12 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
       keyId: data.keyId.present ? data.keyId.value : this.keyId,
       leaseId: data.leaseId.present ? data.leaseId.value : this.leaseId,
       origin: data.origin.present ? data.origin.value : this.origin,
+      originDataMode: data.originDataMode.present
+          ? data.originDataMode.value
+          : this.originDataMode,
+      originScopeEpoch: data.originScopeEpoch.present
+          ? data.originScopeEpoch.value
+          : this.originScopeEpoch,
       canonicalBodyBytes: data.canonicalBodyBytes.present
           ? data.canonicalBodyBytes.value
           : this.canonicalBodyBytes,
@@ -8854,6 +8938,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
           ..write('keyId: $keyId, ')
           ..write('leaseId: $leaseId, ')
           ..write('origin: $origin, ')
+          ..write('originDataMode: $originDataMode, ')
+          ..write('originScopeEpoch: $originScopeEpoch, ')
           ..write('canonicalBodyBytes: $canonicalBodyBytes, ')
           ..write('signatureBytes: $signatureBytes, ')
           ..write('bodySha256Hex: $bodySha256Hex, ')
@@ -8882,6 +8968,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
     keyId,
     leaseId,
     origin,
+    originDataMode,
+    originScopeEpoch,
     $driftBlobEquality.hash(canonicalBodyBytes),
     $driftBlobEquality.hash(signatureBytes),
     bodySha256Hex,
@@ -8909,6 +8997,8 @@ class OutboxEvent extends DataClass implements Insertable<OutboxEvent> {
           other.keyId == this.keyId &&
           other.leaseId == this.leaseId &&
           other.origin == this.origin &&
+          other.originDataMode == this.originDataMode &&
+          other.originScopeEpoch == this.originScopeEpoch &&
           $driftBlobEquality.equals(
             other.canonicalBodyBytes,
             this.canonicalBodyBytes,
@@ -8940,6 +9030,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
   final Value<String> keyId;
   final Value<String> leaseId;
   final Value<String> origin;
+  final Value<String?> originDataMode;
+  final Value<int?> originScopeEpoch;
   final Value<Uint8List> canonicalBodyBytes;
   final Value<Uint8List> signatureBytes;
   final Value<String> bodySha256Hex;
@@ -8964,6 +9056,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
     this.keyId = const Value.absent(),
     this.leaseId = const Value.absent(),
     this.origin = const Value.absent(),
+    this.originDataMode = const Value.absent(),
+    this.originScopeEpoch = const Value.absent(),
     this.canonicalBodyBytes = const Value.absent(),
     this.signatureBytes = const Value.absent(),
     this.bodySha256Hex = const Value.absent(),
@@ -8989,6 +9083,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
     required String keyId,
     required String leaseId,
     required String origin,
+    this.originDataMode = const Value.absent(),
+    this.originScopeEpoch = const Value.absent(),
     required Uint8List canonicalBodyBytes,
     required Uint8List signatureBytes,
     required String bodySha256Hex,
@@ -9030,6 +9126,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
     Expression<String>? keyId,
     Expression<String>? leaseId,
     Expression<String>? origin,
+    Expression<String>? originDataMode,
+    Expression<int>? originScopeEpoch,
     Expression<Uint8List>? canonicalBodyBytes,
     Expression<Uint8List>? signatureBytes,
     Expression<String>? bodySha256Hex,
@@ -9055,6 +9153,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
       if (keyId != null) 'key_id': keyId,
       if (leaseId != null) 'lease_id': leaseId,
       if (origin != null) 'origin': origin,
+      if (originDataMode != null) 'origin_data_mode': originDataMode,
+      if (originScopeEpoch != null) 'origin_scope_epoch': originScopeEpoch,
       if (canonicalBodyBytes != null)
         'canonical_body_bytes': canonicalBodyBytes,
       if (signatureBytes != null) 'signature_bytes': signatureBytes,
@@ -9083,6 +9183,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
     Value<String>? keyId,
     Value<String>? leaseId,
     Value<String>? origin,
+    Value<String?>? originDataMode,
+    Value<int?>? originScopeEpoch,
     Value<Uint8List>? canonicalBodyBytes,
     Value<Uint8List>? signatureBytes,
     Value<String>? bodySha256Hex,
@@ -9108,6 +9210,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
       keyId: keyId ?? this.keyId,
       leaseId: leaseId ?? this.leaseId,
       origin: origin ?? this.origin,
+      originDataMode: originDataMode ?? this.originDataMode,
+      originScopeEpoch: originScopeEpoch ?? this.originScopeEpoch,
       canonicalBodyBytes: canonicalBodyBytes ?? this.canonicalBodyBytes,
       signatureBytes: signatureBytes ?? this.signatureBytes,
       bodySha256Hex: bodySha256Hex ?? this.bodySha256Hex,
@@ -9160,6 +9264,12 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
     }
     if (origin.present) {
       map['origin'] = Variable<String>(origin.value);
+    }
+    if (originDataMode.present) {
+      map['origin_data_mode'] = Variable<String>(originDataMode.value);
+    }
+    if (originScopeEpoch.present) {
+      map['origin_scope_epoch'] = Variable<int>(originScopeEpoch.value);
     }
     if (canonicalBodyBytes.present) {
       map['canonical_body_bytes'] = Variable<Uint8List>(
@@ -9214,6 +9324,8 @@ class OutboxEventsCompanion extends UpdateCompanion<OutboxEvent> {
           ..write('keyId: $keyId, ')
           ..write('leaseId: $leaseId, ')
           ..write('origin: $origin, ')
+          ..write('originDataMode: $originDataMode, ')
+          ..write('originScopeEpoch: $originScopeEpoch, ')
           ..write('canonicalBodyBytes: $canonicalBodyBytes, ')
           ..write('signatureBytes: $signatureBytes, ')
           ..write('bodySha256Hex: $bodySha256Hex, ')
@@ -16544,6 +16656,8 @@ typedef $$OutboxEventsTableCreateCompanionBuilder =
       required String keyId,
       required String leaseId,
       required String origin,
+      Value<String?> originDataMode,
+      Value<int?> originScopeEpoch,
       required Uint8List canonicalBodyBytes,
       required Uint8List signatureBytes,
       required String bodySha256Hex,
@@ -16570,6 +16684,8 @@ typedef $$OutboxEventsTableUpdateCompanionBuilder =
       Value<String> keyId,
       Value<String> leaseId,
       Value<String> origin,
+      Value<String?> originDataMode,
+      Value<int?> originScopeEpoch,
       Value<Uint8List> canonicalBodyBytes,
       Value<Uint8List> signatureBytes,
       Value<String> bodySha256Hex,
@@ -16649,6 +16765,16 @@ class $$OutboxEventsTableFilterComposer
 
   ColumnFilters<String> get origin => $composableBuilder(
     column: $table.origin,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get originDataMode => $composableBuilder(
+    column: $table.originDataMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get originScopeEpoch => $composableBuilder(
+    column: $table.originScopeEpoch,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -16772,6 +16898,16 @@ class $$OutboxEventsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get originDataMode => $composableBuilder(
+    column: $table.originDataMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get originScopeEpoch => $composableBuilder(
+    column: $table.originScopeEpoch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<Uint8List> get canonicalBodyBytes => $composableBuilder(
     column: $table.canonicalBodyBytes,
     builder: (column) => ColumnOrderings(column),
@@ -16872,6 +17008,16 @@ class $$OutboxEventsTableAnnotationComposer
   GeneratedColumn<String> get origin =>
       $composableBuilder(column: $table.origin, builder: (column) => column);
 
+  GeneratedColumn<String> get originDataMode => $composableBuilder(
+    column: $table.originDataMode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get originScopeEpoch => $composableBuilder(
+    column: $table.originScopeEpoch,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<Uint8List> get canonicalBodyBytes => $composableBuilder(
     column: $table.canonicalBodyBytes,
     builder: (column) => column,
@@ -16962,6 +17108,8 @@ class $$OutboxEventsTableTableManager
                 Value<String> keyId = const Value.absent(),
                 Value<String> leaseId = const Value.absent(),
                 Value<String> origin = const Value.absent(),
+                Value<String?> originDataMode = const Value.absent(),
+                Value<int?> originScopeEpoch = const Value.absent(),
                 Value<Uint8List> canonicalBodyBytes = const Value.absent(),
                 Value<Uint8List> signatureBytes = const Value.absent(),
                 Value<String> bodySha256Hex = const Value.absent(),
@@ -16986,6 +17134,8 @@ class $$OutboxEventsTableTableManager
                 keyId: keyId,
                 leaseId: leaseId,
                 origin: origin,
+                originDataMode: originDataMode,
+                originScopeEpoch: originScopeEpoch,
                 canonicalBodyBytes: canonicalBodyBytes,
                 signatureBytes: signatureBytes,
                 bodySha256Hex: bodySha256Hex,
@@ -17012,6 +17162,8 @@ class $$OutboxEventsTableTableManager
                 required String keyId,
                 required String leaseId,
                 required String origin,
+                Value<String?> originDataMode = const Value.absent(),
+                Value<int?> originScopeEpoch = const Value.absent(),
                 required Uint8List canonicalBodyBytes,
                 required Uint8List signatureBytes,
                 required String bodySha256Hex,
@@ -17036,6 +17188,8 @@ class $$OutboxEventsTableTableManager
                 keyId: keyId,
                 leaseId: leaseId,
                 origin: origin,
+                originDataMode: originDataMode,
+                originScopeEpoch: originScopeEpoch,
                 canonicalBodyBytes: canonicalBodyBytes,
                 signatureBytes: signatureBytes,
                 bodySha256Hex: bodySha256Hex,

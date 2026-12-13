@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -194,7 +195,147 @@ Map<String, Object?> _residentChange(int sequence, String id) => {
   },
 };
 
+const _operationA = '00000000-0000-4000-8000-000000000101';
+const _operationB = '00000000-0000-4000-8000-000000000102';
+const _stay = '00000000-0000-4000-8000-000000000103';
+const _inbox = '00000000-0000-4000-8000-000000000104';
+
+Map<String, Object?> _delta({
+  required int seq,
+  required String kind,
+  required String id,
+  String? operationId,
+  Map<String, Object?>? entity,
+}) => {
+  'seq': seq,
+  'entity_kind': kind,
+  'entity_id': id,
+  'op': entity == null ? 'delete' : 'upsert',
+  'entity_version': null,
+  'scope_area_id': null,
+  'scope_operation_id': operationId,
+  'scope_site_id': null,
+  'created_at': _time,
+  'entity': entity,
+};
+
+Future<Map<String, Object?>> _cachedProjections(
+  JagaDatabase db,
+  InMemorySecretStore secrets, {
+  SessionState? session,
+}) async {
+  final row = await db.select(db.scopedSyncSnapshots).getSingle();
+  final accountId = session?.accountId ?? _account;
+  final key = await secrets.read(
+    'jaga.scoped-projections.aes256.v1.fixture.$accountId',
+  );
+  final cipher = AesGcm.with256bits();
+  final plaintext = await cipher.decrypt(
+    SecretBox.fromConcatenation(
+      row.encryptedProjections,
+      nonceLength: cipher.nonceLength,
+      macLength: cipher.macAlgorithm.macLength,
+    ),
+    secretKey: SecretKey(base64Decode(key!)),
+    aad: utf8.encode(
+      jsonEncode([
+        accountId,
+        session?.membershipId ?? _membership,
+        session?.communityId ?? _community,
+        'fixture',
+        'operational',
+        row.scopeEpoch,
+        row.cursor,
+        row.epoch,
+        row.lastSequence,
+      ]),
+    ),
+  );
+  return Map<String, Object?>.from(jsonDecode(utf8.decode(plaintext)) as Map);
+}
+
 void main() {
+  test(
+    'operation targets, stays and inbox deltas update the durable snapshot',
+    () async {
+      final secrets = InMemorySecretStore();
+      final h = await _repository((request) {
+        if (request.path == '/api/v1/bootstrap') {
+          final data = _bootstrap();
+          (data['snapshot']! as Map<String, Object?>)['operation_targets'] = [
+            {
+              'operation_id': _operationA,
+              'resident_id': _resident,
+              'excluded_at': null,
+            },
+            {
+              'operation_id': _operationB,
+              'resident_id': _resident,
+              'excluded_at': null,
+            },
+          ];
+          return (200, data);
+        }
+        return (
+          200,
+          _pull(
+            13,
+            'three-deltas',
+            changes: [
+              _delta(
+                seq: 11,
+                kind: 'operation_target',
+                id: _resident,
+                operationId: _operationA,
+              ),
+              _delta(
+                seq: 12,
+                kind: 'stay',
+                id: _stay,
+                operationId: _operationA,
+                entity: {'id': _stay, 'operation_id': _operationA},
+              ),
+              _delta(
+                seq: 13,
+                kind: 'inbox_item',
+                id: _inbox,
+                entity: {'id': _inbox, 'mode': 'operational', 'read_at': _time},
+              ),
+            ],
+          ),
+        );
+      }, secrets: secrets);
+      expect((await h.repo.syncNow()).dataOrNull?.pulledChanges, 3);
+      final rows = await _cachedProjections(h.db, secrets);
+      expect(rows, isNot(contains('operation_target/$_operationA/$_resident')));
+      expect(rows, contains('operation_target/$_operationB/$_resident'));
+      expect(rows, contains('stay/$_stay'));
+      expect(rows['inbox_item/$_inbox'], containsPair('read_at', _time));
+    },
+  );
+
+  test(
+    'target tombstone without an operation cannot advance the cursor',
+    () async {
+      final h = await _repository((request) {
+        if (request.path == '/api/v1/bootstrap') return (200, _bootstrap());
+        return (
+          200,
+          _pull(
+            11,
+            'malformed',
+            changes: [_delta(seq: 11, kind: 'operation_target', id: _resident)],
+          ),
+        );
+      });
+      expect((await h.repo.syncNow()).failureOrNull?.code, 'MALFORMED_PAYLOAD');
+      expect(
+        (await h.db.select(h.db.syncMetas).getSingle()).cursor,
+        'snapshot-cursor',
+      );
+    },
+  );
+
   test(
     'bootstrap requests authenticated snapshot and commits its opaque cursor',
     () async {
@@ -565,6 +706,73 @@ void main() {
     },
     skip: fixturePort == null
         ? 'Requires a seeded fixture Axum instance on loopback'
+        : false,
+  );
+  test(
+    'Axum target amendment updates the cached compound projection over HTTP',
+    () async {
+      final client = ApiClient.forBaseUrl(
+        baseUrl: 'http://127.0.0.1:$fixturePort',
+        connectTimeout: const Duration(seconds: 3),
+        receiveTimeout: const Duration(seconds: 10),
+      );
+      final db = JagaDatabase(NativeDatabase.memory());
+      final secrets = InMemorySecretStore();
+      final sessions = SessionStore(secrets);
+      final repo = HttpJagaRepository(
+        client: client,
+        database: db,
+        projectionSecrets: secrets,
+        sessionClient: AuthSessionClient(
+          api: AuthApi(client),
+          store: sessions,
+          deviceKeys: DeviceKeyManager(secrets),
+        ),
+      );
+      addTearDown(() async {
+        repo.dispose();
+        await db.close();
+      });
+      final login = await repo.login(
+        username: 'koordinator_demo',
+        password: Platform.environment['JAGA_TEST_FIXTURE_PASSWORD']!,
+        deviceLabel: 'Fixture delta contract test',
+      );
+      expect(login.failureOrNull, isNull);
+      final session = login.dataOrNull!;
+      expect(session.dataMode, DataMode.fixture);
+      final bootstrap = await repo.bootstrap();
+      expect(bootstrap.failureOrNull, isNull);
+      final before = await _cachedProjections(db, secrets, session: session);
+      final target = before.entries.firstWhere(
+        (entry) =>
+            entry.key.startsWith('operation_target/') &&
+            (entry.value! as Map)['excluded_at'] == null,
+      );
+      final targetData = target.value! as Map;
+      final operationId = targetData['operation_id'];
+      final operation = before['operation/$operationId']! as Map;
+      final identity = (await sessions.read())!;
+      await client.post(
+        '/api/v1/operations/$operationId/amend-targets',
+        accessToken: identity.accessToken,
+        body: {
+          'expected_version': operation['version'],
+          'action': 'EXCLUDE',
+          'resident_id': targetData['resident_id'],
+          'reason': 'Pengujian sinkronisasi fixture',
+        },
+      );
+      final sync = await repo.syncNow();
+      expect(sync.failureOrNull, isNull);
+      expect(sync.dataOrNull!.pulledChanges, greaterThan(0));
+      final after = await _cachedProjections(db, secrets, session: session);
+      expect(after[target.key], containsPair('excluded_at', isA<String>()));
+    },
+    skip:
+        fixturePort == null ||
+            Platform.environment['JAGA_TEST_SYNC_FEED_DELTAS'] != '1'
+        ? 'Requires the new feed contract on a disposable seeded fixture database'
         : false,
   );
 }

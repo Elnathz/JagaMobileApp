@@ -151,6 +151,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   Future<void> applyServerReceiptAtomic({
     required EventReceiptsCompanion receipt,
     String? errorCode,
+    DateTime? nextRetryAtUtc,
   }) {
     return transaction(() async {
       final eventId = receipt.eventId.value;
@@ -192,6 +193,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
             retryCount: Value(stored.retryCount + 1),
             errorCode: Value(errorCode ?? receipt.code.value),
             lastAttemptAtUtc: Value(DateTime.now().toUtc()),
+            nextRetryAtUtc: Value(nextRetryAtUtc),
           ),
         );
         return;
@@ -230,6 +232,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
           status: Value(derivedStatus.name),
           errorCode: Value(errorCode),
           lastAttemptAtUtc: Value(DateTime.now().toUtc()),
+          nextRetryAtUtc: const Value(null),
         ),
       );
 
@@ -291,6 +294,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     required Future<int?> Function() applyProjections,
     DateTime? pulledAtUtc,
     bool reconcileOverlays = true,
+    String? expectedOriginDataMode,
   }) {
     _assertValidMode(mode);
     _assertValidCursor(nextCursor);
@@ -342,6 +346,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
       return _clearEligibleOverlays(
         accountId: accountId,
         mode: mode,
+        communityId: expectedCommunityId,
+        expectedOriginDataMode: expectedOriginDataMode,
         highWaterSeq: highWaterSeq,
         isBootstrap: false,
       );
@@ -372,6 +378,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     required Future<int?> Function() applyProjections,
     DateTime? pulledAtUtc,
     bool reconcileOverlays = true,
+    String? expectedOriginDataMode,
   }) {
     _assertValidMode(mode);
     _assertValidCursor(nextCursor);
@@ -426,6 +433,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
       return _clearEligibleOverlays(
         accountId: accountId,
         mode: mode,
+        communityId: communityId,
+        expectedOriginDataMode: expectedOriginDataMode,
         highWaterSeq: highWaterSeq,
         isBootstrap: true,
       );
@@ -488,6 +497,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   Future<int> _clearEligibleOverlays({
     required String accountId,
     required String mode,
+    required String communityId,
+    required String? expectedOriginDataMode,
     required int? highWaterSeq,
     required bool isBootstrap,
   }) async {
@@ -502,6 +513,19 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
 
     var cleared = 0;
     for (final overlay in candidates) {
+      if (expectedOriginDataMode != null) {
+        final matchingOrigin =
+            await (select(outboxEvents)..where(
+                  (t) =>
+                      t.eventId.equals(overlay.eventId) &
+                      t.accountId.equals(accountId) &
+                      t.communityId.equals(communityId) &
+                      t.mode.equals(mode) &
+                      t.originDataMode.equals(expectedOriginDataMode),
+                ))
+                .getSingleOrNull();
+        if (matchingOrigin == null) continue;
+      }
       final receipt = await (select(
         eventReceipts,
       )..where((r) => r.eventId.equals(overlay.eventId))).getSingleOrNull();
@@ -523,6 +547,27 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
       }
     }
     return cleared;
+  }
+
+  Future<void> deferHttpRetry(
+    OutboxEvent event, {
+    required String errorCode,
+    required DateTime nextRetryAtUtc,
+  }) async {
+    await (update(outboxEvents)..where(
+          (t) =>
+              t.eventId.equals(event.eventId) &
+              t.bodySha256Hex.equals(event.bodySha256Hex) &
+              t.status.equals(OutboxStatus.pending.name),
+        ))
+        .write(
+          OutboxEventsCompanion(
+            retryCount: Value(event.retryCount + 1),
+            errorCode: Value(errorCode),
+            lastAttemptAtUtc: Value(DateTime.now().toUtc()),
+            nextRetryAtUtc: Value(nextRetryAtUtc),
+          ),
+        );
   }
 
   /// Lists all pending or relayed events for [accountId] within explicit [mode]

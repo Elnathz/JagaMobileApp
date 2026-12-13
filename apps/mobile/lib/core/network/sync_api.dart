@@ -25,7 +25,9 @@ const Set<String> _knownPullEntityKinds = <String>{
   'handover',
   'help_request',
   'household',
+  'inbox_item',
   'operation',
+  'operation_target',
   'person_operation_state',
   'phase_change',
   'priority_assessment',
@@ -34,6 +36,7 @@ const Set<String> _knownPullEntityKinds = <String>{
   'review_case',
   'road_restriction',
   'site',
+  'stay',
   'task',
   'visitor',
 };
@@ -173,6 +176,15 @@ const _bootstrapCollections = {
   'inbox_items': 'inbox_item',
 };
 
+bool syncProjectionHasCompoundId(String kind) =>
+    kind == 'operation_target' || kind == 'person_operation_state';
+
+String syncProjectionIdField(String kind) => switch (kind) {
+  'operation_target' || 'person_operation_state' => 'resident_id',
+  'recovery_case' => 'case_id',
+  _ => 'id',
+};
+
 String syncProjectionKey(String kind, String id, [String? operationId]) =>
     operationId == null ? '$kind/$id' : '$kind/$operationId/$id';
 
@@ -255,15 +267,12 @@ class SyncApi {
           identity.communityId,
           requestId,
         );
-        final compound =
-            kind == 'person_operation_state' || kind == 'operation_target';
-        final idField = compound
-            ? 'resident_id'
-            : kind == 'recovery_case'
-            ? 'case_id'
-            : 'id';
-        final id = _requiredUuid(entity, idField, requestId: requestId);
-        final operationId = compound
+        final id = _requiredUuid(
+          entity,
+          syncProjectionIdField(kind),
+          requestId: requestId,
+        );
+        final operationId = syncProjectionHasCompoundId(kind)
             ? _requiredUuid(entity, 'operation_id', requestId: requestId)
             : null;
         final key = syncProjectionKey(kind, id, operationId);

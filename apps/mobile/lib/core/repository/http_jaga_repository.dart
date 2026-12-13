@@ -13,6 +13,7 @@ import '../network/public_api.dart';
 import '../network/sync_api.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
+import 'http_outbox.dart';
 import 'jaga_repository.dart';
 
 /// HTTP repository for public catalogues, session lifecycle, and the
@@ -27,6 +28,7 @@ class HttpJagaRepository implements JagaRepository {
   }) : _api = PublicApi(client),
        _cache = PublicCache(database),
        _syncApi = SyncApi(client),
+       _outbox = HttpOutbox(database),
        _scopedCache = ScopedSyncCache(
          database,
          projectionSecrets ?? FlutterSecureSecretStore(),
@@ -43,6 +45,7 @@ class HttpJagaRepository implements JagaRepository {
   final AuthSessionClient _sessionClient;
   final SyncApi _syncApi;
   final ScopedSyncCache _scopedCache;
+  final HttpOutbox _outbox;
   int _sessionRevision = 0;
   bool _changingSession = false;
   ({int revision, AppMode mode, Future<AppResult<BootstrapSnapshot>> future})?
@@ -94,15 +97,21 @@ class HttpJagaRepository implements JagaRepository {
     bool? isSyncing,
     DateTime? lastServerContactUtc,
     String? errorMessage,
+    Map<String, int>? outboxCounts,
   }) {
+    int count(OutboxStatus status, int previous) =>
+        outboxCounts == null ? previous : outboxCounts[status.name] ?? 0;
     _sync = SyncView(
       isSyncing: isSyncing ?? _sync.isSyncing,
       sseConnected: false,
-      pendingCount: _sync.pendingCount,
-      relayedCount: _sync.relayedCount,
-      conflictCount: _sync.conflictCount,
-      rejectedCount: _sync.rejectedCount,
-      reviewRequiredCount: _sync.reviewRequiredCount,
+      pendingCount: count(OutboxStatus.pending, _sync.pendingCount),
+      relayedCount: count(OutboxStatus.relayed, _sync.relayedCount),
+      conflictCount: count(OutboxStatus.conflict, _sync.conflictCount),
+      rejectedCount: count(OutboxStatus.rejected, _sync.rejectedCount),
+      reviewRequiredCount: count(
+        OutboxStatus.reviewRequired,
+        _sync.reviewRequiredCount,
+      ),
       lastServerContactUtc: lastServerContactUtc ?? _sync.lastServerContactUtc,
       lastErrorMessage: errorMessage,
     );
@@ -434,6 +443,15 @@ class HttpJagaRepository implements JagaRepository {
         final result = await pendingBootstrap;
         if (result.failureOrNull case final failure?) throw failure;
       }
+      final pushed = await _outbox.push(
+        session: session,
+        auth: _sessionClient,
+        api: _syncApi,
+        assertCurrent: () => _requirePrivateScope(session, revision),
+      );
+      final counts = await _outbox.counts(session);
+      _requireRevision(revision);
+      _emitSync(outboxCounts: counts);
       final pulledChanges = await _pullScopedChanges(session, revision);
       final public = await publicRefresh;
       _requireRevision(revision);
@@ -441,10 +459,10 @@ class HttpJagaRepository implements JagaRepository {
       final now = DateTime.now().toUtc();
       _emitSync(isSyncing: false, lastServerContactUtc: now);
       return SyncRunResult(
-        pushedAccepted: 0,
-        pushedDuplicate: 0,
-        pushedConflict: 0,
-        pushedRejected: 0,
+        pushedAccepted: pushed.accepted,
+        pushedDuplicate: pushed.duplicate,
+        pushedConflict: pushed.conflict,
+        pushedRejected: pushed.rejected,
         pulledChanges: pulledChanges,
         ranAtUtc: now,
       );
@@ -516,7 +534,7 @@ class HttpJagaRepository implements JagaRepository {
 
   int _beginSessionChange() {
     _changingSession = true;
-    _emitSync(isSyncing: false);
+    _emitSync(isSyncing: false, outboxCounts: const {});
     return ++_sessionRevision;
   }
 
@@ -600,22 +618,140 @@ class HttpJagaRepository implements JagaRepository {
   @override
   Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
     AckCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Konfirmasi informasi'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.ackReceived,
+    subjectKind: SubjectKind.household,
+    subjectId: command.householdId,
+    cycleId: command.cycleId,
+    reportVersionId: command.reportVersionId,
+    valid:
+        const {
+          'app',
+          'wa_reply',
+          'phone',
+          'radio_reply',
+          'visit',
+        }.contains(command.channel) &&
+        const {'self', 'assisted'}.contains(command.confirmationMethod),
+    payload: {
+      'channel': command.channel,
+      'confirmation_method': command.confirmationMethod,
+      'task_id': ?command.taskId,
+    },
+  );
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueHelpRequest(
     HelpRequestCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Permintaan bantuan'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.helpRequested,
+    subjectKind: command.subjectKind,
+    subjectId: command.subjectId,
+    cycleId: command.cycleId,
+    operationId: command.operationId,
+    valid:
+        (command.subjectKind == SubjectKind.household ||
+            command.subjectKind == SubjectKind.resident) &&
+        (command.cycleId != null || command.operationId != null) &&
+        const {
+          'mobility',
+          'information_access',
+          'transport',
+          'escort',
+          'other',
+        }.contains(command.category),
+    payload: {
+      'category': command.category,
+      'subject_ref_id': command.subjectId,
+      'task_id': ?command.taskId,
+    },
+  );
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueTaskStart(
     TaskStartCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Mulai tugas'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.taskStarted,
+    subjectKind: SubjectKind.task,
+    subjectId: command.taskId,
+    expectedVersion: command.expectedVersion,
+    valid: command.expectedVersion > 0,
+    payload: const {},
+  );
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueTaskOutcome(
     TaskOutcomeCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Hasil tugas'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.taskOutcome,
+    subjectKind: SubjectKind.task,
+    subjectId: command.taskId,
+    expectedVersion: command.expectedVersion,
+    valid:
+        command.expectedVersion > 0 &&
+        const {
+          'DELIVERED',
+          'ASSISTED',
+          'UNREACHABLE',
+          'FOLLOW_UP_REQUIRED',
+        }.contains(command.outcomeCode),
+    payload: {'outcome': command.outcomeCode},
+  );
+
+  Future<AppResult<EventLocalReceipt>> _enqueueOutbox({
+    required AppMode mode,
+    required Jaga2EventType type,
+    required SubjectKind subjectKind,
+    required String subjectId,
+    required bool valid,
+    required Map<String, Object?> payload,
+    String? cycleId,
+    String? reportVersionId,
+    String? operationId,
+    int? expectedVersion,
+  }) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session.withAppMode(mode);
+    _requirePrivateScope(session, revision);
+    if (!valid) {
+      throw AppFailure.validation(
+        code: 'INVALID_EVENT_CONTEXT',
+        userMessage:
+            'Data untuk mencatat tindakan belum lengkap atau tidak valid.',
+      );
+    }
+    if (subjectKind == SubjectKind.task && session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    final receipt = await _outbox.enqueue(
+      session: session,
+      auth: _sessionClient,
+      assertCurrent: () => _requirePrivateScope(session, revision),
+      type: type,
+      subjectKind: subjectKind,
+      subjectId: subjectId,
+      payload: payload,
+      cycleId: cycleId,
+      reportVersionId: reportVersionId,
+      operationId: operationId,
+      expectedVersion: expectedVersion,
+    );
+    if (_isCurrent(revision)) {
+      // Persistence succeeded even if refreshing the status view fails.
+      final counts = await guardIo(() => _outbox.counts(session));
+      if (_isCurrent(revision)) {
+        final values = counts.dataOrNull;
+        if (values != null) {
+          _emitSync(outboxCounts: values);
+        }
+      }
+    }
+    return receipt;
+  });
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsReport(

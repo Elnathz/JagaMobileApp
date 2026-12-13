@@ -219,6 +219,8 @@ class OutboxEvents extends Table {
   TextColumn get keyId => text()();
   TextColumn get leaseId => text()();
   TextColumn get origin => text()(); // 'direct' or 'relay'
+  TextColumn get originDataMode => text().nullable()();
+  IntColumn get originScopeEpoch => integer().nullable()();
   BlobColumn get canonicalBodyBytes => blob()();
   BlobColumn get signatureBytes => blob()();
   TextColumn get bodySha256Hex => text()();

@@ -36,7 +36,7 @@ class JagaDatabase extends _$JagaDatabase {
     : super(executor ?? _openDefaultConnection());
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -54,6 +54,10 @@ class JagaDatabase extends _$JagaDatabase {
       }
       if (from < 3) {
         await m.createTable(scopedSyncSnapshots);
+      }
+      if (from < 4) {
+        await m.addColumn(outboxEvents, outboxEvents.originDataMode);
+        await m.addColumn(outboxEvents, outboxEvents.originScopeEpoch);
       }
     },
     beforeOpen: (details) async {

@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import '../crypto/jaga2_codec.dart';
 import '../errors/app_failure.dart';
 import '../errors/app_result.dart';
 import '../models/models.dart';
@@ -37,9 +40,21 @@ class AuthSessionClient {
   Future<StoredSession>? _refreshInFlight;
   int _generation = 0;
   Future<void> _storedWrite = Future<void>.value();
+  final _monotonicClock = Stopwatch()..start();
+  ({
+    LeaseGrant lease,
+    DeviceKeyMaterial key,
+    Duration receivedAt,
+    Duration requestDuration,
+    DateTime localWallAt,
+  })?
+  _captureGrant;
 
   /// Starts a session-mutating operation and returns its generation.
-  int _beginMutation() => ++_generation;
+  int _beginMutation() {
+    _captureGrant = null;
+    return ++_generation;
+  }
 
   /// Throws when [generation] is no longer the active one, which means another
   /// login, logout, or password change already took over the session.
@@ -144,7 +159,7 @@ class AuthSessionClient {
           userMessage: 'Kata sandi belum diterima server. Periksa lagi isian.',
         );
       }
-      if (updated.leaseId == null) {
+      if (updated.leaseId == null || updated.deviceId != null) {
         final provisioned = await _provision(
           updated,
           deviceLabel: null,
@@ -191,6 +206,49 @@ class AuthSessionClient {
     return guardIo(() async => (await _refreshOnce()).accessToken);
   }
 
+  /// A persisted wall-clock timestamp cannot prove elapsed lease time across
+  /// a process restart. Only grants verified by this process can sign events.
+  Future<
+    ({
+      String deviceId,
+      String keyId,
+      String leaseId,
+      DateTime occurredAtUtc,
+      DeviceKeyMaterial key,
+    })
+  >
+  signingIdentity(SessionState expected) async {
+    final generation = _generation;
+    final stored = await _requireSession();
+    _requireCurrent(generation);
+    _checkScope(stored, expected);
+    final proof = _captureGrant;
+    if (proof != null &&
+        stored.deviceId == proof.lease.deviceId &&
+        stored.keyId == proof.lease.keyId &&
+        stored.leaseId == proof.lease.leaseId) {
+      final elapsed = _monotonicClock.elapsed - proof.receivedAt;
+      final wallElapsed = DateTime.now().toUtc().difference(proof.localWallAt);
+      final occurred = proof.lease.issuedAtUtc.add(elapsed);
+      if ((wallElapsed - elapsed).abs() <= const Duration(seconds: 10) &&
+          occurred
+              .add(proof.requestDuration)
+              .isBefore(proof.lease.expiresAtUtc)) {
+        return (
+          deviceId: proof.lease.deviceId,
+          keyId: proof.lease.keyId,
+          leaseId: proof.lease.leaseId,
+          occurredAtUtc: occurred,
+          key: proof.key,
+        );
+      }
+    }
+    throw AppFailure.forbidden(
+      code: 'LEASE_REVERIFICATION_REQUIRED',
+      userMessage: 'Masuk ulang saat terhubung untuk memverifikasi perangkat.',
+    );
+  }
+
   /// Execute one scope-bound HTTP request, refreshing at most once on 401.
   Future<T> scopedRequest<T>(
     SessionState expected,
@@ -202,22 +260,7 @@ class AuthSessionClient {
       final stored = await _store.read();
       _requireCurrent(generation);
       if (stored == null) throw AppFailure.unauthorized();
-      if (stored.accountId != expected.accountId ||
-          stored.membershipId != expected.membershipId ||
-          stored.communityId != expected.communityId ||
-          stored.areaId != expected.areaId ||
-          stored.scopeEpoch != expected.scopeEpoch ||
-          stored.dataMode != expected.dataMode.wireName ||
-          _mapRole(stored.role, stored.areaId) != expected.role) {
-        throw AppFailure.conflict(
-          code: 'SCOPE_EPOCH_MISMATCH',
-          userMessage:
-              'Cakupan akun sudah berubah. Masuk ulang untuk melanjutkan.',
-        );
-      }
-      if (stored.mustChangePassword) {
-        throw AppFailure.forbidden(code: 'PASSWORD_CHANGE_REQUIRED');
-      }
+      _checkScope(stored, expected);
       return stored;
     }
 
@@ -245,6 +288,25 @@ class AuthSessionClient {
     }
     await checkedSession();
     return result;
+  }
+
+  void _checkScope(StoredSession stored, SessionState expected) {
+    if (stored.accountId != expected.accountId ||
+        stored.membershipId != expected.membershipId ||
+        stored.communityId != expected.communityId ||
+        stored.areaId != expected.areaId ||
+        stored.scopeEpoch != expected.scopeEpoch ||
+        stored.dataMode != expected.dataMode.wireName ||
+        _mapRole(stored.role, stored.areaId) != expected.role) {
+      throw AppFailure.conflict(
+        code: 'SCOPE_EPOCH_MISMATCH',
+        userMessage:
+            'Cakupan akun sudah berubah. Masuk ulang untuk melanjutkan.',
+      );
+    }
+    if (stored.mustChangePassword) {
+      throw AppFailure.forbidden(code: 'PASSWORD_CHANGE_REQUIRED');
+    }
   }
 
   Future<StoredSession> _refreshOnce() {
@@ -303,6 +365,8 @@ class AuthSessionClient {
     // across a change would unlock private data that the new scope never granted.
     final next = sameScope
         ? refreshed.copyWith(
+            deviceId: session.deviceId,
+            keyId: session.keyId,
             leaseId: session.leaseId,
             leaseExpiresAtUtc: session.leaseExpiresAtUtc,
             rosterVersion: session.rosterVersion,
@@ -325,20 +389,88 @@ class AuthSessionClient {
     required String? deviceLabel,
     required int generation,
   }) async {
-    final material = await _deviceKeys.loadOrCreate();
+    final material = await _deviceKeys.loadOrCreate(
+      namespace:
+          '${session.dataMode}.${session.communityId}.${session.membershipId}',
+    );
+    _requireCurrent(generation);
+    final requestedAt = _monotonicClock.elapsed;
     final lease = await _api.provisionDevice(
       keyId: material.keyId,
       publicKeyB64: material.publicKeyBase64Url,
       accessToken: session.accessToken,
       label: deviceLabel,
     );
+    final receivedAt = _monotonicClock.elapsed;
+    final wallAt = DateTime.now().toUtc();
+    final verified = await _verifyLease(lease, material, session);
     _requireCurrent(generation);
+    if (verified) {
+      _captureGrant = (
+        lease: lease,
+        key: material,
+        receivedAt: receivedAt,
+        requestDuration: receivedAt - requestedAt,
+        localWallAt: wallAt,
+      );
+    }
     return session.copyWith(
+      deviceId: verified ? lease.deviceId : null,
+      keyId: verified ? lease.keyId : null,
       leaseId: lease.leaseId,
       leaseExpiresAtUtc: lease.expiresAtUtc,
-      scopeEpoch: lease.scopeEpoch,
       rosterVersion: lease.rosterVersion,
     );
+  }
+
+  Future<bool> _verifyLease(
+    LeaseGrant lease,
+    DeviceKeyMaterial material,
+    StoredSession session,
+  ) async {
+    if (lease.keyId != material.keyId ||
+        lease.dataMode.wireName != session.dataMode ||
+        lease.scopeEpoch != session.scopeEpoch ||
+        lease.rosterVersion < 1 ||
+        !lease.expiresAtUtc.isAfter(lease.issuedAtUtc) ||
+        lease.expiresAtUtc.difference(lease.issuedAtUtc) >
+            const Duration(hours: 72)) {
+      return false;
+    }
+    try {
+      final bytes = Jaga2Codec.decodeBase64UrlNoPad(lease.claimsB64);
+      if (!await Jaga2Codec.verifyLeaseSignature(
+        publicKeyBytes: Jaga2Codec.decodeBase64UrlNoPad(
+          lease.serverPublicKeyB64,
+        ),
+        canonicalBodyBytes: bytes,
+        signatureBytes: Jaga2Codec.decodeBase64UrlNoPad(lease.signatureB64),
+      )) {
+        return false;
+      }
+      final claims = jsonDecode(utf8.decode(bytes));
+      if (claims is! Map<String, dynamic>) return false;
+      return claims['v'] == 2 &&
+          claims['actor_id'] == session.accountId &&
+          claims['community_id'] == session.communityId &&
+          claims['membership_id'] == session.membershipId &&
+          claims['scope_epoch'] == session.scopeEpoch &&
+          claims['key_id'] == material.keyId &&
+          claims['device_id'] == lease.deviceId &&
+          claims['lease_id'] == lease.leaseId &&
+          claims['roster_version'] == lease.rosterVersion &&
+          claims['server_key_id'] == lease.serverKeyId &&
+          claims['issued_at'] is String &&
+          claims['expires_at'] is String &&
+          DateTime.tryParse(claims['issued_at'] as String) ==
+              lease.issuedAtUtc &&
+          DateTime.tryParse(claims['expires_at'] as String) ==
+              lease.expiresAtUtc;
+    } on AppFailure {
+      return false;
+    } on FormatException {
+      return false;
+    }
   }
 
   StoredSession _toStored(AuthSession auth, {required DateTime now}) {
