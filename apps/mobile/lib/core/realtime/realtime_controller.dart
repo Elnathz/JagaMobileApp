@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import '../errors/app_failure.dart';
+import 'background_push_port.dart';
 import 'realtime_hint.dart';
 import 'realtime_notifier.dart';
 import 'sse_frame.dart';
@@ -35,6 +36,7 @@ class RealtimeController {
     required Future<void> Function(int generation, bool Function() isCurrent)
     onPull,
     RealtimeNotifier? notifier,
+    BackgroundPushPort? backgroundPush,
     void Function(bool connected)? onConnectionChanged,
     void Function()? onLocked,
     void Function(Object error, StackTrace stackTrace)? onPullError,
@@ -56,6 +58,7 @@ class RealtimeController {
        _refreshAfterUnauthorized = refreshAfterUnauthorized,
        _onPull = onPull,
        _notifier = notifier ?? const NoopRealtimeNotifier(),
+       _backgroundPush = backgroundPush ?? const DisabledBackgroundPushPort(),
        _onConnectionChanged = onConnectionChanged,
        _onLocked = onLocked,
        _onPullError = onPullError,
@@ -64,7 +67,11 @@ class RealtimeController {
        _heartbeatTimeout = heartbeatTimeout,
        _backoff = backoff,
        _fallbackPollMin = fallbackPollMin,
-       _fallbackPollMax = fallbackPollMax;
+       _fallbackPollMax = fallbackPollMax {
+    if (_backgroundPush.isEnabled) {
+      _pushSub = _backgroundPush.wakes.listen(_onBackgroundWake);
+    }
+  }
 
   final SseTransport _transport;
   final Future<String?> Function() _readAccessToken;
@@ -72,6 +79,7 @@ class RealtimeController {
   final Future<void> Function(int generation, bool Function() isCurrent)
   _onPull;
   final RealtimeNotifier _notifier;
+  final BackgroundPushPort _backgroundPush;
   final void Function(bool connected)? _onConnectionChanged;
   final void Function()? _onLocked;
   final void Function(Object error, StackTrace stackTrace)? _onPullError;
@@ -86,6 +94,7 @@ class RealtimeController {
   static double _defaultJitter() => _random.nextDouble();
 
   StreamSubscription<SseFrame>? _subscription;
+  StreamSubscription<BackgroundPushWake>? _pushSub;
   Timer? _reconnectTimer;
   Timer? _idleTimer;
   Timer? _fallbackTimer;
@@ -93,6 +102,7 @@ class RealtimeController {
   final Set<int> _pullPending = <int>{};
   Future<void> _cancelInFlight = Future<void>.value();
   bool _cancellationFailed = false;
+  bool _pendingBackgroundWake = false;
 
   bool _foreground;
   bool _authenticated = false;
@@ -123,7 +133,46 @@ class RealtimeController {
     if (_foreground == isForeground) return;
     _foreground = isForeground;
     _invalidateLifecycle();
-    if (isForeground && _authenticated) unawaited(_startLoop());
+    if (isForeground && _authenticated) {
+      final flushBackgroundWake = _pendingBackgroundWake;
+      _pendingBackgroundWake = false;
+      final generation = _lifecycleGeneration;
+      unawaited(_startLoop());
+      if (flushBackgroundWake && _isCurrent(generation)) {
+        unawaited(_pullSingleFlight(generation));
+      }
+    }
+  }
+
+  /// Cancels any sleeping reconnect backoff timer and reconnects immediately
+  /// when authenticated, in foreground, and not scope-locked (WBS 4.11).
+  void reconnectNow() {
+    if (_disposed || !_authenticated || !_foreground || _locked) return;
+    if (_activeConnection != null && _connected) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _attempt = 0;
+    if (!_running) {
+      unawaited(_startLoop());
+      return;
+    }
+    if (_activeConnection == null) {
+      unawaited(_connect(_lifecycleGeneration));
+    }
+  }
+
+  void _onBackgroundWake(BackgroundPushWake _) {
+    if (_disposed || !_authenticated || _locked || !_backgroundPush.isEnabled) {
+      return;
+    }
+    if (_foreground && _isCurrent(_lifecycleGeneration)) {
+      _notifier.notifyReceivedUpdate();
+      unawaited(_pullSingleFlight(_lifecycleGeneration));
+    } else {
+      // Never open SSE or run private foreground pulls in background; record
+      // one wake so foreground resume triggers a single-flight catch-up pull.
+      _pendingBackgroundWake = true;
+    }
   }
 
   /// Login/logout switch. A repository-provided identity distinguishes two
@@ -146,6 +195,7 @@ class RealtimeController {
       _sessionIdentity = null;
       _hasSessionIdentity = false;
       _locked = false;
+      _pendingBackgroundWake = false;
     }
 
     _invalidateLifecycle();
@@ -416,6 +466,8 @@ class RealtimeController {
     _disposed = true;
     _lifecycleGeneration++;
     _stopLoop();
+    await _pushSub?.cancel();
+    _pushSub = null;
     await _cancelInFlight;
   }
 }

@@ -14,6 +14,7 @@ class AppConfig {
     this.community,
     this.blockedReason,
     this.enableOnlineMapTiles = false,
+    this.enableBackgroundPush = false,
     this.connectTimeout = const Duration(seconds: 10),
     this.receiveTimeout = const Duration(seconds: 20),
   });
@@ -25,6 +26,7 @@ class AppConfig {
   /// instead of silently downgrading security.
   final String? blockedReason;
   final bool enableOnlineMapTiles;
+  final bool enableBackgroundPush;
   final Duration connectTimeout;
   final Duration receiveTimeout;
 
@@ -47,12 +49,17 @@ class AppConfig {
       'ENABLE_ONLINE_MAP_TILES',
       defaultValue: true,
     );
+    const enableBgPush = bool.fromEnvironment(
+      'ENABLE_BACKGROUND_PUSH',
+      defaultValue: false,
+    );
     final cleanCommunity = rawCommunity.trim();
     return AppConfig.resolve(
       raw,
       isReleaseBuild: isRelease,
       community: cleanCommunity.isEmpty ? null : cleanCommunity,
       enableOnlineMapTiles: enableOnlineTiles,
+      enableBackgroundPush: enableBgPush,
     );
   }
 
@@ -61,6 +68,7 @@ class AppConfig {
     required bool isReleaseBuild,
     String? community,
     bool enableOnlineMapTiles = false,
+    bool enableBackgroundPush = false,
   }) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
@@ -68,6 +76,7 @@ class AppConfig {
         apiBaseUrl: null,
         community: community,
         enableOnlineMapTiles: enableOnlineMapTiles,
+        enableBackgroundPush: enableBackgroundPush,
       );
     }
 
@@ -78,6 +87,7 @@ class AppConfig {
         community: community,
         blockedReason: 'INVALID_API_URL',
         enableOnlineMapTiles: enableOnlineMapTiles,
+        enableBackgroundPush: enableBackgroundPush,
       );
     }
     if (uri.scheme == 'https') {
@@ -85,6 +95,7 @@ class AppConfig {
         apiBaseUrl: trimmed,
         community: community,
         enableOnlineMapTiles: enableOnlineMapTiles,
+        enableBackgroundPush: enableBackgroundPush,
       );
     }
 
@@ -94,6 +105,7 @@ class AppConfig {
         apiBaseUrl: trimmed,
         community: community,
         enableOnlineMapTiles: enableOnlineMapTiles,
+        enableBackgroundPush: enableBackgroundPush,
       );
     }
 
@@ -102,6 +114,7 @@ class AppConfig {
       community: community,
       blockedReason: 'INSECURE_API_URL',
       enableOnlineMapTiles: enableOnlineMapTiles,
+      enableBackgroundPush: enableBackgroundPush,
     );
   }
 }
