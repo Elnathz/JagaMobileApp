@@ -3905,6 +3905,12 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  void setForeground(bool isForeground) {
+    // SIMULASI has no server wake stream, so a foreground flag changes nothing
+    // here; reporting a connected stream would be a lie.
+  }
+
+  @override
   bool get supportsHandovers => true;
 
   List<HandoverRecordView> _visibleHandovers(AppMode mode) {
