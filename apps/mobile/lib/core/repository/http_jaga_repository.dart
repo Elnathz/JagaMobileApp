@@ -386,8 +386,107 @@ class HttpJagaRepository implements JagaRepository {
       ),
     );
     if (graph != null && !_disposed) {
-      _roadGraphs[mode] = graph;
+      await _cache.replaceRoadGraphSnapshot(
+        communityId: community,
+        graph: graph,
+        cachedAtUtc: DateTime.now().toUtc(),
+      );
+      if (!_disposed) {
+        _roadGraphs[mode] = graph;
+        _roadGraphCtrl.add(mode);
+      }
+    }
+  }
+
+  Future<void> _hydrateRoadGraphFromCache(AppMode mode) async {
+    if (_roadGraphs[mode] != null &&
+        _roadGraphs[mode]!.dataMode == _session.dataMode) {
+      return;
+    }
+    final cached = await _cache.readRoadGraphSnapshot(
+      mode: mode,
+      dataMode: _session.dataMode,
+    );
+    if (cached != null && !_disposed && _roadGraphs[mode] == null) {
+      _roadGraphs[mode] = cached;
       _roadGraphCtrl.add(mode);
+    }
+  }
+
+  Future<void> _flushRoadReportDrafts(SessionState session) async {
+    final accountId = session.accountId;
+    final communityId = session.communityId;
+    if (accountId == null || communityId == null) return;
+    final drafts = await _cache.listRoadReportDraftRows(
+      accountId: accountId,
+      communityId: communityId,
+      mode: session.appMode,
+      dataMode: session.dataMode,
+    );
+    if (drafts.isEmpty) return;
+
+    final labels = <String, String>{
+      if (_roadGraphs[session.appMode] != null)
+        for (final s in _roadGraphs[session.appMode]!.segments)
+          s.segmentId: s.label,
+    };
+
+    for (final row in drafts) {
+      final command = CreateRoadReportCommand(
+        idempotencyKey: row.draftId,
+        mode: session.appMode,
+        graphVersion: _roadGraphs[session.appMode]?.graphVersion ?? 1,
+        segmentId: row.segmentId,
+        category: RoadReportCategory.values.firstWhere(
+          (c) => c.wireName == row.category,
+          orElse: () => RoadReportCategory.other,
+        ),
+        direction: RoadDirection.values.firstWhere(
+          (d) => d.wireName == row.direction,
+          orElse: () => RoadDirection.twoWay,
+        ),
+        profile: RoadTravelProfile.values.firstWhere(
+          (p) => p.wireName == row.profile,
+          orElse: () => RoadTravelProfile.walk,
+        ),
+        observedAtUtc: row.observedAtUtc.toUtc(),
+        note: row.note,
+      );
+      try {
+        final created = await _withBearerRetry(
+          (token) => _roadReportsApi.submitRoadReport(
+            command: command,
+            accessToken: token,
+            expectedDataMode: session.dataMode,
+            expectedScopeEpoch: session.scopeEpoch,
+            segmentLabels: labels,
+          ),
+        );
+        await _cache.deleteRoadReportDraft(row.draftId);
+        final current = List<RoadReportView>.from(
+          _roadReports[session.appMode] ?? const <RoadReportView>[],
+        );
+        current.removeWhere((r) => r.reportId == created.reportId);
+        current.insert(0, created);
+        _roadReports[session.appMode] = List<RoadReportView>.unmodifiable(
+          current,
+        );
+        if (!_disposed) _roadReportsCtrl.add(session.appMode);
+      } on AppFailure catch (failure) {
+        if (failure.kind == AppFailureKind.offline ||
+            failure.kind == AppFailureKind.timeout ||
+            failure.kind == AppFailureKind.rateLimited) {
+          break;
+        }
+        await _cache.saveRoadReportDraft(
+          accountId: accountId,
+          communityId: communityId,
+          dataMode: session.dataMode,
+          command: command,
+          segmentLabel: row.segmentLabel,
+          lastErrorCode: failure.code,
+        );
+      }
     }
   }
 
@@ -882,6 +981,10 @@ class HttpJagaRepository implements JagaRepository {
           !session.isPrivateScopeLocked) {
         await _ignoreNotRouted(() => _refreshInboxFor(session.appMode));
         assertActive();
+        await _refreshRoadGraphFor(session.appMode, dataMode: session.dataMode);
+        assertActive();
+        await _flushRoadReportDrafts(session);
+        assertActive();
         await _refreshRoadReportsFor(session.appMode);
         assertActive();
         if (_canRelayQr(session.role)) {
@@ -1366,7 +1469,12 @@ class HttpJagaRepository implements JagaRepository {
 
   @override
   Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) async* {
-    if (_roadGraphs[mode] == null &&
+    if (_roadGraphs[mode] == null ||
+        _roadGraphs[mode]!.dataMode != _session.dataMode) {
+      await _hydrateRoadGraphFromCache(mode);
+    }
+    if ((_roadGraphs[mode] == null ||
+            _roadGraphs[mode]!.dataMode != _session.dataMode) &&
         mode == AppMode.operational &&
         _effectiveCommunity != null &&
         _roadGraphRefreshStarted.add(mode)) {
@@ -1383,12 +1491,35 @@ class HttpJagaRepository implements JagaRepository {
     }
   }
 
+  Future<List<RoadReportView>> _combinedRoadReports(AppMode mode) async {
+    final server = _roadReports[mode] ?? const <RoadReportView>[];
+    final accountId = _session.accountId;
+    final communityId = _session.communityId;
+    if (!_session.isAuthenticated ||
+        _session.leaseStatus == LeaseStatus.revoked ||
+        accountId == null ||
+        communityId == null) {
+      return server;
+    }
+    final drafts = await _cache.listRoadReportDraftViews(
+      accountId: accountId,
+      communityId: communityId,
+      mode: mode,
+      dataMode: _session.dataMode,
+    );
+    if (drafts.isEmpty) return server;
+    return List<RoadReportView>.unmodifiable(<RoadReportView>[
+      ...drafts,
+      ...server,
+    ]);
+  }
+
   @override
   Stream<List<RoadReportView>> watchRoadReports(AppMode mode) async* {
-    yield _roadReports[mode] ?? const <RoadReportView>[];
+    yield await _combinedRoadReports(mode);
     await for (final updatedMode in _roadReportsCtrl.stream) {
       if (updatedMode == mode) {
-        yield _roadReports[mode] ?? const <RoadReportView>[];
+        yield await _combinedRoadReports(mode);
       }
     }
   }
@@ -1402,23 +1533,44 @@ class HttpJagaRepository implements JagaRepository {
         for (final s in _roadGraphs[command.mode]!.segments)
           s.segmentId: s.label,
     };
-    final created = await _withBearerRetry(
-      (token) => _roadReportsApi.submitRoadReport(
-        command: command,
-        accessToken: token,
-        expectedDataMode: _session.dataMode,
-        expectedScopeEpoch: _session.scopeEpoch,
-        segmentLabels: labels,
-      ),
-    );
-    final current = List<RoadReportView>.from(
-      _roadReports[command.mode] ?? const <RoadReportView>[],
-    );
-    current.removeWhere((r) => r.reportId == created.reportId);
-    current.insert(0, created);
-    _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
-    if (!_disposed) _roadReportsCtrl.add(command.mode);
-    return created;
+    try {
+      final created = await _withBearerRetry(
+        (token) => _roadReportsApi.submitRoadReport(
+          command: command,
+          accessToken: token,
+          expectedDataMode: _session.dataMode,
+          expectedScopeEpoch: _session.scopeEpoch,
+          segmentLabels: labels,
+        ),
+      );
+      await _cache.deleteRoadReportDraft(command.idempotencyKey);
+      final current = List<RoadReportView>.from(
+        _roadReports[command.mode] ?? const <RoadReportView>[],
+      );
+      current.removeWhere((r) => r.reportId == created.reportId);
+      current.insert(0, created);
+      _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
+      if (!_disposed) _roadReportsCtrl.add(command.mode);
+      return created;
+    } on AppFailure catch (failure) {
+      if ((failure.kind == AppFailureKind.offline ||
+              failure.kind == AppFailureKind.timeout) &&
+          _session.isAuthenticated &&
+          !_session.isPrivateScopeLocked &&
+          _session.accountId != null &&
+          _session.communityId != null) {
+        await _cache.saveRoadReportDraft(
+          accountId: _session.accountId!,
+          communityId: _session.communityId!,
+          dataMode: _session.dataMode,
+          command: command,
+          segmentLabel: labels[command.segmentId] ?? command.segmentId,
+          lastErrorCode: failure.code,
+        );
+        if (!_disposed) _roadReportsCtrl.add(command.mode);
+      }
+      rethrow;
+    }
   });
 
   @override
@@ -1474,11 +1626,19 @@ class HttpJagaRepository implements JagaRepository {
                   : seg,
             )
             .toList(growable: false);
-        _roadGraphs[command.mode] = existingGraph.copyWith(
+        final updatedGraph = existingGraph.copyWith(
           routingRevision: result.routingRevision,
           asOfUtc: DateTime.now().toUtc(),
           segments: nextSegments,
         );
+        _roadGraphs[command.mode] = updatedGraph;
+        if (_effectiveCommunity != null) {
+          await _cache.replaceRoadGraphSnapshot(
+            communityId: _effectiveCommunity!,
+            graph: updatedGraph,
+            cachedAtUtc: DateTime.now().toUtc(),
+          );
+        }
         if (!_disposed) _roadGraphCtrl.add(command.mode);
       }
     }
