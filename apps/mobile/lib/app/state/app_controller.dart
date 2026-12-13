@@ -160,6 +160,9 @@ class AppController extends ChangeNotifier {
   String? _lastRouteDestinationSiteId;
   RoadTravelProfile _lastRouteProfile = RoadTravelProfile.walk;
   bool _disposed = false;
+  AggregateExportView? _aggregateExport;
+  CsvImportPreviewView? _csvPreview;
+  CsvImportCommitResult? _lastCsvCommit;
   StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
   StreamSubscription<List<RoadReportView>>? _roadReportsSub;
   AppMode? _boundRoadMode;
@@ -293,6 +296,11 @@ class AppController extends ChangeNotifier {
       !isPrivateScopeLocked &&
       (_session.role == UserRole.koordinatorDesa ||
           _session.role == UserRole.koordinatorRt);
+  bool get canManageAggregateReporting =>
+      repository.supportsReporting && canManageGovernance && !isDrillMode;
+  AggregateExportView? get aggregateExport => _aggregateExport;
+  CsvImportPreviewView? get csvPreview => _csvPreview;
+  CsvImportCommitResult? get lastCsvCommit => _lastCsvCommit;
   bool get canMatchVisitors =>
       !isPrivateScopeLocked &&
       (_session.role == UserRole.koordinatorDesa ||
@@ -904,6 +912,9 @@ class AppController extends ChangeNotifier {
           _visitors = const <VisitorView>[];
           _followups = const <FollowupCaseView>[];
           _contingencyJournals = const <ContingencyJournalView>[];
+          _aggregateExport = null;
+          _csvPreview = null;
+          _lastCsvCommit = null;
           _boundGovernanceKey = null;
           _boundOutboxReceiptsKey = null;
           return true;
@@ -3261,6 +3272,200 @@ class AppController extends ChangeNotifier {
       _isBusy = false;
       notifyListeners();
     }
+  }
+
+  /// WBS 4.06 (`UI49`): Loads scoped aggregate counts with small-cell suppression.
+  Future<AggregateExportView?> loadAggregateExport({
+    int minCellSize = 5,
+  }) async {
+    if (!canManageAggregateReporting) {
+      _lastError = isDrillMode
+          ? 'Laporan agregat hanya tersedia pada mode operasi utama.'
+          : 'Hanya koordinator yang dapat melihat laporan agregat.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.fetchAggregateExport(
+        mode: AppMode.operational,
+        minCellSize: minCellSize,
+      );
+      switch (result) {
+        case AppSuccess<AggregateExportView>(data: final export):
+          _aggregateExport = export;
+          return export;
+        case AppError<AggregateExportView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal memuat ringkasan agregat wilayah.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 4.06: Fetches backend CSV (with `<5` suppression and formula escaping).
+  Future<String?> exportAggregateCsvText({int minCellSize = 5}) async {
+    if (!canManageAggregateReporting) {
+      _lastError =
+          'Ekspor CSV agregat hanya tersedia untuk koordinator pada mode operasi utama.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.exportAggregateCsv(
+        mode: AppMode.operational,
+        minCellSize: minCellSize,
+      );
+      switch (result) {
+        case AppSuccess<String>(data: final csv):
+          return csv;
+        case AppError<String>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal membuat berkas CSV agregat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 4.06: Previews and validates pasted CSV rows without mutating registry.
+  Future<CsvImportPreviewView?> previewRosterCsv(String csvContent) async {
+    if (!canManageAggregateReporting) {
+      _lastError = isDrillMode
+          ? 'Impor data warga hanya tersedia pada mode operasi utama.'
+          : 'Hanya koordinator yang dapat memeriksa impor CSV.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    if (csvContent.trim().isEmpty) {
+      _lastError = 'Tempel teks CSV terlebih dahulu sebelum memeriksa data.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    _lastCsvCommit = null;
+    notifyListeners();
+    try {
+      final result = await repository.previewCsvImport(
+        csvContent: csvContent,
+        mode: AppMode.operational,
+      );
+      switch (result) {
+        case AppSuccess<CsvImportPreviewView>(data: final preview):
+          _csvPreview = preview;
+          return preview;
+        case AppError<CsvImportPreviewView>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal memeriksa isi teks CSV.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 4.06: Commits previously validated CSV rows idempotently.
+  Future<CsvImportCommitResult?> commitRosterCsv({
+    required String csvContent,
+    required String idempotencyKey,
+  }) async {
+    if (!canManageAggregateReporting) {
+      _lastError =
+          'Impor data warga hanya tersedia untuk koordinator pada mode operasi utama.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final preview = _csvPreview;
+    if (preview == null || !preview.canCommit) {
+      _lastError =
+          'Periksa CSV terlebih dahulu dan pastikan tidak ada baris tidak valid.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.commitCsvImport(
+        csvContent: csvContent,
+        idempotencyKey: idempotencyKey,
+        mode: AppMode.operational,
+      );
+      switch (result) {
+        case AppSuccess<CsvImportCommitResult>(data: final commit):
+          _lastCsvCommit = commit;
+          _csvPreview = null;
+          await repository.bootstrap(mode: activeAppMode);
+          return commit;
+        case AppError<CsvImportCommitResult>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan impor data CSV.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  void clearCsvPreview() {
+    _csvPreview = null;
+    _lastCsvCommit = null;
+    notifyListeners();
   }
 
   @override
