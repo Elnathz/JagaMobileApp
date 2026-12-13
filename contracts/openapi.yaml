@@ -185,28 +185,85 @@ paths:
   /api/v1/bootstrap:
     get:
       summary: Consistent scoped snapshot, scope_epoch and initial change cursor
+      description: >-
+        Returns a consistent REPEATABLE READ snapshot (`BootstrapData`) containing session scope,
+        `scope_epoch`, `epoch`, `last_seq`, initial opaque `cursor`, active cycle/operation IDs,
+        and unread/open counts for the requested `mode`. The envelope includes
+        `meta.server_time`, and the snapshot includes `data.server_time_utc`.
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
       responses:
         "200":
-          $ref: "#/components/responses/SuccessEnvelope"
+          description: Scoped bootstrap snapshot envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/BootstrapData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/sync/pull:
     get:
       summary: Pull commit-ordered changes after opaque cursor
+      description: >-
+        Returns commit-ordered incremental projection changes (`SyncPullData`) after an opaque
+        cursor (`cursor` omitted, empty, or `"initial"` starts from `seq = 0` in the requested
+        `mode`). Subsequent pulls use the mode encoded in the cursor. The server timestamp is
+        `meta.server_time`. Stale epoch or scope epoch returns HTTP 409 `CURSOR_RESET_REQUIRED`.
+        Operation target, shelter stay, and inbox upserts use the same visibility rules and
+        entity shapes as the bootstrap snapshot. Each upsert hydrates the current visible
+        projection, so multiple changes for one entity may carry the same current fields.
       parameters:
         - name: cursor
           in: query
-          required: true
+          required: false
           schema:
             type: string
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [operational, drill]
+            default: operational
         - name: limit
           in: query
           schema:
             type: integer
+            minimum: 1
             default: 50
             maximum: 100
       responses:
         "200":
-          $ref: "#/components/responses/SuccessEnvelope"
+          description: Commit-ordered incremental projection pull envelope
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/EnvelopeBase"
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/SyncPullData"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
         "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
           $ref: "#/components/responses/ErrorEnvelope"
   /api/v1/sync/changes:
     get:
@@ -215,7 +272,8 @@ paths:
         Metadata-only change feed (entity_kind, entity_id, op, entity_version, scope)
         for incremental invalidation and per-entity GET refresh. This endpoint does
         not return entity projection snapshots for applyProjections; opaque cursor
-        snapshot delivery belongs to /api/v1/sync/pull in the next increment.
+        snapshot delivery belongs to /api/v1/sync/pull. Operation target, shelter stay and
+        inbox projection changes are available only from /api/v1/sync/pull.
       parameters:
         - name: mode
           in: query
@@ -3121,6 +3179,791 @@ components:
           type: [integer, "null"]
           format: int64
           minimum: 1
+    SyncPullItemDto:
+      type: object
+      required:
+        [seq, entity_kind, entity_id, op, entity_version, scope_area_id, scope_operation_id, scope_site_id, created_at, entity]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        entity_kind:
+          type: string
+          description: >-
+            `operation_target` uses the resident UUID as `entity_id` and requires
+            `scope_operation_id` to form the projection key. `stay` uses the shelter
+            stay UUID. `inbox_item` uses the inbox item UUID.
+        entity_id:
+          type: string
+          format: uuid
+        op:
+          type: string
+          enum: [upsert, delete]
+        entity_version:
+          type: [integer, "null"]
+          format: int64
+        scope_area_id:
+          type: [string, "null"]
+          format: uuid
+        scope_operation_id:
+          type: [string, "null"]
+          format: uuid
+        scope_site_id:
+          type: [string, "null"]
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        entity:
+          type: [object, "null"]
+          description: >-
+            For `operation_target`, `stay`, and `inbox_item`, the object matches the
+            corresponding `operation_targets`, `stays`, or `inbox_items` bootstrap item.
+            Exclusion and checkout update the projection through `excluded_at` and
+            `checked_out_at`. Inbox `read_at` belongs to the authenticated device,
+            and a persisted read change is visible only to that device.
+    SyncPullData:
+      type: object
+      required: [mode, epoch, scope_epoch, last_seq, next_cursor, has_more, items]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        epoch:
+          type: integer
+          format: int64
+        scope_epoch:
+          type: integer
+          format: int64
+        last_seq:
+          type: integer
+          format: int64
+        next_cursor:
+          type: string
+        has_more:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/SyncPullItemDto"
+    BootstrapSessionDto:
+      type: object
+      required: [account_id, membership_id, community_id, role, scope_epoch]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        membership_id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [resident, volunteer, coordinator]
+        area_id:
+          type: [string, "null"]
+          format: uuid
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        scope_epoch:
+          type: integer
+          format: int64
+    BootstrapCountsDto:
+      type: object
+      required: [open_help_requests, unread_inbox_items, open_reviews]
+      properties:
+        open_help_requests:
+          type: integer
+          format: int64
+        unread_inbox_items:
+          type: integer
+          format: int64
+        open_reviews:
+          type: integer
+          format: int64
+    BootstrapAreaItemDto:
+      type: object
+      required:
+        [id, community_id, parent_id, kind, label, active, version, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: [string, "null"]
+          format: uuid
+        kind:
+          type: string
+        label:
+          type: string
+        active:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapHouseholdItemDto:
+      type: object
+      required:
+        [id, community_id, area_id, local_code, active, version, roster_source, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        local_code:
+          type: string
+        active:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        roster_source:
+          type: [string, "null"]
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapAcknowledgementItemDto:
+      type: object
+      required:
+        [id, community_id, cycle_id, household_id, report_version_id, channel, confirmation_method, actor_id, task_id, client_at, server_received_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        cycle_id:
+          type: string
+          format: uuid
+        household_id:
+          type: string
+          format: uuid
+        report_version_id:
+          type: string
+          format: uuid
+        channel:
+          type: string
+        confirmation_method:
+          type: string
+        actor_id:
+          type: string
+          format: uuid
+        task_id:
+          type: [string, "null"]
+          format: uuid
+        client_at:
+          type: [string, "null"]
+          format: date-time
+        server_received_at:
+          type: string
+          format: date-time
+    BootstrapCycleItemDto:
+      type: object
+      required:
+        [id, community_id, mode, report_version_id, status, version, local_note, opened_at, closed_at, superseded_by]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        report_version_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        local_note:
+          type: [string, "null"]
+        opened_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: [string, "null"]
+          format: date-time
+        superseded_by:
+          type: [string, "null"]
+          format: uuid
+    BootstrapOperationItemDto:
+      type: object
+      required:
+        [id, community_id, mode, volcano_id, authority_ref, status, version, opened_at, closed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        volcano_id:
+          type: string
+          format: uuid
+        authority_ref:
+          type: string
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        opened_at:
+          type: [string, "null"]
+          format: date-time
+        closed_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapOperationTargetItemDto:
+      type: object
+      required:
+        [community_id, operation_id, resident_id, household_id_snapshot, area_id_snapshot, in_initial_snapshot, excluded_at]
+      properties:
+        community_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        household_id_snapshot:
+          type: string
+          format: uuid
+        area_id_snapshot:
+          type: string
+          format: uuid
+        in_initial_snapshot:
+          type: boolean
+        excluded_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapSiteItemDto:
+      type: object
+      required:
+        [id, community_id, kind, label, state, capacity, public_visible, version, reviewed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        label:
+          type: string
+        state:
+          type: string
+        capacity:
+          type: [integer, "null"]
+          format: int32
+        public_visible:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        reviewed_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapResidentItemDto:
+      type: object
+      required:
+        [id, community_id, household_id, area_id, display_name, age_band, active, assessed_at, version, priority_band, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        household_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        age_band:
+          type: [string, "null"]
+        active:
+          type: boolean
+        assessed_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        priority_band:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapHelpRequestItemDto:
+      type: object
+      required:
+        [id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, version, close_reason, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        subject_kind:
+          type: string
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        category:
+          type: string
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        close_reason:
+          type: [string, "null"]
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapTaskItemDto:
+      type: object
+      required:
+        [id, community_id, mode, kind, request_id, subject_kind, household_id, resident_id, cycle_id, operation_id, assignee_membership_id, status, outcome, version, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        request_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+        household_id:
+          type: [string, "null"]
+          format: uuid
+        resident_id:
+          type: [string, "null"]
+          format: uuid
+        cycle_id:
+          type: [string, "null"]
+          format: uuid
+        operation_id:
+          type: [string, "null"]
+          format: uuid
+        assignee_membership_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        outcome:
+          type: [string, "null"]
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapStayItemDto:
+      type: object
+      required:
+        [id, operation_id, resident_id, site_id, arrival_observation_id, checkout_observation_id, opened_at, checked_out_at, conflict]
+      properties:
+        id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        arrival_observation_id:
+          type: string
+          format: uuid
+        checkout_observation_id:
+          type: [string, "null"]
+          format: uuid
+        opened_at:
+          type: string
+          format: date-time
+        checked_out_at:
+          type: [string, "null"]
+          format: date-time
+        conflict:
+          type: boolean
+    BootstrapInboxItemDto:
+      type: object
+      required:
+        [id, mode, kind, audience_role, audience_area_id, ref_entity_kind, ref_entity_id, change_seq, created_at, read_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        audience_role:
+          type: [string, "null"]
+        audience_area_id:
+          type: [string, "null"]
+          format: uuid
+        ref_entity_kind:
+          type: string
+        ref_entity_id:
+          type: string
+          format: uuid
+        change_seq:
+          type: [integer, "null"]
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        read_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapPriorityAssessmentItemDto:
+      type: object
+      required:
+        [id, resident_id, rule_version, band, computed_band, reason_codes, is_override, override_reason, override_expires_at, assessed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        rule_version:
+          type: string
+        band:
+          type: string
+        computed_band:
+          type: string
+        reason_codes:
+          type: array
+          items:
+            type: string
+        is_override:
+          type: boolean
+        override_reason:
+          type: [string, "null"]
+        override_expires_at:
+          type: [string, "null"]
+          format: date-time
+        assessed_at:
+          type: string
+          format: date-time
+    BootstrapPersonOperationStateItemDto:
+      type: object
+      required:
+        [operation_id, resident_id, status, version, conflict, last_verified_observation_id, latest_report_observation_id, as_of]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        resident_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        conflict:
+          type: boolean
+        last_verified_observation_id:
+          type: [string, "null"]
+          format: uuid
+        latest_report_observation_id:
+          type: [string, "null"]
+          format: uuid
+        as_of:
+          type: string
+          format: date-time
+    BootstrapVisitorItemDto:
+      type: object
+      required:
+        [id, operation_id, site_id, minimal_label, observation_code, status, observed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        minimal_label:
+          type: string
+        observation_code:
+          type: string
+        status:
+          type: string
+        observed_at:
+          type: string
+          format: date-time
+    BootstrapRecoveryCaseItemDto:
+      type: object
+      required:
+        [case_id, mode, source_operation_id, original_help_id, subject_kind, subject_ref, category, status, assignee_ref, next_review_at, version, created_at, updated_at]
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        source_operation_id:
+          type: string
+          format: uuid
+        original_help_id:
+          type: [string, "null"]
+          format: uuid
+        subject_kind:
+          type: string
+        subject_ref:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+        assignee_ref:
+          type: [string, "null"]
+        next_review_at:
+          type: [string, "null"]
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    BootstrapContingencyJournalItemDto:
+      type: object
+      required:
+        [id, community_id, mode, authority_ref, authority_source, authority_observed_at, actor_id, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        authority_ref:
+          type: string
+        authority_source:
+          type: string
+        authority_observed_at:
+          type: string
+          format: date-time
+        actor_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    BootstrapReviewCaseItemDto:
+      type: object
+      required:
+        [id, community_id, mode, kind, subject_kind, subject_id, status, disposition, disposition_reason, version, resolved_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        community_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [operational, drill]
+        kind:
+          type: string
+        subject_kind:
+          type: string
+        subject_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        disposition:
+          type: [string, "null"]
+        disposition_reason:
+          type: [string, "null"]
+        version:
+          type: integer
+          format: int64
+        resolved_at:
+          type: [string, "null"]
+          format: date-time
+    BootstrapSnapshotDto:
+      type: object
+      required:
+        [areas, households, cycles, acknowledgements, operations, operation_targets, sites, residents, priority_assessments, person_operation_state, visitors, help_requests, tasks, stays, recovery_cases, contingency_journals, review_cases, inbox_items]
+      properties:
+        areas:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapAreaItemDto"
+        households:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapHouseholdItemDto"
+        cycles:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapCycleItemDto"
+        acknowledgements:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapAcknowledgementItemDto"
+        operations:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapOperationItemDto"
+        operation_targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapOperationTargetItemDto"
+        sites:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapSiteItemDto"
+        residents:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapResidentItemDto"
+        priority_assessments:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapPriorityAssessmentItemDto"
+        person_operation_state:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapPersonOperationStateItemDto"
+        visitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapVisitorItemDto"
+        help_requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapHelpRequestItemDto"
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapTaskItemDto"
+        stays:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapStayItemDto"
+        recovery_cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapRecoveryCaseItemDto"
+        contingency_journals:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapContingencyJournalItemDto"
+        review_cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapReviewCaseItemDto"
+        inbox_items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BootstrapInboxItemDto"
+    BootstrapData:
+      type: object
+      required:
+        [mode, data_mode, epoch, last_seq, cursor, server_time_utc, active_cycle_id, active_operation_id, session, counts, snapshot]
+      properties:
+        mode:
+          type: string
+          enum: [operational, drill]
+        data_mode:
+          type: string
+          enum: [fixture, live]
+        epoch:
+          type: integer
+          format: int64
+        last_seq:
+          type: integer
+          format: int64
+        cursor:
+          type: string
+        server_time_utc:
+          type: string
+          format: date-time
+        active_cycle_id:
+          type: [string, "null"]
+          format: uuid
+        active_operation_id:
+          type: [string, "null"]
+          format: uuid
+        session:
+          $ref: "#/components/schemas/BootstrapSessionDto"
+        counts:
+          $ref: "#/components/schemas/BootstrapCountsDto"
+        snapshot:
+          $ref: "#/components/schemas/BootstrapSnapshotDto"
   responses:
     SuccessEnvelope:
       description: Standard {data, meta} response

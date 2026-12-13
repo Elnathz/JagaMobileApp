@@ -5,6 +5,7 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../governance/governance_screen.dart';
 import '../maps/volcano_map_screen.dart';
 import '../recovery/recovery_lifecycle_screen.dart';
 import '../roads/road_report_screen.dart';
@@ -1755,6 +1756,30 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                     },
                     icon: const Icon(Icons.assessment_outlined, size: 18),
                     label: const Text('Fase, pemulihan & evaluasi'),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('coordinator-open-governance-button'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        jagaPageRoute<void>(
+                          context,
+                          GovernanceScreen(controller: controller),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.fact_check_outlined, size: 18),
+                    label: Text(
+                      controller.openGovernanceActionCount > 0
+                          ? 'Tinjauan konflik, tamu & darurat (${controller.openGovernanceActionCount})'
+                          : 'Tinjauan konflik, tamu & darurat',
+                    ),
                   ),
                 ),
               ],

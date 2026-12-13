@@ -344,48 +344,18 @@ pub(crate) async fn append_scoped_change_tx(
     tx: &mut Transaction<'_, Postgres>,
     entry: ScopedChangeLogEntry<'_>,
 ) -> Result<i64, AppError> {
-    sqlx::query(
-        "INSERT INTO community_seq (community_id, mode) VALUES ($1, $2) ON CONFLICT (community_id, mode) DO NOTHING",
-    )
-    .bind(entry.community_id)
-    .bind(entry.mode)
-    .execute(&mut **tx)
-    .await?;
-
-    let seq: i64 = sqlx::query_scalar(
-        r#"
-        UPDATE community_seq
-        SET next_seq = next_seq + 1
-        WHERE community_id = $1 AND mode = $2
-        RETURNING next_seq - 1
-        "#,
-    )
-    .bind(entry.community_id)
-    .bind(entry.mode)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO changes (
-            community_id, mode, seq, entity_kind, entity_id, op, entity_version,
-            scope_area_id, scope_operation_id, scope_site_id
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        "#,
-    )
-    .bind(entry.community_id)
-    .bind(entry.mode)
-    .bind(seq)
-    .bind(entry.entity_kind)
-    .bind(entry.entity_id)
-    .bind(entry.op)
-    .bind(entry.entity_version)
-    .bind(entry.scope_area_id)
-    .bind(entry.scope_operation_id)
-    .bind(entry.scope_site_id)
-    .execute(&mut **tx)
-    .await?;
+    let seq = sqlx::query_scalar("SELECT jaga_append_change($1, $2, $3, $4, $5, $6, $7, $8, $9)")
+        .bind(entry.community_id)
+        .bind(entry.mode)
+        .bind(entry.entity_kind)
+        .bind(entry.entity_id)
+        .bind(entry.op)
+        .bind(entry.entity_version)
+        .bind(entry.scope_area_id)
+        .bind(entry.scope_operation_id)
+        .bind(entry.scope_site_id)
+        .fetch_one(&mut **tx)
+        .await?;
 
     Ok(seq)
 }

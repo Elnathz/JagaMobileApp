@@ -5,7 +5,9 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../governance/governance_screen.dart';
 import '../inbox/inbox_screen.dart';
+import '../qr/qr_relay_screen.dart';
 import '../recovery/recovery_lifecycle_screen.dart';
 import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
@@ -379,6 +381,27 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
                 },
                 icon: const Icon(Icons.assignment_turned_in_outlined, size: 18),
                 label: const Text('Kasus & fase pemulihan'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('volunteer-open-governance-button'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      GovernanceScreen(
+                        controller: controller,
+                        initialSection: controller.canMatchVisitors
+                            ? GovernanceSection.reconciliation
+                            : GovernanceSection.contingency,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.assignment_late_outlined, size: 18),
+                label: const Text('Tamu, tindak lanjut & darurat'),
               ),
             ],
           ),
@@ -774,78 +797,6 @@ class _QrOfflineTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.jaga;
-    final tt = Theme.of(context).textTheme;
-
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-        children: [
-          if (controller.isFixtureMode) ...[
-            const JagaSimulationBanner(compact: true),
-            const SizedBox(height: 12),
-          ],
-          if (controller.isDrillMode) ...[
-            const JagaDrillBanner(compact: true),
-            const SizedBox(height: 12),
-          ],
-          if (controller.isPrivateScopeLocked) ...[
-            JagaPrivateScopeLockedBanner(
-              leaseStatus: controller.session.leaseStatus,
-              onReverify: () => controller.refreshBootstrap(),
-            ),
-            const SizedBox(height: 12),
-          ],
-          Text('Ekspor QR Offline', style: tt.headlineMedium),
-          const SizedBox(height: 6),
-          Text(
-            'Gunakan estafet QR hanya saat internet terputus. Ekspor tidak menghapus antrean sebelum server mengirim tanda terima.',
-            style: tt.bodyMedium,
-          ),
-          const SizedBox(height: 16),
-          JagaSectionCard(
-            child: Column(
-              children: [
-                Container(
-                  width: 180,
-                  height: 180,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: c.surfaceSecondary,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: c.borderControl),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.qr_code_2, size: 72, color: c.primary),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Pratinjau QR bertanda tangan',
-                        style: tt.bodySmall,
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                JagaStatusDot(
-                  label:
-                      '${controller.pendingCount} catatan lokal siap diestafetkan',
-                  color: c.warningText,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'QR nyata dibentuk dari payload Ed25519 tanpa data medis maupun NIK warga.',
-                  style: tt.bodySmall,
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
+    return QrRelayPanel(controller: controller);
   }
 }

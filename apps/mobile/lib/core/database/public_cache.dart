@@ -24,11 +24,14 @@ class PublicCache {
   ///
   /// Rows outside [dataMode] are dropped by the same transaction, so switching
   /// fixture <-> live invalidates the old snapshot instead of blending it.
-  Future<void> replaceSnapshot({
+  /// Returns false without changing the cache if [canCommit] becomes false; if
+  /// that happens during the write, the transaction is rolled back.
+  Future<bool> replaceSnapshot({
     required List<VolcanoView> volcanoes,
     required List<ReportVersionView> reports,
     required DataMode dataMode,
     required DateTime cachedAtUtc,
+    bool Function()? canCommit,
   }) async {
     for (final volcano in volcanoes) {
       _requireMode(volcano.dataMode, dataMode, 'volcano ${volcano.id}');
@@ -47,56 +50,70 @@ class PublicCache {
       _requireMode(report.dataMode, dataMode, 'report ${report.id}');
     }
     final cached = cachedAtUtc.toUtc();
+    if (canCommit != null && !canCommit()) return false;
 
-    await _db.transaction(() async {
-      await _db.delete(_db.publicVolcanoes).go();
-      await _db.delete(_db.publicReports).go();
-      await _db.delete(_db.publicGuides).go();
-      await (_db.delete(
-        _db.publicSites,
-      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+    try {
+      return await _db.transaction(() async {
+        if (canCommit != null && !canCommit()) {
+          throw const _SnapshotWriteCancelled();
+        }
+        await _db.delete(_db.publicVolcanoes).go();
+        await _db.delete(_db.publicReports).go();
+        await (_db.delete(
+          _db.publicGuides,
+        )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+        await (_db.delete(
+          _db.publicSites,
+        )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
 
-      for (final volcano in volcanoes) {
-        await _db
-            .into(_db.publicVolcanoes)
-            .insertOnConflictUpdate(
-              PublicVolcanoesCompanion.insert(
-                id: volcano.id,
-                sourceKey: volcano.sourceKey,
-                name: volcano.name,
-                dataMode: volcano.dataMode.wireName,
-                coordsVerified: Value(volcano.coordsVerified),
-                latitude: Value(volcano.latitude),
-                longitude: Value(volcano.longitude),
-                latestLevelRaw: Value(volcano.latestLevelRaw),
-                cachedAtUtc: cached,
-              ),
-            );
-      }
-      for (final report in reports) {
-        await _db
-            .into(_db.publicReports)
-            .insertOnConflictUpdate(
-              PublicReportsCompanion.insert(
-                id: report.id,
-                volcanoId: report.volcanoId,
-                volcanoName: report.volcanoName,
-                versionSeq: report.versionSeq,
-                sourceLabel: report.sourceLabel,
-                freshness: report.freshness.name,
-                isCurrent: Value(report.isCurrent),
-                dataMode: report.dataMode.wireName,
-                title: Value(report.title),
-                levelRaw: Value(report.levelRaw),
-                recommendationRaw: Value(report.recommendationRaw),
-                issuedAtUtc: Value(report.issuedAtUtc?.toUtc()),
-                updatedAtUtc: Value(report.updatedAtUtc?.toUtc()),
-                fetchedAtUtc: Value(report.fetchedAtUtc?.toUtc()),
-                officialUrl: Value(report.officialUrl),
-              ),
-            );
-      }
-    });
+        for (final volcano in volcanoes) {
+          await _db
+              .into(_db.publicVolcanoes)
+              .insertOnConflictUpdate(
+                PublicVolcanoesCompanion.insert(
+                  id: volcano.id,
+                  sourceKey: volcano.sourceKey,
+                  name: volcano.name,
+                  dataMode: volcano.dataMode.wireName,
+                  coordsVerified: Value(volcano.coordsVerified),
+                  latitude: Value(volcano.latitude),
+                  longitude: Value(volcano.longitude),
+                  latestLevelRaw: Value(volcano.latestLevelRaw),
+                  cachedAtUtc: cached,
+                ),
+              );
+        }
+        for (final report in reports) {
+          await _db
+              .into(_db.publicReports)
+              .insertOnConflictUpdate(
+                PublicReportsCompanion.insert(
+                  id: report.id,
+                  volcanoId: report.volcanoId,
+                  volcanoName: report.volcanoName,
+                  versionSeq: report.versionSeq,
+                  sourceLabel: report.sourceLabel,
+                  freshness: report.freshness.name,
+                  isCurrent: Value(report.isCurrent),
+                  dataMode: report.dataMode.wireName,
+                  title: Value(report.title),
+                  levelRaw: Value(report.levelRaw),
+                  recommendationRaw: Value(report.recommendationRaw),
+                  issuedAtUtc: Value(report.issuedAtUtc?.toUtc()),
+                  updatedAtUtc: Value(report.updatedAtUtc?.toUtc()),
+                  fetchedAtUtc: Value(report.fetchedAtUtc?.toUtc()),
+                  officialUrl: Value(report.officialUrl),
+                ),
+              );
+        }
+        if (canCommit != null && !canCommit()) {
+          throw const _SnapshotWriteCancelled();
+        }
+        return true;
+      });
+    } on _SnapshotWriteCancelled {
+      return false;
+    }
   }
 
   /// Replaces the public site snapshot atomically. Site records require a
@@ -159,6 +176,64 @@ class PublicCache {
     return query.watch().map(
       (rows) =>
           rows.map(_toSiteView).whereType<SiteView>().toList(growable: false),
+    );
+  }
+
+  /// Replaces the public preparedness guides snapshot atomically within [dataMode].
+  Future<void> replaceGuidesSnapshot({
+    required List<GuideItemView> guides,
+    required DataMode dataMode,
+  }) async {
+    for (final guide in guides) {
+      _requireMode(guide.dataMode, dataMode, 'guide ${guide.id}');
+      if (guide.sourceLabel.trim().isEmpty) {
+        throw AppFailure.validation(
+          code: 'GUIDE_SOURCE_REQUIRED',
+          userMessage: 'Sumber verifikasi panduan belum tersedia.',
+        );
+      }
+    }
+
+    await _db.transaction(() async {
+      await _db.delete(_db.publicGuides).go();
+      await (_db.delete(
+        _db.publicVolcanoes,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+      await (_db.delete(
+        _db.publicReports,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+      await (_db.delete(
+        _db.publicSites,
+      )..where((t) => t.dataMode.isNotValue(dataMode.wireName))).go();
+
+      for (final guide in guides) {
+        await _db
+            .into(_db.publicGuides)
+            .insertOnConflictUpdate(
+              PublicGuidesCompanion.insert(
+                id: guide.id,
+                title: guide.title,
+                summary: guide.summary,
+                body: guide.body,
+                sourceLabel: guide.sourceLabel,
+                verifiedAtUtc: guide.verifiedAtUtc.toUtc(),
+                dataMode: guide.dataMode.wireName,
+                publicContactPhone: Value(guide.publicContactPhone),
+              ),
+            );
+      }
+    });
+  }
+
+  Stream<List<GuideItemView>> watchGuides({required DataMode dataMode}) {
+    final query = _db.select(_db.publicGuides)
+      ..where((t) => t.dataMode.equals(dataMode.wireName))
+      ..orderBy([(t) => OrderingTerm.asc(t.title)]);
+    return query.watch().map(
+      (rows) => rows
+          .map(_toGuideView)
+          .whereType<GuideItemView>()
+          .toList(growable: false),
     );
   }
 
@@ -298,6 +373,21 @@ class PublicCache {
     );
   }
 
+  GuideItemView? _toGuideView(PublicGuide row) {
+    final mode = _dataModeOrNull(row.dataMode);
+    if (mode == null || row.sourceLabel.trim().isEmpty) return null;
+    return GuideItemView(
+      id: row.id,
+      title: row.title,
+      summary: row.summary,
+      body: row.body,
+      sourceLabel: row.sourceLabel,
+      verifiedAtUtc: row.verifiedAtUtc.toUtc(),
+      dataMode: mode,
+      publicContactPhone: row.publicContactPhone,
+    );
+  }
+
   SiteView? _toSiteView(PublicSite row) {
     final mode = _dataModeOrNull(row.dataMode);
     final kind = _siteKindOrNull(row.kind);
@@ -395,4 +485,8 @@ class PublicCache {
         return FreshnessState.unavailable;
     }
   }
+}
+
+class _SnapshotWriteCancelled implements Exception {
+  const _SnapshotWriteCancelled();
 }
