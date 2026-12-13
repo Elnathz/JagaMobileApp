@@ -129,6 +129,12 @@ class AppController extends ChangeNotifier {
   final List<RoadReportView> _roadReportDrafts = <RoadReportView>[];
   String? _loadedRoadDraftNamespace;
   int _roadDraftLoadEpoch = 0;
+  CorridorRouteView? _activeRoute;
+  bool _routeInvalidated = false;
+  bool _isCalculatingRoute = false;
+  String? _lastRouteStartNodeId;
+  String? _lastRouteDestinationSiteId;
+  RoadTravelProfile _lastRouteProfile = RoadTravelProfile.walk;
   bool _disposed = false;
   StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
   StreamSubscription<List<RoadReportView>>? _roadReportsSub;
@@ -191,6 +197,16 @@ class AppController extends ChangeNotifier {
   bool get supportsRoadReports => repository.supportsRoadReports;
   RoadGraphSnapshotView? get roadGraph => _roadGraph;
   List<RoadReportView> get roadReports => _roadReports;
+  CorridorRouteView? get activeRoute => _activeRoute;
+  bool get routeInvalidated => _routeInvalidated;
+  bool get isCalculatingRoute => _isCalculatingRoute;
+  bool get hasDisplayableRoute {
+    final route = _activeRoute;
+    final graph = _roadGraph;
+    if (route == null || graph == null || _routeInvalidated) return false;
+    return route.canDisplayPolylineFor(graph);
+  }
+
   String? get lastFailureCode => _lastFailureCode;
 
   String? get _validatedRoadDraftNamespace {
@@ -431,11 +447,18 @@ class AppController extends ChangeNotifier {
     final targetMode = activeAppMode;
     if (_boundRoadMode == targetMode) return;
     _boundRoadMode = targetMode;
+    _activeRoute = null;
+    _routeInvalidated = false;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
     _roadGraphSub = repository.watchRoadGraph(targetMode).listen((value) {
       if (_boundRoadMode == targetMode) {
         _roadGraph = value;
+        final route = _activeRoute;
+        if (route != null &&
+            (value == null || !route.canDisplayPolylineFor(value))) {
+          _routeInvalidated = true;
+        }
         notifyListeners();
       }
     });
@@ -516,6 +539,8 @@ class AppController extends ChangeNotifier {
           _lastSyncResult = null;
           _roadReportDrafts.clear();
           _loadedRoadDraftNamespace = null;
+          _activeRoute = null;
+          _routeInvalidated = false;
           _isBusy = false;
           notifyListeners();
           await _syncRoadDraftsForActiveNamespace(force: true);
@@ -606,6 +631,8 @@ class AppController extends ChangeNotifier {
           _roadDraftLoadEpoch++;
           _loadedRoadDraftNamespace = null;
           _roadReportDrafts.clear();
+          _activeRoute = null;
+          _routeInvalidated = false;
           return true;
         case AppError<void>(failure: final failure):
           _lastError = failure.userMessage;
@@ -2257,6 +2284,89 @@ class AppController extends ChangeNotifier {
       _isBusy = false;
       notifyListeners();
     }
+  }
+
+  /// WBS 3.18 / UI51–52, UI55: Calculates a directed corridor route along the
+  /// published authorized graph for [profile] without inventing GPS connectors.
+  Future<CorridorRouteView?> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+  }) async {
+    if (startNodeId.trim().isEmpty || destinationSiteId.trim().isEmpty) {
+      _lastError = 'Pilih titik awal dan posko tujuan koridor terlebih dahulu.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isCalculatingRoute = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    _lastRouteStartNodeId = startNodeId;
+    _lastRouteDestinationSiteId = destinationSiteId;
+    _lastRouteProfile = profile;
+    notifyListeners();
+    try {
+      final result = await repository.calculateCorridorRoute(
+        startNodeId: startNodeId,
+        destinationSiteId: destinationSiteId,
+        profile: profile,
+        mode: activeAppMode,
+      );
+      switch (result) {
+        case AppSuccess<CorridorRouteView>(data: final route):
+          _activeRoute = route;
+          if (route.status == CorridorRouteStatus.staleGraph ||
+              route.status == CorridorRouteStatus.destinationUnavailable) {
+            _routeInvalidated = true;
+          } else {
+            _routeInvalidated = false;
+          }
+          return route;
+        case AppError<CorridorRouteView>(failure: final failure):
+          if (_activeRoute != null) _routeInvalidated = true;
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (_activeRoute != null) _routeInvalidated = true;
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      if (_activeRoute != null) _routeInvalidated = true;
+      _lastError = 'Perhitungan rute koridor gagal diproses.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isCalculatingRoute = false;
+      notifyListeners();
+    }
+  }
+
+  Future<CorridorRouteView?> recomputeActiveRoute() {
+    final route = _activeRoute;
+    final startId = route?.startNodeId ?? _lastRouteStartNodeId;
+    final destId = route?.destinationSiteId ?? _lastRouteDestinationSiteId;
+    final profile = route?.profile ?? _lastRouteProfile;
+    if (startId == null || destId == null) {
+      _lastError = 'Belum ada asal dan tujuan rute untuk dihitung ulang.';
+      notifyListeners();
+      return Future<CorridorRouteView?>.value(null);
+    }
+    return calculateCorridorRoute(
+      startNodeId: startId,
+      destinationSiteId: destId,
+      profile: profile,
+    );
+  }
+
+  void clearActiveRoute() {
+    if (_activeRoute == null && !_routeInvalidated) return;
+    _activeRoute = null;
+    _routeInvalidated = false;
+    notifyListeners();
   }
 
   @override
