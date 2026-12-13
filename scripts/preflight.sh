@@ -92,7 +92,7 @@ jaga_pulih_snapshot() {
     for container in "${containers[@]}"; do
         [[ "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || jaga_die "invalid Pulih container name"
         state="$(docker inspect --type container \
-            --format '{{.Id}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' \
+            --format '{{.Id}} {{.State.Status}} {{if index .State "Health"}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' \
             "$container")" || jaga_die "cannot read Pulih container state"
         [[ "$state" =~ ^[a-f0-9]+[[:space:]]running[[:space:]](healthy|none)[[:space:]][0-9]+$ ]] ||
             jaga_die "Pulih serving container is unavailable or unhealthy: $container"
