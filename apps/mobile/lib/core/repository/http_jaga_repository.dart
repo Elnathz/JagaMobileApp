@@ -1984,6 +1984,58 @@ class HttpJagaRepository implements JagaRepository {
   );
 
   @override
+  bool get supportsRecoveryLifecycle => false;
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) =>
+      Stream<LifecyclePhaseView?>.value(null);
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
+      Stream<List<RecoveryCaseView>>.value(const <RecoveryCaseView>[]);
+
+  @override
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  ) => Stream<List<RecoveryCaseHistoryEntry>>.value(
+    const <RecoveryCaseHistoryEntry>[],
+  );
+
+  @override
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  }) => Stream<OperationEvaluationView?>.value(null);
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionPhaseCommand command,
+  ) async =>
+      AppError<LifecyclePhaseView>(_unavailable('Transisi fase bencana'));
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) async =>
+      AppError<RecoveryCaseView>(_unavailable('Pembuatan kasus pemulihan'));
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) async =>
+      AppError<RecoveryCaseView>(_unavailable('Tindak lanjut kasus pemulihan'));
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  }) async => AppError<OperationEvaluationView>(
+    _unavailable('Ringkasan evaluasi operasi'),
+  );
+
+  @override
   void setForeground(bool isForeground) =>
       _realtime.setForeground(isForeground);
 

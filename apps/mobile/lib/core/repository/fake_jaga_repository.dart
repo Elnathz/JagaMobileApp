@@ -125,6 +125,7 @@ class FakeJagaRepository implements JagaRepository {
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
   final _roadChangesCtrl = StreamController<void>.broadcast();
   final _handoverChangesCtrl = StreamController<void>.broadcast();
+  final _recoveryChangesCtrl = StreamController<void>.broadcast();
   final _governanceCtrl = StreamController<void>.broadcast();
 
   late List<VolcanoView> _volcanoes;
@@ -162,6 +163,18 @@ class FakeJagaRepository implements JagaRepository {
   final Map<String, ({String payloadHash, VerifyRoadReportResult data})>
   _roadVerifyReceipts =
       <String, ({String payloadHash, VerifyRoadReportResult data})>{};
+  final Map<AppMode, LifecyclePhaseView> _phasesByMode =
+      <AppMode, LifecyclePhaseView>{};
+  final Map<AppMode, List<RecoveryCaseView>> _recoveryCasesByMode =
+      <AppMode, List<RecoveryCaseView>>{};
+  final Map<AppMode, Map<String, List<RecoveryCaseHistoryEntry>>>
+  _recoveryHistoryByMode =
+      <AppMode, Map<String, List<RecoveryCaseHistoryEntry>>>{};
+  final Map<AppMode, List<OperationEvaluationView>> _evaluationsByMode =
+      <AppMode, List<OperationEvaluationView>>{};
+  final Map<String, ({String payloadHash, Object data})> _recoveryReceipts =
+      <String, ({String payloadHash, Object data})>{};
+  int _evaluationSeq = 0;
   final Map<String, AdminResult> _adminReceiptCache = <String, AdminResult>{};
   DateTime? _lastServerContactUtc;
 
@@ -517,6 +530,7 @@ class FakeJagaRepository implements JagaRepository {
     ];
 
     _seedRoadGraphs(now);
+    _seedRecoveryFixtures(now);
     // Operational shift handover sample; drill namespace starts isolated/empty.
     _handovers
       ..clear()
@@ -1035,6 +1049,7 @@ class FakeJagaRepository implements JagaRepository {
     );
     _roadChangesCtrl.add(null);
     _handoverChangesCtrl.add(null);
+    _recoveryChangesCtrl.add(null);
     _governanceCtrl.add(null);
   }
 
@@ -1810,6 +1825,8 @@ class FakeJagaRepository implements JagaRepository {
 
       late final AdminResult result;
       switch (command.action) {
+        case 'CLOSE_OPERATION':
+          result = _handleCloseOperationAdmin(command);
         case 'ASSIGN_TASK':
           result = _handleAssignTaskAdmin(command);
         case 'REASSIGN_TASK':
@@ -4134,6 +4151,1031 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  bool get supportsRecoveryLifecycle => true;
+
+  void _seedRecoveryFixtures(DateTime now) {
+    _phasesByMode
+      ..clear()
+      ..[AppMode.operational] = LifecyclePhaseView(
+        communityId: _communityId,
+        mode: AppMode.operational,
+        dataMode: DataMode.fixture,
+        phase: DisasterPhase.preparedness,
+        authorityRef: 'SK-BPBD-2026-04',
+        authoritySource: 'BPBD Kabupaten Sleman',
+        authorityIssuedAtUtc: now.subtract(const Duration(hours: 6)),
+        operationId: '10000000-0000-4000-8000-000000000401',
+        version: 1,
+        updatedAtUtc: now.subtract(const Duration(hours: 6)),
+        manualAuthorityOnly: true,
+      )
+      ..[AppMode.drill] = const LifecyclePhaseView(
+        communityId: _communityId,
+        mode: AppMode.drill,
+        dataMode: DataMode.fixture,
+        phase: DisasterPhase.preparedness,
+        version: 0,
+        manualAuthorityOnly: true,
+      );
+
+    final rt2Case = RecoveryCaseView(
+      caseId: '10000000-0000-4000-8000-000000000c01',
+      mode: AppMode.operational,
+      dataMode: DataMode.fixture,
+      sourceOperationId: '10000000-0000-4000-8000-000000000401',
+      originalHelpId: '10000000-0000-4000-8000-000000000702',
+      subjectKind: 'household',
+      subjectRef: _wargaOwnHouseholdId,
+      subjectLabel: 'Keluarga RT 02',
+      areaId: _rt2AreaId,
+      category: 'information_access',
+      status: RecoveryCaseStatus.open,
+      assigneeMembershipId: _relawanMembershipId,
+      assigneeRef: 'Relawan Lapangan RT 02',
+      assigneeLabel: 'Relawan Lapangan RT 02',
+      nextReviewAtUtc: now.add(const Duration(days: 1)),
+      version: 1,
+      createdAtUtc: now.subtract(const Duration(hours: 3)),
+      updatedAtUtc: now.subtract(const Duration(hours: 3)),
+    );
+    final rt1Case = RecoveryCaseView(
+      caseId: '10000000-0000-4000-8000-000000000c02',
+      mode: AppMode.operational,
+      dataMode: DataMode.fixture,
+      sourceOperationId: '10000000-0000-4000-8000-000000000401',
+      originalHelpId: '10000000-0000-4000-8000-000000000701',
+      subjectKind: 'resident',
+      subjectRef: '10000000-0000-4000-8000-000000000602',
+      subjectLabel: _fixtureNames[1],
+      areaId: _rt1AreaId,
+      category: 'mobility',
+      status: RecoveryCaseStatus.inProgress,
+      assigneeLabel: 'Belum ditugaskan',
+      nextReviewAtUtc: now.add(const Duration(days: 2)),
+      version: 1,
+      createdAtUtc: now.subtract(const Duration(hours: 4)),
+      updatedAtUtc: now.subtract(const Duration(hours: 2)),
+    );
+
+    _recoveryCasesByMode
+      ..clear()
+      ..[AppMode.operational] = <RecoveryCaseView>[rt2Case, rt1Case]
+      ..[AppMode.drill] = <RecoveryCaseView>[];
+
+    _recoveryHistoryByMode
+      ..clear()
+      ..[AppMode.operational] = <String, List<RecoveryCaseHistoryEntry>>{
+        rt2Case.caseId: <RecoveryCaseHistoryEntry>[
+          RecoveryCaseHistoryEntry(
+            id: '10000000-0000-4000-8000-000000000d01',
+            caseId: rt2Case.caseId,
+            action: 'CREATE',
+            oldStatus: null,
+            newStatus: RecoveryCaseStatus.open,
+            oldVersion: null,
+            newVersion: 1,
+            reason:
+                'Pembukaan tindak lanjut akses informasi dari permintaan bantuan.',
+            actorLabel: 'Koordinator Desa',
+            createdAtUtc: now.subtract(const Duration(hours: 3)),
+          ),
+        ],
+        rt1Case.caseId: <RecoveryCaseHistoryEntry>[
+          RecoveryCaseHistoryEntry(
+            id: '10000000-0000-4000-8000-000000000d02',
+            caseId: rt1Case.caseId,
+            action: 'CREATE',
+            oldStatus: null,
+            newStatus: RecoveryCaseStatus.open,
+            oldVersion: null,
+            newVersion: 1,
+            reason: 'Tindak lanjut mobilitas warga RT 01.',
+            actorLabel: 'Koordinator Desa',
+            createdAtUtc: now.subtract(const Duration(hours: 4)),
+          ),
+          RecoveryCaseHistoryEntry(
+            id: '10000000-0000-4000-8000-000000000d03',
+            caseId: rt1Case.caseId,
+            action: 'PROGRESS',
+            oldStatus: RecoveryCaseStatus.open,
+            newStatus: RecoveryCaseStatus.inProgress,
+            oldVersion: 1,
+            newVersion: 2,
+            reason: 'Relawan menjadwalkan penjemputan lanjutan.',
+            actorLabel: 'Koordinator RT 01',
+            createdAtUtc: now.subtract(const Duration(hours: 2)),
+          ),
+        ],
+      }
+      ..[AppMode.drill] = <String, List<RecoveryCaseHistoryEntry>>{};
+
+    _evaluationsByMode
+      ..clear()
+      ..[AppMode.operational] = <OperationEvaluationView>[]
+      ..[AppMode.drill] = <OperationEvaluationView>[];
+  }
+
+  AdminResult _handleCloseOperationAdmin(AdminCommand command) {
+    final op = _activeOperation;
+    if (op == null) {
+      throw AppFailure.validation(
+        code: 'NO_ACTIVE_OPERATION',
+        userMessage: 'Tidak ada operasi aktif untuk ditutup.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        op.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi operasi telah berubah; muat ulang sebelum menutup.',
+      );
+    }
+    final nextVer = op.version + 1;
+    _activeOperation = OperationView(
+      id: op.id,
+      communityId: op.communityId,
+      mode: op.mode,
+      volcanoId: op.volcanoId,
+      authorityRef: op.authorityRef,
+      authoritySource: op.authoritySource,
+      status: 'CLOSED',
+      targetPersonCount: op.targetPersonCount,
+      verifiedCount: op.verifiedCount,
+      conflictCount: op.conflictCount,
+      version: nextVer,
+      issuedAtUtc: op.issuedAtUtc,
+    );
+
+    // Carry over unresolved help requests automatically on closure without
+    // modifying help request status or duplicating existing cases.
+    final now = DateTime.now().toUtc();
+    final modeCases = _recoveryCasesByMode.putIfAbsent(
+      op.mode,
+      () => <RecoveryCaseView>[],
+    );
+    final modeHist = _recoveryHistoryByMode.putIfAbsent(
+      op.mode,
+      () => <String, List<RecoveryCaseHistoryEntry>>{},
+    );
+    for (final req in _helpRequests) {
+      if (const {'RESOLVED', 'CANCELLED'}.contains(req.status)) continue;
+      if (modeCases.any((c) => c.originalHelpId == req.id)) continue;
+      final caseId = _uuid.v4();
+      final areaId = _areaIdForSubject(req.subjectKind, req.subjectId);
+      final subjectLabel = req.subjectKind == 'household'
+          ? _householdDisplayLabel(req.subjectId, areaId: areaId)
+          : req.subjectLabel;
+      modeCases.insert(
+        0,
+        RecoveryCaseView(
+          caseId: caseId,
+          mode: op.mode,
+          dataMode: _session.dataMode,
+          sourceOperationId: op.id,
+          originalHelpId: req.id,
+          subjectKind: req.subjectKind,
+          subjectRef: req.subjectId,
+          subjectLabel: subjectLabel,
+          areaId: areaId,
+          category: req.category,
+          status: RecoveryCaseStatus.open,
+          assigneeLabel: 'Belum ditugaskan',
+          version: 1,
+          createdAtUtc: now,
+          updatedAtUtc: now,
+        ),
+      );
+      modeHist[caseId] = <RecoveryCaseHistoryEntry>[
+        RecoveryCaseHistoryEntry(
+          id: _uuid.v4(),
+          caseId: caseId,
+          action: 'CARRYOVER',
+          oldStatus: null,
+          newStatus: RecoveryCaseStatus.open,
+          oldVersion: null,
+          newVersion: 1,
+          reason:
+              'Dibawa otomatis saat operasi ditutup agar kebutuhan warga tetap terpantau.',
+          actorLabel: 'Sistem Pemulihan',
+          createdAtUtc: now,
+        ),
+      ];
+    }
+
+    return AdminResult(
+      resourceId: op.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  String _householdDisplayLabel(String householdId, {String? areaId}) {
+    if (areaId == _rt1AreaId) return 'Keluarga RT 01';
+    if (areaId == _rt2AreaId) return 'Keluarga RT 02';
+    final hh = _households.where((h) => h.id == householdId).firstOrNull;
+    if (hh?.areaId == _rt1AreaId) return 'Keluarga RT 01';
+    if (hh?.areaId == _rt2AreaId) return 'Keluarga RT 02';
+    return 'Keluarga terdampak';
+  }
+
+  bool _canAccessRecoveryMode(AppMode mode) {
+    if (!_canReadPrivateScope) return false;
+    if (mode == AppMode.drill &&
+        _session.role != UserRole.koordinatorDesa &&
+        _session.role != UserRole.koordinatorRt &&
+        !_session.capabilities.contains('manage_recovery')) {
+      return false;
+    }
+    return true;
+  }
+
+  List<RecoveryCaseView> _scopedRecoveryCases(AppMode mode) {
+    if (!_canAccessRecoveryMode(mode)) return const <RecoveryCaseView>[];
+    final all = _recoveryCasesByMode[mode] ?? const <RecoveryCaseView>[];
+    Iterable<RecoveryCaseView> filtered;
+    switch (_session.role) {
+      case UserRole.warga:
+        final ownResidentIds = _residents
+            .where((r) => r.householdId == _wargaOwnHouseholdId)
+            .map((r) => r.id)
+            .toSet();
+        filtered = all.where(
+          (c) =>
+              (c.subjectKind == 'household' &&
+                  c.subjectRef == _wargaOwnHouseholdId) ||
+              (c.subjectKind == 'resident' &&
+                  ownResidentIds.contains(c.subjectRef)),
+        );
+      case UserRole.relawan:
+        filtered = all.where(
+          (c) =>
+              c.assigneeMembershipId == _session.membershipId ||
+              (_session.areaId != null && c.areaId == _session.areaId),
+        );
+      case UserRole.koordinatorRt:
+        filtered = all.where((c) => c.areaId == _session.areaId);
+      case UserRole.koordinatorDesa:
+      case UserRole.petugasPosko:
+        filtered = all;
+      case UserRole.guest:
+        return const <RecoveryCaseView>[];
+    }
+    return filtered
+        .map(
+          (c) => RecoveryCaseView(
+            caseId: c.caseId,
+            mode: c.mode,
+            dataMode: c.dataMode,
+            sourceOperationId: c.sourceOperationId,
+            originalHelpId: c.originalHelpId,
+            subjectKind: c.subjectKind,
+            subjectRef: c.subjectRef,
+            subjectLabel: c.subjectLabel,
+            areaId: c.areaId,
+            category: c.category,
+            status: c.status,
+            assigneeMembershipId: c.assigneeMembershipId,
+            assigneeRef: _session.role == UserRole.warga ? null : c.assigneeRef,
+            assigneeLabel: _session.role == UserRole.warga
+                ? (c.assigneeMembershipId != null ? 'Petugas ditugaskan' : null)
+                : c.assigneeLabel,
+            assignedToMe:
+                c.assigneeMembershipId != null &&
+                c.assigneeMembershipId == _session.membershipId,
+            nextReviewAtUtc: c.nextReviewAtUtc,
+            evidenceRef: c.evidenceRef,
+            version: c.version,
+            createdAtUtc: c.createdAtUtc,
+            updatedAtUtc: c.updatedAtUtc,
+            isLocalPending: c.isLocalPending,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode) async* {
+    LifecyclePhaseView? current() {
+      if (!_canReadPrivateScope) return null;
+      return _phasesByMode[mode];
+    }
+
+    yield current();
+    await for (final _ in _recoveryChangesCtrl.stream) {
+      yield current();
+    }
+  }
+
+  @override
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) async* {
+    yield _scopedRecoveryCases(mode);
+    await for (final _ in _recoveryChangesCtrl.stream) {
+      yield _scopedRecoveryCases(mode);
+    }
+  }
+
+  @override
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  ) async* {
+    List<RecoveryCaseHistoryEntry> current() {
+      final visible = _scopedRecoveryCases(mode);
+      if (!visible.any((c) => c.caseId == caseId)) {
+        return const <RecoveryCaseHistoryEntry>[];
+      }
+      final hist =
+          _recoveryHistoryByMode[mode]?[caseId] ??
+          const <RecoveryCaseHistoryEntry>[];
+      return List<RecoveryCaseHistoryEntry>.unmodifiable(hist.reversed);
+    }
+
+    yield current();
+    await for (final _ in _recoveryChangesCtrl.stream) {
+      yield current();
+    }
+  }
+
+  OperationEvaluationView? _buildOperationEvaluation(
+    AppMode mode, {
+    required bool externalView,
+    int? snapshotVersion,
+    String? notes,
+    DateTime? asOfUtc,
+  }) {
+    if (!_canAccessRecoveryMode(mode) || _session.role == UserRole.warga) {
+      return null;
+    }
+    final op = _activeOperation;
+    if (op == null) return null;
+
+    final isRtScoped = _session.role == UserRole.koordinatorRt;
+    final areaFilter = isRtScoped ? _session.areaId : null;
+    final scopedTargets = _residents
+        .where(
+          (r) =>
+              r.active &&
+              (areaFilter == null || r.areaId == areaFilter) &&
+              (_operationTargetResidentIds.contains(r.id) ||
+                  r.areaId == _rt1AreaId ||
+                  r.areaId == _rt2AreaId),
+        )
+        .toList(growable: false);
+
+    var verifiedShelter = 0;
+    var verifiedAssembly = 0;
+    var verifiedDeparted = 0;
+    var verifiedElsewhere = 0;
+    var verifiedCheckedOut = 0;
+    var verifiedReturned = 0;
+    var reportedUnverified = 0;
+    var unknownCount = 0;
+    var conflictCount = 0;
+    var unmetNeeds = 0;
+
+    for (final r in scopedTargets) {
+      if (r.needCodes.isNotEmpty) unmetNeeds++;
+      if (r.hasConflict) {
+        conflictCount++;
+        continue;
+      }
+      switch (r.whereabouts) {
+        case WhereaboutsStatus.verifiedShelter:
+          verifiedShelter++;
+        case WhereaboutsStatus.verifiedAssembly:
+          verifiedAssembly++;
+        case WhereaboutsStatus.verifiedDeparted:
+          verifiedDeparted++;
+        case WhereaboutsStatus.verifiedElsewhere:
+          verifiedElsewhere++;
+        case WhereaboutsStatus.verifiedCheckedOut:
+          verifiedCheckedOut++;
+        case WhereaboutsStatus.verifiedReturned:
+          verifiedReturned++;
+        case WhereaboutsStatus.reportedHome:
+        case WhereaboutsStatus.reportedElsewhere:
+        case WhereaboutsStatus.reportedInTransit:
+          reportedUnverified++;
+        case WhereaboutsStatus.unknown:
+          unknownCount++;
+      }
+    }
+
+    final openHelp = _helpRequests
+        .where(
+          (h) =>
+              !const {'RESOLVED', 'CANCELLED'}.contains(h.status) &&
+              (areaFilter == null ||
+                  _areaIdForSubject(h.subjectKind, h.subjectId) == areaFilter),
+        )
+        .length;
+
+    final cases = (_recoveryCasesByMode[mode] ?? const <RecoveryCaseView>[])
+        .where((c) => areaFilter == null || c.areaId == areaFilter)
+        .toList(growable: false);
+    final casesOpen = cases
+        .where(
+          (c) =>
+              c.status == RecoveryCaseStatus.open ||
+              c.status == RecoveryCaseStatus.inProgress ||
+              c.status == RecoveryCaseStatus.waitingVerification,
+        )
+        .length;
+    final casesResolved = cases
+        .where((c) => c.status == RecoveryCaseStatus.resolved)
+        .length;
+    final casesClosed = cases
+        .where((c) => c.status == RecoveryCaseStatus.closed)
+        .length;
+
+    var anySuppressed = false;
+    (int?, bool) suppressSmall(int raw) {
+      if (externalView && raw > 0 && raw < 5) {
+        return (null, true);
+      }
+      return (raw, false);
+    }
+
+    final areaBreakdown = <AreaEvaluationCellView>[];
+    for (final area in _areas) {
+      if (areaFilter != null && area.id != areaFilter) continue;
+      final areaResidents = scopedTargets
+          .where((r) => r.areaId == area.id)
+          .toList(growable: false);
+      final totalRaw = areaResidents.length;
+      final shelterRaw = areaResidents
+          .where(
+            (r) =>
+                !r.hasConflict &&
+                r.whereabouts == WhereaboutsStatus.verifiedShelter,
+          )
+          .length;
+      final otherRaw = areaResidents
+          .where(
+            (r) =>
+                !r.hasConflict &&
+                (r.whereabouts == WhereaboutsStatus.verifiedAssembly ||
+                    r.whereabouts == WhereaboutsStatus.verifiedDeparted ||
+                    r.whereabouts == WhereaboutsStatus.verifiedElsewhere ||
+                    r.whereabouts == WhereaboutsStatus.verifiedCheckedOut ||
+                    r.whereabouts == WhereaboutsStatus.verifiedReturned),
+          )
+          .length;
+      final unkRaw = areaResidents
+          .where(
+            (r) => !r.hasConflict && r.whereabouts == WhereaboutsStatus.unknown,
+          )
+          .length;
+
+      final (totalVal, s1) = suppressSmall(totalRaw);
+      final (shelterVal, s2) = suppressSmall(shelterRaw);
+      final (otherVal, s3) = suppressSmall(otherRaw);
+      final (unkVal, s4) = suppressSmall(unkRaw);
+      final cellSup = s1 || s2 || s3 || s4;
+      if (cellSup) anySuppressed = true;
+      areaBreakdown.add(
+        AreaEvaluationCellView(
+          areaLabel: area.name,
+          totalTargets: totalVal,
+          verifiedShelter: shelterVal,
+          verifiedOther: otherVal,
+          unknown: unkVal,
+          suppressed: cellSup,
+        ),
+      );
+    }
+
+    final storedList = _evaluationsByMode[mode];
+    final latestStored = storedList != null && storedList.isNotEmpty
+        ? storedList.last
+        : null;
+
+    return OperationEvaluationView(
+      operationId: op.id,
+      mode: mode,
+      dataMode: _session.dataMode,
+      operationStatus: op.status,
+      snapshotVersion: snapshotVersion ?? latestStored?.snapshotVersion,
+      smallCellSuppressed: anySuppressed,
+      externalView: externalView,
+      notes: notes ?? latestStored?.notes,
+      asOfUtc: asOfUtc ?? latestStored?.asOfUtc ?? DateTime.now().toUtc(),
+      initialTargetsCount: scopedTargets.length,
+      activeTargetsCount: scopedTargets.length,
+      verifiedShelter: verifiedShelter,
+      verifiedAssembly: verifiedAssembly,
+      verifiedDeparted: verifiedDeparted,
+      verifiedElsewhere: verifiedElsewhere,
+      verifiedCheckedOut: verifiedCheckedOut,
+      verifiedReturned: verifiedReturned,
+      reportedUnverified: reportedUnverified,
+      unknown: unknownCount,
+      conflicts: conflictCount,
+      unlistedVisitorsUnmatched: isRtScoped ? null : 1,
+      unmetNeedsOpen: unmetNeeds,
+      helpRequestsOpen: openHelp,
+      recoveryCasesOpen: casesOpen,
+      recoveryCasesResolved: casesResolved,
+      recoveryCasesClosed: casesClosed,
+      areaBreakdown: List<AreaEvaluationCellView>.unmodifiable(areaBreakdown),
+      disclaimer:
+          'Ringkasan dihitung dari data otoritatif; bukan klaim keselamatan.',
+    );
+  }
+
+  @override
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  }) async* {
+    yield _buildOperationEvaluation(mode, externalView: externalView);
+    await for (final _ in _recoveryChangesCtrl.stream) {
+      yield _buildOperationEvaluation(mode, externalView: externalView);
+    }
+  }
+
+  @override
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionPhaseCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (_session.role != UserRole.koordinatorDesa || _session.areaId != null) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya Koordinator Desa yang dapat mengganti fase bencana komunitas.',
+      );
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Perubahan fase bencana memerlukan koneksi internet.',
+      );
+    }
+    final cleanRef = command.authorityRef.trim();
+    final cleanSource = command.authoritySource.trim();
+    final cleanReason = command.reason.trim();
+    if (cleanRef.isEmpty || cleanRef.length > 128) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Nomor rujukan otoritas resmi wajib diisi (1-128 huruf).',
+      );
+    }
+    if (cleanSource.isEmpty || cleanSource.length > 120) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Lembaga penerbit rujukan wajib diisi (1-120 huruf).',
+      );
+    }
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Alasan peralihan fase wajib diisi (1-240 huruf).',
+      );
+    }
+
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'action': 'transition_phase',
+              'mode': command.mode.wireName,
+              'expected_version': command.expectedVersion,
+              'phase': command.phase.wireName,
+              'authority_ref': cleanRef,
+              'authority_source': cleanSource,
+              'reason': cleanReason,
+            }),
+          ),
+        )
+        .toString();
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:phase:${command.idempotencyKey}';
+    final cached = _recoveryReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) {
+        return cached.data as LifecyclePhaseView;
+      }
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage: 'Idempotency-Key transisi fase sudah terpakai.',
+      );
+    }
+
+    final current = _phasesByMode[command.mode];
+    final currentVersion = current?.version ?? 0;
+    if (currentVersion > 0 && command.expectedVersion != currentVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage:
+            'Versi fase bencana telah berubah; muat ulang sebelum mengirim ulang.',
+      );
+    }
+    if (currentVersion == 0 &&
+        command.expectedVersion != null &&
+        command.expectedVersion != 0) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Fase belum diinisialisasi; gunakan versi 0 atau kosong.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    final updated = LifecyclePhaseView(
+      communityId: _session.communityId ?? _communityId,
+      mode: command.mode,
+      dataMode: _session.dataMode,
+      phase: command.phase,
+      authorityRef: cleanRef,
+      authoritySource: cleanSource,
+      authorityIssuedAtUtc: command.authorityIssuedAtUtc.toUtc(),
+      operationId: command.operationId ?? _activeOperation?.id,
+      version: currentVersion + 1,
+      updatedAtUtc: now,
+      manualAuthorityOnly: true,
+    );
+    _phasesByMode[command.mode] = updated;
+    _recoveryReceipts[receiptKey] = (payloadHash: payloadHash, data: updated);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (_session.role != UserRole.koordinatorDesa &&
+        _session.role != UserRole.koordinatorRt &&
+        !_session.capabilities.contains('manage_recovery')) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya koordinator atau pemegang izin pemulihan yang dapat membuka kasus.',
+      );
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Pembukaan kasus pemulihan memerlukan koneksi internet.',
+      );
+    }
+    final cleanCategory = command.category.trim();
+    if (cleanCategory.isEmpty || cleanCategory.length > 64) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Kategori kasus pemulihan wajib diisi (1-64 huruf).',
+      );
+    }
+    if (!const {'household', 'resident'}.contains(command.subjectKind)) {
+      throw AppFailure.validation(
+        code: 'INVALID_SUBJECT',
+        userMessage: 'Subjek kasus harus warga atau keluarga.',
+      );
+    }
+    final areaId = _areaIdForSubject(command.subjectKind, command.subjectId);
+    if (_session.role == UserRole.koordinatorRt && areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang membuka kasus pemulihan di luar wilayah RT.',
+      );
+    }
+
+    final list = _recoveryCasesByMode.putIfAbsent(
+      command.mode,
+      () => <RecoveryCaseView>[],
+    );
+    if (command.originalHelpId != null) {
+      final existing = list
+          .where((c) => c.originalHelpId == command.originalHelpId)
+          .firstOrNull;
+      if (existing != null) return existing;
+    }
+
+    final now = DateTime.now().toUtc();
+    final caseId = _uuid.v4();
+    final label = command.subjectKind == 'household'
+        ? _householdDisplayLabel(command.subjectId, areaId: areaId)
+        : (_residents
+                  .where((r) => r.id == command.subjectId)
+                  .firstOrNull
+                  ?.displayName ??
+              'Warga terdampak');
+
+    final created = RecoveryCaseView(
+      caseId: caseId,
+      mode: command.mode,
+      dataMode: _session.dataMode,
+      sourceOperationId: command.sourceOperationId,
+      originalHelpId: command.originalHelpId,
+      subjectKind: command.subjectKind,
+      subjectRef: command.subjectId,
+      subjectLabel: label,
+      areaId: areaId,
+      category: cleanCategory,
+      status: RecoveryCaseStatus.open,
+      assigneeLabel: 'Belum ditugaskan',
+      nextReviewAtUtc: command.nextReviewAtUtc,
+      version: 1,
+      createdAtUtc: now,
+      updatedAtUtc: now,
+    );
+    list.insert(0, created);
+    final modeHist = _recoveryHistoryByMode.putIfAbsent(
+      command.mode,
+      () => <String, List<RecoveryCaseHistoryEntry>>{},
+    );
+    modeHist[caseId] = <RecoveryCaseHistoryEntry>[
+      RecoveryCaseHistoryEntry(
+        id: _uuid.v4(),
+        caseId: caseId,
+        action: 'CREATE',
+        oldStatus: null,
+        newStatus: RecoveryCaseStatus.open,
+        oldVersion: null,
+        newVersion: 1,
+        reason: command.reason?.trim().isNotEmpty == true
+            ? command.reason!.trim()
+            : 'Kasus tindak lanjut dibuka untuk pemantauan pascaoperasi.',
+        actorLabel: _session.role == UserRole.koordinatorDesa
+            ? 'Koordinator Desa'
+            : 'Koordinator RT',
+        createdAtUtc: now,
+      ),
+    ];
+    _lastServerContactUtc = now;
+    _emitAll();
+    return created;
+  });
+
+  @override
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (_session.role == UserRole.warga) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage: 'Warga tidak berwenang mengubah status kasus pemulihan.',
+      );
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Tindak lanjut kasus pemulihan memerlukan koneksi internet.',
+      );
+    }
+    final cleanReason = command.reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Alasan tindakan wajib diisi (1-240 huruf).',
+      );
+    }
+    final cleanEvidence = command.evidenceRef?.trim();
+    if (cleanEvidence != null &&
+        cleanEvidence.isNotEmpty &&
+        (!_uuidRegex.hasMatch(cleanEvidence) ||
+            cleanEvidence != cleanEvidence.toLowerCase())) {
+      throw AppFailure.validation(
+        code: 'INVALID_EVIDENCE_REF',
+        userMessage:
+            'Rujukan bukti harus berupa kode UUID lowercase tanpa data pribadi.',
+      );
+    }
+    if (command.action == RecoveryCaseAction.resolve &&
+        (cleanEvidence == null || cleanEvidence.isEmpty)) {
+      throw AppFailure.validation(
+        code: 'EVIDENCE_REQUIRED',
+        userMessage:
+            'Rujukan bukti wajib dicantumkan untuk menyelesaikan kasus.',
+      );
+    }
+
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'action': command.action.wireName,
+              'case_id': command.caseId,
+              'expected_version': command.expectedVersion,
+              'assignee': command.assigneeMembershipId,
+              'reason': cleanReason,
+              'evidence_ref': cleanEvidence,
+            }),
+          ),
+        )
+        .toString();
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:case:${command.idempotencyKey}';
+    final cached = _recoveryReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) {
+        return cached.data as RecoveryCaseView;
+      }
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage: 'Idempotency-Key aksi kasus sudah terpakai.',
+      );
+    }
+
+    final cases = _recoveryCasesByMode[command.mode];
+    if (cases == null) throw AppFailure.notFound();
+    final idx = cases.indexWhere((c) => c.caseId == command.caseId);
+    if (idx == -1) throw AppFailure.notFound();
+    final current = cases[idx];
+
+    if (_session.role == UserRole.koordinatorRt &&
+        current.areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Kasus pemulihan berada di luar wilayah RT Anda.',
+      );
+    }
+    final isAssignee = current.assigneeMembershipId == _session.membershipId;
+    final isCoordinatorOrRecovery =
+        _session.role == UserRole.koordinatorDesa ||
+        _session.role == UserRole.koordinatorRt ||
+        _session.capabilities.contains('manage_recovery');
+    final allowed = switch (command.action) {
+      RecoveryCaseAction.start || RecoveryCaseAction.submitVerification =>
+        isCoordinatorOrRecovery || isAssignee,
+      RecoveryCaseAction.assign ||
+      RecoveryCaseAction.resolve ||
+      RecoveryCaseAction.close ||
+      RecoveryCaseAction.reopen =>
+        isCoordinatorOrRecovery && _session.role != UserRole.relawan,
+    };
+    if (!allowed) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Tidak berwenang melakukan tindakan ini pada kasus pemulihan.',
+      );
+    }
+    if (current.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage:
+            'Versi kasus pemulihan berubah; muat ulang sebelum mengirim aksi.',
+      );
+    }
+
+    late final RecoveryCaseStatus nextStatus;
+    late final String historyAction;
+    var nextAssigneeId = current.assigneeMembershipId;
+    var nextAssigneeLabel = current.assigneeLabel;
+
+    switch (command.action) {
+      case RecoveryCaseAction.assign:
+        if (current.status != RecoveryCaseStatus.open &&
+            current.status != RecoveryCaseStatus.inProgress) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'INVALID_CASE_STATE',
+            userMessage:
+                'Penugasan petugas hanya untuk kasus terbuka atau berjalan.',
+          );
+        }
+        final targetId = command.assigneeMembershipId?.trim() ?? '';
+        if (targetId.isEmpty) {
+          throw AppFailure.validation(
+            code: 'ASSIGNEE_REQUIRED',
+            userMessage: 'Pilih petugas untuk ditugaskan terlebih dahulu.',
+          );
+        }
+        nextAssigneeId = targetId;
+        nextAssigneeLabel =
+            volunteerCandidates()
+                .where((v) => v.membershipId == targetId)
+                .firstOrNull
+                ?.displayLabel ??
+            'Petugas Lapangan';
+        nextStatus = current.status;
+        historyAction = 'ASSIGN';
+      case RecoveryCaseAction.start:
+        if (current.status != RecoveryCaseStatus.open) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Hanya kasus terbuka yang dapat dimulai.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.inProgress;
+        historyAction = 'PROGRESS';
+      case RecoveryCaseAction.submitVerification:
+        if (current.status != RecoveryCaseStatus.open &&
+            current.status != RecoveryCaseStatus.inProgress) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Kasus ini belum siap diajukan untuk verifikasi.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.waitingVerification;
+        historyAction = 'SUBMIT_VERIFICATION';
+      case RecoveryCaseAction.resolve:
+        if (current.status == RecoveryCaseStatus.resolved ||
+            current.status == RecoveryCaseStatus.closed) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Kasus sudah diselesaikan atau ditutup.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.resolved;
+        historyAction = 'RESOLVE';
+      case RecoveryCaseAction.close:
+        if (current.status == RecoveryCaseStatus.closed) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Kasus pemulihan sudah ditutup.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.closed;
+        historyAction = 'CLOSE';
+      case RecoveryCaseAction.reopen:
+        if (current.status != RecoveryCaseStatus.resolved &&
+            current.status != RecoveryCaseStatus.closed) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'INVALID_CASE_STATE',
+            userMessage:
+                'Hanya kasus selesai atau ditutup yang dapat dibuka ulang.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.open;
+        historyAction = 'REOPEN';
+    }
+
+    final now = DateTime.now().toUtc();
+    final nextVer = current.version + 1;
+    final updated = RecoveryCaseView(
+      caseId: current.caseId,
+      mode: current.mode,
+      dataMode: current.dataMode,
+      sourceOperationId: current.sourceOperationId,
+      originalHelpId: current.originalHelpId,
+      subjectKind: current.subjectKind,
+      subjectRef: current.subjectRef,
+      subjectLabel: current.subjectLabel,
+      areaId: current.areaId,
+      category: current.category,
+      status: nextStatus,
+      assigneeMembershipId: nextAssigneeId,
+      assigneeRef: nextAssigneeLabel,
+      assigneeLabel: nextAssigneeLabel,
+      assignedToMe:
+          nextAssigneeId != null && nextAssigneeId == _session.membershipId,
+      nextReviewAtUtc: command.nextReviewAtUtc ?? current.nextReviewAtUtc,
+      evidenceRef: cleanEvidence?.isNotEmpty == true
+          ? cleanEvidence
+          : current.evidenceRef,
+      version: nextVer,
+      createdAtUtc: current.createdAtUtc,
+      updatedAtUtc: now,
+    );
+    cases[idx] = updated;
+    final hist = _recoveryHistoryByMode
+        .putIfAbsent(
+          command.mode,
+          () => <String, List<RecoveryCaseHistoryEntry>>{},
+        )
+        .putIfAbsent(current.caseId, () => <RecoveryCaseHistoryEntry>[]);
+    hist.add(
+      RecoveryCaseHistoryEntry(
+        id: _uuid.v4(),
+        caseId: current.caseId,
+        action: historyAction,
+        oldStatus: current.status,
+        newStatus: nextStatus,
+        oldVersion: current.version,
+        newVersion: nextVer,
+        reason: cleanReason,
+        evidenceRef: cleanEvidence?.isNotEmpty == true ? cleanEvidence : null,
+        actorLabel: switch (_session.role) {
+          UserRole.koordinatorDesa => 'Koordinator Desa',
+          UserRole.koordinatorRt => 'Koordinator RT',
+          UserRole.relawan => 'Relawan Lapangan',
+          UserRole.petugasPosko => 'Petugas Posko',
+          _ => 'Petugas',
+        },
+        createdAtUtc: now,
+      ),
+    );
+    _recoveryReceipts[receiptKey] = (payloadHash: payloadHash, data: updated);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
   bool get supportsGovernance => true;
 
   bool get _canReadGovernance =>
@@ -4219,6 +5261,52 @@ class FakeJagaRepository implements JagaRepository {
     _lastServerContactUtc = now;
     _emitAll();
     return updated;
+  });
+
+  @override
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  }) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (_session.role != UserRole.koordinatorDesa &&
+        !_session.capabilities.contains('manage_operation') &&
+        !_session.capabilities.contains('manage_recovery')) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya koordinator desa atau pemegang izin evaluasi yang dapat menyimpan snapshot.',
+      );
+    }
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Penyimpanan snapshot evaluasi memerlukan koneksi internet.',
+      );
+    }
+    final cleanNotes = notes?.trim();
+    if (cleanNotes != null && cleanNotes.length > 500) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Catatan evaluasi maksimal 500 karakter.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    _evaluationSeq++;
+    final snapshot = _buildOperationEvaluation(
+      mode,
+      externalView: externalView,
+      snapshotVersion: _evaluationSeq,
+      notes: cleanNotes?.isEmpty == true ? null : cleanNotes,
+      asOfUtc: now,
+    );
+    if (snapshot == null) throw AppFailure.notFound();
+    _evaluationsByMode
+        .putIfAbsent(mode, () => <OperationEvaluationView>[])
+        .add(snapshot);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return snapshot;
   });
 
   @override
@@ -4382,6 +5470,7 @@ class FakeJagaRepository implements JagaRepository {
 
   @override
   void dispose() {
+    _recoveryChangesCtrl.close();
     _handoverChangesCtrl.close();
     _governanceCtrl.close();
     _sessionCtrl.close();
