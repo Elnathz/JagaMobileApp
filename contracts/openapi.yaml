@@ -1619,6 +1619,111 @@ paths:
           $ref: "#/components/responses/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/roster/import/preview:
+    post:
+      summary: Preview CSV roster import with per-row validation (coordinator only, operational mode)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv_content]
+              properties:
+                csv_content:
+                  type: string
+                mode:
+                  type: string
+                  enum: [operational]
+                  default: operational
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/roster/import/commit:
+    post:
+      summary: Atomically commit validated CSV roster import (coordinator only, operational mode, optional Idempotency-Key)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv_content]
+              properties:
+                csv_content:
+                  type: string
+                mode:
+                  type: string
+                  enum: [operational]
+                  default: operational
+      responses:
+        "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "413":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/reports/aggregate/export:
+    get:
+      summary: Export aggregate operational roster report with small-cell suppression (coordinator only, JSON or CSV)
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [operational]
+            default: operational
+        - name: min_cell_size
+          in: query
+          schema:
+            type: integer
+            minimum: 5
+            default: 5
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+      responses:
+        "200":
+          description: Aggregate export in JSON envelope or text/csv
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+            text/csv:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorEnvelope"
+        "422":
+          $ref: "#/components/responses/ErrorEnvelope"
 components:
   securitySchemes:
     bearerAuth:
