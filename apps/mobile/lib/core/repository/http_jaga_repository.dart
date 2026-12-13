@@ -1335,6 +1335,7 @@ class HttpJagaRepository implements JagaRepository {
     String? cycleId,
     String? reportVersionId,
     String? operationId,
+    String? journalId,
     int? expectedVersion,
   }) => guardIo(() async {
     final revision = _sessionRevision;
@@ -1347,7 +1348,10 @@ class HttpJagaRepository implements JagaRepository {
             'Data untuk mencatat tindakan belum lengkap atau tidak valid.',
       );
     }
-    if (subjectKind == SubjectKind.task && session.role == UserRole.warga) {
+    if ((subjectKind == SubjectKind.task ||
+            subjectKind == SubjectKind.visitor ||
+            type == Jaga2EventType.contingencyObserved) &&
+        session.role == UserRole.warga) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     final receipt = await _outbox.enqueue(
@@ -1361,6 +1365,7 @@ class HttpJagaRepository implements JagaRepository {
       cycleId: cycleId,
       reportVersionId: reportVersionId,
       operationId: operationId,
+      journalId: journalId,
       expectedVersion: expectedVersion,
     );
     if (_isCurrent(revision)) {
@@ -1451,6 +1456,30 @@ class HttpJagaRepository implements JagaRepository {
       'authority_ref': command.authorityRef.trim(),
       'site_id': ?command.siteId,
       'kind': command.observedStatusCode.trim(),
+    },
+  );
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.visitorObserved,
+    subjectKind: SubjectKind.visitor,
+    subjectId: command.visitorId,
+    operationId: command.operationId,
+    journalId: command.journalId,
+    valid:
+        ((command.operationId != null &&
+                command.operationId!.trim().isNotEmpty) ||
+            (command.journalId != null &&
+                command.journalId!.trim().isNotEmpty)) &&
+        command.siteId.trim().isNotEmpty &&
+        command.observationCode.trim().isNotEmpty &&
+        command.observationCode.trim().length <= 32,
+    payload: {
+      'site_id': command.siteId.trim(),
+      'observation_code': command.observationCode.trim(),
     },
   );
 
