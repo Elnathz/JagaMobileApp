@@ -54,14 +54,10 @@ capture_manifest() {
     > "${TMP_DIR}/${prefix}_tables.txt"
 
   psql "${target_url}" -v ON_ERROR_STOP=1 -t -A -c \
-    "SELECT 'communities|' || (SELECT COUNT(*) FROM communities)
-     UNION ALL SELECT 'areas|' || (SELECT COUNT(*) FROM areas)
-     UNION ALL SELECT 'households|' || (SELECT COUNT(*) FROM households)
-     UNION ALL SELECT 'residents|' || (SELECT COUNT(*) FROM residents)
-     UNION ALL SELECT 'accounts|' || (SELECT COUNT(*) FROM accounts)
-     UNION ALL SELECT 'server_trust_keys|' || (SELECT COUNT(*) FROM server_trust_keys)
-     UNION ALL SELECT 'paper_transcriptions|' || (SELECT COUNT(*) FROM paper_transcriptions)
-     ORDER BY 1;" \
+    "SELECT table_name || '|' || (xpath('/row/cnt/text()', query_to_xml(format('SELECT count(*) AS cnt FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text
+     FROM information_schema.tables
+     WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+     ORDER BY table_name;" \
     > "${TMP_DIR}/${prefix}_counts.txt"
 }
 
