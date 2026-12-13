@@ -307,9 +307,42 @@ pub(crate) struct ChangeLogEntry<'a> {
     pub scope_area_id: Option<Uuid>,
 }
 
+pub(crate) struct ScopedChangeLogEntry<'a> {
+    pub community_id: Uuid,
+    pub mode: &'a str,
+    pub entity_kind: &'a str,
+    pub entity_id: Uuid,
+    pub op: &'a str,
+    pub entity_version: Option<i64>,
+    pub scope_area_id: Option<Uuid>,
+    pub scope_operation_id: Option<Uuid>,
+    pub scope_site_id: Option<Uuid>,
+}
+
 pub(crate) async fn append_community_change_tx(
     tx: &mut Transaction<'_, Postgres>,
     entry: ChangeLogEntry<'_>,
+) -> Result<i64, AppError> {
+    append_scoped_change_tx(
+        tx,
+        ScopedChangeLogEntry {
+            community_id: entry.community_id,
+            mode: entry.mode,
+            entity_kind: entry.entity_kind,
+            entity_id: entry.entity_id,
+            op: entry.op,
+            entity_version: entry.entity_version,
+            scope_area_id: entry.scope_area_id,
+            scope_operation_id: None,
+            scope_site_id: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn append_scoped_change_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: ScopedChangeLogEntry<'_>,
 ) -> Result<i64, AppError> {
     sqlx::query(
         "INSERT INTO community_seq (community_id, mode) VALUES ($1, $2) ON CONFLICT (community_id, mode) DO NOTHING",
@@ -334,8 +367,11 @@ pub(crate) async fn append_community_change_tx(
 
     sqlx::query(
         r#"
-        INSERT INTO changes (community_id, mode, seq, entity_kind, entity_id, op, entity_version, scope_area_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO changes (
+            community_id, mode, seq, entity_kind, entity_id, op, entity_version,
+            scope_area_id, scope_operation_id, scope_site_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         "#,
     )
     .bind(entry.community_id)
@@ -346,6 +382,8 @@ pub(crate) async fn append_community_change_tx(
     .bind(entry.op)
     .bind(entry.entity_version)
     .bind(entry.scope_area_id)
+    .bind(entry.scope_operation_id)
+    .bind(entry.scope_site_id)
     .execute(&mut **tx)
     .await?;
 

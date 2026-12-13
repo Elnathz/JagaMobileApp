@@ -3,7 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
+import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../inbox/inbox_screen.dart';
+import 'shift_handover_screen.dart';
 
 class SyncCenterScreen extends StatefulWidget {
   const SyncCenterScreen({super.key, required this.controller});
@@ -44,12 +47,34 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         final sync = widget.controller.syncView;
         final receipts = widget.controller.recentReceipts;
         return Scaffold(
-          appBar: AppBar(title: const Text('Pusat Sinkronisasi')),
+          appBar: AppBar(
+            title: const Text('Pusat Sinkronisasi'),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: JagaInboxHeaderButton(
+                  unreadCount: widget.controller.unreadInboxCount,
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      jagaPageRoute<void>(
+                        context,
+                        InboxScreen(controller: widget.controller),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
               if (widget.controller.isFixtureMode) ...[
                 const JagaSimulationBanner(compact: true),
+                const SizedBox(height: 12),
+              ],
+              if (widget.controller.isDrillMode) ...[
+                const JagaDrillBanner(compact: true),
                 const SizedBox(height: 12),
               ],
               if (widget.controller.isPrivateScopeLocked) ...[
@@ -178,10 +203,14 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               JagaStatusDot(
-                                label: receipt.status.name,
-                                color: receipt.status == OutboxStatus.synced
-                                    ? c.successText
-                                    : c.warningText,
+                                label: outboxStatusLabel(receipt.status),
+                                color: switch (receipt.status) {
+                                  OutboxStatus.synced => c.successText,
+                                  OutboxStatus.conflict ||
+                                  OutboxStatus.rejected ||
+                                  OutboxStatus.reviewRequired => c.dangerText,
+                                  _ => c.warningText,
+                                },
                               ),
                               Text(
                                 formatUtcTimestamp(receipt.savedAtUtc),
@@ -190,10 +219,13 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          Text(receipt.type.wireName, style: tt.titleMedium),
+                          Text(
+                            localEventTypeLabel(receipt.type),
+                            style: tt.titleMedium,
+                          ),
                           const SizedBox(height: 4),
                           Text(
-                            'ID event ${receipt.eventId.substring(0, 8)}',
+                            'Nomor catatan ${receipt.eventId.substring(0, 8)}',
                             style: tt.bodySmall,
                           ),
                         ],
@@ -217,130 +249,293 @@ class ProfileScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final session = controller.session;
 
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 110),
-        children: [
-          if (controller.isFixtureMode) ...[
-            const JagaSimulationBanner(compact: true),
-            const SizedBox(height: 12),
-          ],
-          if (controller.isPrivateScopeLocked) ...[
-            JagaPrivateScopeLockedBanner(
-              leaseStatus: session.leaseStatus,
-              onReverify: () => controller.refreshBootstrap(),
-            ),
-            const SizedBox(height: 12),
-          ],
-          Text('Profil dan Akun', style: tt.headlineMedium),
-          const SizedBox(height: 14),
-          JagaSectionCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(controller.roleDisplayName, style: tt.titleLarge),
-                const SizedBox(height: 4),
-                Text(controller.scopeSummary, style: tt.bodyMedium),
-                const SizedBox(height: 8),
-                Text(
-                  'ID Akun ${session.accountId ?? "-"}. Hak akses ditentukan server dan tidak dapat diubah mandiri.',
-                  style: tt.bodySmall,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          JagaSectionCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Tampilan', style: tt.titleMedium),
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final session = controller.session;
+        final isStaff =
+            controller.session.role == UserRole.relawan ||
+            controller.session.role == UserRole.petugasPosko ||
+            controller.session.role == UserRole.koordinatorRt ||
+            controller.session.role == UserRole.koordinatorDesa;
+
+        return SafeArea(
+          bottom: false,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+            children: [
+              if (controller.isFixtureMode) ...[
+                const JagaSimulationBanner(compact: true),
                 const SizedBox(height: 12),
-                SegmentedButton<ThemeMode>(
-                  key: const ValueKey('theme-mode-selector'),
-                  segments: const [
-                    ButtonSegment(
-                      value: ThemeMode.light,
-                      label: Text('Terang'),
-                    ),
-                    ButtonSegment(value: ThemeMode.dark, label: Text('Gelap')),
-                    ButtonSegment(
-                      value: ThemeMode.system,
-                      label: Text('Sistem'),
+              ],
+              if (controller.isDrillMode) ...[
+                const JagaDrillBanner(compact: true),
+                const SizedBox(height: 12),
+              ],
+              if (controller.isPrivateScopeLocked) ...[
+                JagaPrivateScopeLockedBanner(
+                  leaseStatus: session.leaseStatus,
+                  onReverify: () => controller.refreshBootstrap(),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text('Profil dan Akun', style: tt.headlineMedium),
+              const SizedBox(height: 14),
+              JagaSectionCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(controller.roleDisplayName, style: tt.titleLarge),
+                    const SizedBox(height: 4),
+                    Text(controller.scopeSummary, style: tt.bodyMedium),
+                    const SizedBox(height: 8),
+                    Text(
+                      'ID Akun ${session.accountId ?? "-"}. Hak akses ditentukan server dan tidak dapat diubah mandiri.',
+                      style: tt.bodySmall,
                     ),
                   ],
-                  selected: {controller.themeMode},
-                  onSelectionChanged: (set) =>
-                      controller.setThemeMode(set.first),
                 ),
-                const SizedBox(height: 14),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Kurangi animasi'),
-                  subtitle: const Text('Hemat gerak untuk layar aksesibilitas'),
-                  value: controller.reducedMotion,
-                  onChanged: controller.setReducedMotion,
+              ),
+              if (isStaff) ...[
+                const SizedBox(height: 16),
+                JagaSectionCard(
+                  key: const ValueKey('profile-handover-card'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Serah Terima Jaga & Perangkat',
+                        style: tt.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Catatan menunggu terkirim: ${controller.pendingCount} · Pekerjaan terbuka: ${controller.unresolvedHandoverWorkCount}',
+                        style: tt.bodySmall,
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          key: const ValueKey('profile-open-handover-button'),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    ShiftHandoverScreen(controller: controller),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.swap_horiz, size: 18),
+                          label: const Text('Buka serah terima jaga'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed: controller.isBusy
-                  ? null
-                  : () async {
-                      if (controller.pendingCount > 0) {
-                        showDialog<void>(
-                          context: context,
-                          builder: (dialogContext) => AlertDialog(
-                            title: const Text('Masih ada catatan lokal'),
-                            content: Text(
-                              'Terdapat ${controller.pendingCount} catatan belum tersinkron ke server. Catatan tetap dijaga di perangkat. Lanjutkan keluar akun?',
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () =>
-                                    Navigator.of(dialogContext).pop(),
-                                child: const Text('Batal'),
-                              ),
-                              ElevatedButton(
-                                onPressed: () async {
-                                  Navigator.of(dialogContext).pop();
-                                  await controller.signOut(
-                                    discardPendingConfirmed: true,
-                                  );
-                                },
-                                child: const Text('Keluar'),
-                              ),
-                            ],
+              const SizedBox(height: 16),
+              JagaSectionCard(
+                key: const ValueKey('profile-notifications-card'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Preferensi Notifikasi', style: tt.titleMedium),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Layar kunci tidak pernah menampilkan kondisi medis atau data pribadi warga.',
+                      style: tt.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    SegmentedButton<LocalNotificationPermission>(
+                      key: const ValueKey('notification-permission-selector'),
+                      segments: [
+                        for (final p in LocalNotificationPermission.values)
+                          ButtonSegment(value: p, label: Text(p.label)),
+                      ],
+                      selected: {controller.notificationPermission},
+                      onSelectionChanged: (set) =>
+                          controller.setNotificationPermission(set.first),
+                    ),
+                    if (controller.notificationPermission ==
+                        LocalNotificationPermission.denied) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        key: const ValueKey('notification-denied-banner'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: c.warningTint,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: c.warningText.withValues(alpha: 0.4),
                           ),
-                        );
-                      } else {
-                        await controller.signOut();
-                      }
-                    },
-              style: OutlinedButton.styleFrom(
-                foregroundColor: c.dangerText,
-                side: BorderSide(color: c.dangerText.withValues(alpha: 0.4)),
+                        ),
+                        child: Text(
+                          'Izin notifikasi ditolak. Seluruh fitur aplikasi tetap berjalan normal, dan pembaruan dapat ditarik manual di Pusat Sinkronisasi.',
+                          style: tt.bodySmall?.copyWith(color: c.warningText),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('notification-foreground-switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Pengingat saat aplikasi terbuka'),
+                      value: controller.foregroundReminderEnabled,
+                      onChanged: controller.setForegroundReminderEnabled,
+                    ),
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('notification-sound-switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Umpan balik suara lokal'),
+                      value: controller.soundFeedbackEnabled,
+                      onChanged: controller.setSoundFeedbackEnabled,
+                    ),
+                    SwitchListTile.adaptive(
+                      key: const ValueKey('notification-vibration-switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Umpan balik getar lokal'),
+                      value: controller.vibrationFeedbackEnabled,
+                      onChanged: controller.setVibrationFeedbackEnabled,
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const ValueKey(
+                          'notification-test-feedback-button',
+                        ),
+                        onPressed: controller.triggerLocalNotificationFeedback,
+                        icon: const Icon(
+                          Icons.notifications_active_outlined,
+                          size: 18,
+                        ),
+                        label: const Text('Uji umpan balik lokal'),
+                      ),
+                    ),
+                    if (controller.localNotificationPreview != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        key: const ValueKey('notification-test-preview'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: c.brandTint,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          controller.localNotificationPreview!,
+                          style: tt.bodySmall?.copyWith(color: c.primary),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Text(
+                      'Notifikasi latar belakang bergantung pada izin perangkat dan jaringan. Aplikasi tidak mengklaim pengiriman seketika.',
+                      style: tt.bodySmall,
+                    ),
+                  ],
+                ),
               ),
-              child: const Text('Keluar dari akun'),
-            ),
+              const SizedBox(height: 16),
+              JagaSectionCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Tampilan', style: tt.titleMedium),
+                    const SizedBox(height: 12),
+                    SegmentedButton<ThemeMode>(
+                      key: const ValueKey('theme-mode-selector'),
+                      segments: const [
+                        ButtonSegment(
+                          value: ThemeMode.light,
+                          label: Text('Terang'),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.dark,
+                          label: Text('Gelap'),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.system,
+                          label: Text('Sistem'),
+                        ),
+                      ],
+                      selected: {controller.themeMode},
+                      onSelectionChanged: (set) =>
+                          controller.setThemeMode(set.first),
+                    ),
+                    const SizedBox(height: 14),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Kurangi animasi'),
+                      subtitle: const Text(
+                        'Hemat gerak untuk layar aksesibilitas',
+                      ),
+                      value: controller.reducedMotion,
+                      onChanged: controller.setReducedMotion,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: controller.isBusy
+                      ? null
+                      : () async {
+                          if (controller.pendingCount > 0) {
+                            showDialog<void>(
+                              context: context,
+                              builder: (dialogContext) => AlertDialog(
+                                title: const Text('Masih ada catatan lokal'),
+                                content: Text(
+                                  'Terdapat ${controller.pendingCount} catatan belum tersinkron ke server. Catatan tetap dijaga di perangkat. Lanjutkan keluar akun?',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(dialogContext).pop(),
+                                    child: const Text('Batal'),
+                                  ),
+                                  ElevatedButton(
+                                    onPressed: () async {
+                                      Navigator.of(dialogContext).pop();
+                                      await controller.signOut(
+                                        discardPendingConfirmed: true,
+                                      );
+                                    },
+                                    child: const Text('Keluar'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          } else {
+                            await controller.signOut();
+                          }
+                        },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c.dangerText,
+                    side: BorderSide(
+                      color: c.dangerText.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: const Text('Keluar dari akun'),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Center(
+                child: Text(
+                  jagaOfficialDisclaimer,
+                  style: tt.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
-          Center(
-            child: Text(
-              jagaOfficialDisclaimer,
-              style: tt.bodySmall,
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

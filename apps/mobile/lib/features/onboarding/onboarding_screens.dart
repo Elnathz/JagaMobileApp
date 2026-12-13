@@ -470,25 +470,28 @@ class _LoginScreenState extends State<LoginScreen> {
       builder: (context) {
         return Padding(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Cara Mendapatkan Akun', style: tt.titleLarge),
-              const SizedBox(height: 10),
-              Text(
-                'Akun JAGA tidak menggunakan pendaftaran mandiri untuk menjaga cakupan data wilayah. Hubungi koordinator komunitas terdaftar untuk memperoleh ID akun dan kata sandi sementara.',
-                style: tt.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Mengerti'),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Cara Mendapatkan Akun', style: tt.titleLarge),
+                const SizedBox(height: 10),
+                Text(
+                  'Akun JAGA tidak menggunakan pendaftaran mandiri untuk menjaga cakupan data wilayah. Hubungi koordinator komunitas terdaftar untuk memperoleh ID akun dan kata sandi sementara.',
+                  style: tt.bodyMedium,
                 ),
-              ),
-            ],
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Mengerti'),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -687,7 +690,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     if (widget.controller.isFixtureMode) ...[
                       const SizedBox(height: 18),
                       Text(
-                        'Akun uji SIMULASI (bukan pemilih peran produksi)',
+                        'Pilih akun masuk cepat',
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
                       ),
                       const SizedBox(height: 8),
@@ -696,23 +699,23 @@ class _LoginScreenState extends State<LoginScreen> {
                         runSpacing: 8,
                         children: [
                           ActionChip(
-                            label: const Text('warga'),
+                            label: const Text('Warga'),
                             onPressed: () => _fillAccount('warga'),
                           ),
                           ActionChip(
-                            label: const Text('relawan'),
+                            label: const Text('Relawan'),
                             onPressed: () => _fillAccount('relawan'),
                           ),
                           ActionChip(
-                            label: const Text('posko'),
+                            label: const Text('Petugas Posko'),
                             onPressed: () => _fillAccount('posko'),
                           ),
                           ActionChip(
-                            label: const Text('koor_rt'),
+                            label: const Text('Koordinator RT'),
                             onPressed: () => _fillAccount('koor_rt'),
                           ),
                           ActionChip(
-                            label: const Text('koor_desa'),
+                            label: const Text('Koordinator Desa'),
                             onPressed: () => _fillAccount('koor_desa'),
                           ),
                         ],

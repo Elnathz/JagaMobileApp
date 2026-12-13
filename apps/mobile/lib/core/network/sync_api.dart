@@ -15,6 +15,28 @@ const Set<String> _knownReceiptResults = <String>{
   'review_required',
   'retryable',
 };
+const Set<String> _knownPullEntityKinds = <String>{
+  'acknowledgement',
+  'area',
+  'contingency_journal',
+  'cycle',
+  'distribution_log',
+  'handover',
+  'help_request',
+  'household',
+  'operation',
+  'person_operation_state',
+  'phase_change',
+  'priority_assessment',
+  'recovery_case',
+  'resident',
+  'review_case',
+  'road_restriction',
+  'site',
+  'task',
+  'visitor',
+};
+const Set<String> _knownPullOps = <String>{'upsert', 'delete'};
 
 /// Immutable bytes from one durable outbox row. Retries must submit the same
 /// event id, canonical body, signature, and hash; a timeout is not a rejection.
@@ -219,6 +241,7 @@ class SyncApi {
     required int expectedScopeEpoch,
     required int expectedEpoch,
     required int lastCommittedSequence,
+    String? expectedCommunityId,
     int limit = 50,
   }) async {
     if (cursor.trim().isEmpty ||
@@ -226,6 +249,7 @@ class SyncApi {
         expectedScopeEpoch < 1 ||
         expectedEpoch < 1 ||
         lastCommittedSequence < 0 ||
+        (expectedCommunityId != null && !_isUuid(expectedCommunityId)) ||
         limit < 1 ||
         limit > 100) {
       throw _invalidInput('Parameter sinkronisasi tidak valid.');
@@ -263,7 +287,12 @@ class SyncApi {
     final changes = <SyncPullChange>[];
     var previousSequence = lastCommittedSequence;
     for (final raw in rawChanges) {
-      final change = _parsePullChange(raw, requestId: envelope.requestId);
+      final change = _parsePullChange(
+        raw,
+        expectedAppMode: mode,
+        expectedCommunityId: expectedCommunityId,
+        requestId: envelope.requestId,
+      );
       if (change.sequence <= previousSequence) {
         throw _malformed(envelope.requestId);
       }
@@ -349,22 +378,50 @@ class SyncApi {
     );
   }
 
-  SyncPullChange _parsePullChange(Object? raw, {required String requestId}) {
+  SyncPullChange _parsePullChange(
+    Object? raw, {
+    required AppMode expectedAppMode,
+    required String? expectedCommunityId,
+    required String requestId,
+  }) {
     final row = _asObjectMap(raw, requestId: requestId);
+    final entityKind = _requiredEnumString(
+      row,
+      'entity_kind',
+      _knownPullEntityKinds,
+      requestId: requestId,
+    );
+    final entityId = _requiredUuid(row, 'entity_id', requestId: requestId);
+    final operation = _requiredEnumString(
+      row,
+      'op',
+      _knownPullOps,
+      requestId: requestId,
+    );
     final entityRaw = row['entity'];
     Map<String, dynamic>? entity;
     if (entityRaw != null) {
       entity = _asObjectMap(entityRaw, requestId: requestId);
+      final entityMode = entity['mode'];
+      if (entityMode != null && entityMode != expectedAppMode.wireName) {
+        throw _malformed(requestId);
+      }
+      final entityCommunityId = entity['community_id'];
+      if (expectedCommunityId != null &&
+          entityCommunityId != null &&
+          entityCommunityId != expectedCommunityId) {
+        throw _malformed(requestId);
+      }
     }
     return SyncPullChange(
       sequence: _requiredPositiveInt(row, 'seq', requestId),
-      entityKind: _requiredString(row, 'entity_kind', requestId: requestId),
-      entityId: _requiredString(row, 'entity_id', requestId: requestId),
-      operation: _requiredString(row, 'op', requestId: requestId),
-      entityVersion: _optionalInt(row, 'entity_version', requestId),
-      scopeAreaId: _optionalString(row, 'scope_area_id', requestId),
-      scopeOperationId: _optionalString(row, 'scope_operation_id', requestId),
-      scopeSiteId: _optionalString(row, 'scope_site_id', requestId),
+      entityKind: entityKind,
+      entityId: entityId,
+      operation: operation,
+      entityVersion: _optionalPositiveInt(row, 'entity_version', requestId),
+      scopeAreaId: _optionalUuid(row, 'scope_area_id', requestId),
+      scopeOperationId: _optionalUuid(row, 'scope_operation_id', requestId),
+      scopeSiteId: _optionalUuid(row, 'scope_site_id', requestId),
       createdAtUtc: _requiredDate(row, 'created_at', requestId),
       entity: entity == null ? null : Map<String, dynamic>.unmodifiable(entity),
     );
@@ -399,14 +456,35 @@ class SyncApi {
     return value;
   }
 
-  String? _optionalString(
+  String _requiredEnumString(
+    Map<String, dynamic> map,
+    String key,
+    Set<String> allowed, {
+    required String requestId,
+  }) {
+    final value = _requiredString(map, key, requestId: requestId);
+    if (!allowed.contains(value)) throw _malformed(requestId);
+    return value;
+  }
+
+  String _requiredUuid(
+    Map<String, dynamic> map,
+    String key, {
+    required String requestId,
+  }) {
+    final value = _requiredString(map, key, requestId: requestId);
+    if (!_isUuid(value)) throw _malformed(requestId);
+    return value;
+  }
+
+  String? _optionalUuid(
     Map<String, dynamic> map,
     String key,
     String requestId,
   ) {
     final value = map[key];
     if (value == null) return null;
-    if (value is! String) throw _malformed(requestId);
+    if (value is! String || !_isUuid(value)) throw _malformed(requestId);
     return value;
   }
 
@@ -423,6 +501,16 @@ class SyncApi {
   ) {
     final value = _requiredInt(map, key, requestId: requestId);
     if (value < 1) throw _malformed(requestId);
+    return value;
+  }
+
+  int? _optionalPositiveInt(
+    Map<String, dynamic> map,
+    String key,
+    String requestId,
+  ) {
+    final value = _optionalInt(map, key, requestId);
+    if (value != null && value < 1) throw _malformed(requestId);
     return value;
   }
 
@@ -450,10 +538,42 @@ class SyncApi {
   ) {
     final value = map[key];
     if (value is! String) throw _malformed(requestId);
+    final match = _rfc3339WithZonePattern.firstMatch(value);
+    if (match == null) throw _malformed(requestId);
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final day = int.parse(match.group(3)!);
+    final hour = int.parse(match.group(4)!);
+    final minute = int.parse(match.group(5)!);
+    final second = int.parse(match.group(6)!);
+    final offsetSign = match.group(7);
+    if (offsetSign != null) {
+      final offsetHour = int.parse(match.group(8)!);
+      final offsetMinute = int.parse(match.group(9)!);
+      if (offsetHour > 23 || offsetMinute > 59) throw _malformed(requestId);
+    }
+    if (month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59) {
+      throw _malformed(requestId);
+    }
+    final calendarCheck = DateTime.utc(year, month, day);
+    if (calendarCheck.year != year ||
+        calendarCheck.month != month ||
+        calendarCheck.day != day) {
+      throw _malformed(requestId);
+    }
     final parsed = DateTime.tryParse(value);
     if (parsed == null) throw _malformed(requestId);
     return parsed.toUtc();
   }
+
+  static final RegExp _rfc3339WithZonePattern = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|([+-])(\d{2}):(\d{2}))$',
+  );
 
   String _base64UrlNoPadding(List<int> bytes) =>
       base64Url.encode(bytes).replaceAll('=', '');

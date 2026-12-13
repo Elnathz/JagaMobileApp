@@ -694,5 +694,403 @@ void main() {
         throwsA(isA<AppFailure>()),
       );
     });
+
+    test(
+      'rejects malformed entity_id and invalid/empty scope UUIDs in pull items',
+      () async {
+        for (final badField in <({String key, String value})>[
+          (key: 'entity_id', value: 'task-1'),
+          (key: 'entity_id', value: 'not-a-uuid'),
+          (key: 'scope_area_id', value: ''),
+          (key: 'scope_area_id', value: 'bad-area-uuid'),
+          (key: 'scope_operation_id', value: ''),
+          (key: 'scope_operation_id', value: 'bad-op-uuid'),
+          (key: 'scope_site_id', value: ''),
+          (key: 'scope_site_id', value: 'bad-site-uuid'),
+        ]) {
+          final item = <String, Object?>{
+            'seq': 12,
+            'entity_kind': 'task',
+            'entity_id': '20000000-0000-4000-8000-000000000001',
+            'op': 'upsert',
+            'entity_version': 3,
+            'scope_area_id': null,
+            'scope_operation_id': null,
+            'scope_site_id': null,
+            'created_at': '2026-12-12T09:00:00Z',
+            'entity': {'id': 'task-1'},
+          };
+          item[badField.key] = badField.value;
+
+          final adapter = _SyncAdapter(
+            (_) async => _json(
+              _envelope({
+                'mode': 'operational',
+                'epoch': 3,
+                'scope_epoch': 8,
+                'last_seq': 12,
+                'next_cursor': 'opaque-next',
+                'has_more': false,
+                'items': [item],
+              }),
+            ),
+          );
+
+          await expectLater(
+            SyncApi(_client(adapter)).pullPage(
+              cursor: 'opaque-current-cursor',
+              mode: AppMode.operational,
+              accessToken: 'access-token',
+              expectedDataMode: DataMode.fixture,
+              expectedScopeEpoch: 8,
+              expectedEpoch: 3,
+              lastCommittedSequence: 11,
+            ),
+            throwsA(
+              isA<AppFailure>().having(
+                (f) => f.kind,
+                'kind',
+                AppFailureKind.malformedPayload,
+              ),
+            ),
+            reason: 'must reject invalid ${badField.key}=${badField.value}',
+          );
+        }
+      },
+    );
+
+    test(
+      'accepts verified backend entity kinds, delete op, and valid scope UUIDs',
+      () async {
+        final adapter = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 3,
+              'scope_epoch': 8,
+              'last_seq': 14,
+              'next_cursor': 'opaque-next-verified',
+              'has_more': false,
+              'items': [
+                {
+                  'seq': 12,
+                  'entity_kind': 'cycle',
+                  'entity_id': '20000000-0000-4000-8000-000000000011',
+                  'op': 'upsert',
+                  'entity_version': 1,
+                  'scope_area_id': '20000000-0000-4000-8000-000000000021',
+                  'scope_operation_id': '20000000-0000-4000-8000-000000000031',
+                  'scope_site_id': '20000000-0000-4000-8000-000000000041',
+                  'created_at': '2026-12-12T16:00:00+07:00',
+                  'entity': {
+                    'id': '20000000-0000-4000-8000-000000000011',
+                    'community_id': '20000000-0000-4000-8000-000000000099',
+                    'mode': 'operational',
+                  },
+                },
+                {
+                  'seq': 13,
+                  'entity_kind': 'road_restriction',
+                  'entity_id': '20000000-0000-4000-8000-000000000012',
+                  'op': 'delete',
+                  'entity_version': null,
+                  'scope_area_id': null,
+                  'scope_operation_id': null,
+                  'scope_site_id': null,
+                  'created_at': '2026-12-12T09:05:00Z',
+                  'entity': null,
+                },
+                {
+                  'seq': 14,
+                  'entity_kind': 'recovery_case',
+                  'entity_id': '20000000-0000-4000-8000-000000000013',
+                  'op': 'upsert',
+                  'entity_version': 2,
+                  'scope_area_id': '20000000-0000-4000-8000-000000000021',
+                  'scope_operation_id': '20000000-0000-4000-8000-000000000031',
+                  'scope_site_id': null,
+                  'created_at': '2026-12-12T09:10:00Z',
+                  'entity': {'case_id': 'c1', 'mode': 'operational'},
+                },
+              ],
+            }),
+          ),
+        );
+
+        final page = await SyncApi(_client(adapter)).pullPage(
+          cursor: 'opaque-current-cursor',
+          mode: AppMode.operational,
+          accessToken: 'access-token',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 8,
+          expectedEpoch: 3,
+          lastCommittedSequence: 11,
+          expectedCommunityId: '20000000-0000-4000-8000-000000000099',
+        );
+
+        expect(page.changes, hasLength(3));
+        expect(page.changes.first.createdAtUtc, DateTime.utc(2026, 12, 12, 9));
+        expect(
+          page.changes.first.scopeAreaId,
+          '20000000-0000-4000-8000-000000000021',
+        );
+        expect(page.changes[1].operation, 'delete');
+      },
+    );
+
+    test(
+      'rejects unknown entity_kind, unknown op, and zero/negative entity_version',
+      () async {
+        final badItems = <({String label, Map<String, Object?> patch})>[
+          (label: 'unknown entity_kind', patch: {'entity_kind': 'magic_node'}),
+          (label: 'unknown op', patch: {'op': 'patch'}),
+          (label: 'entity_version 0', patch: {'entity_version': 0}),
+          (label: 'entity_version -1', patch: {'entity_version': -1}),
+        ];
+
+        for (final entry in badItems) {
+          final item = <String, Object?>{
+            'seq': 12,
+            'entity_kind': 'task',
+            'entity_id': '20000000-0000-4000-8000-000000000001',
+            'op': 'upsert',
+            'entity_version': 1,
+            'scope_area_id': null,
+            'scope_operation_id': null,
+            'scope_site_id': null,
+            'created_at': '2026-12-12T09:00:00Z',
+            'entity': {'id': 'task-1'},
+            ...entry.patch,
+          };
+
+          final adapter = _SyncAdapter(
+            (_) async => _json(
+              _envelope({
+                'mode': 'operational',
+                'epoch': 3,
+                'scope_epoch': 8,
+                'last_seq': 12,
+                'next_cursor': 'opaque-next',
+                'has_more': false,
+                'items': [item],
+              }),
+            ),
+          );
+
+          await expectLater(
+            SyncApi(_client(adapter)).pullPage(
+              cursor: 'opaque-current-cursor',
+              mode: AppMode.operational,
+              accessToken: 'access-token',
+              expectedDataMode: DataMode.fixture,
+              expectedScopeEpoch: 8,
+              expectedEpoch: 3,
+              lastCommittedSequence: 11,
+            ),
+            throwsA(
+              isA<AppFailure>().having(
+                (f) => f.kind,
+                'kind',
+                AppFailureKind.malformedPayload,
+              ),
+            ),
+            reason: 'must reject ${entry.label}',
+          );
+        }
+      },
+    );
+
+    test(
+      'rejects timestamps without timezone offset or invalid calendar dates',
+      () async {
+        for (final badTimestamp in [
+          '2026-12-12T09:00:00',
+          '2026-12-12',
+          '2026-02-30T09:00:00Z',
+          '2026-13-01T09:00:00Z',
+          '2026-12-12T25:00:00Z',
+          'not-a-timestamp',
+        ]) {
+          final adapter = _SyncAdapter(
+            (_) async => _json(
+              _envelope({
+                'mode': 'operational',
+                'epoch': 3,
+                'scope_epoch': 8,
+                'last_seq': 12,
+                'next_cursor': 'opaque-next',
+                'has_more': false,
+                'items': [
+                  {
+                    'seq': 12,
+                    'entity_kind': 'task',
+                    'entity_id': '20000000-0000-4000-8000-000000000001',
+                    'op': 'upsert',
+                    'entity_version': 3,
+                    'scope_area_id': null,
+                    'scope_operation_id': null,
+                    'scope_site_id': null,
+                    'created_at': badTimestamp,
+                    'entity': {'id': 'task-1'},
+                  },
+                ],
+              }),
+            ),
+          );
+
+          await expectLater(
+            SyncApi(_client(adapter)).pullPage(
+              cursor: 'opaque-current-cursor',
+              mode: AppMode.operational,
+              accessToken: 'access-token',
+              expectedDataMode: DataMode.fixture,
+              expectedScopeEpoch: 8,
+              expectedEpoch: 3,
+              lastCommittedSequence: 11,
+            ),
+            throwsA(
+              isA<AppFailure>().having(
+                (f) => f.kind,
+                'kind',
+                AppFailureKind.malformedPayload,
+              ),
+            ),
+            reason: 'must reject invalid created_at=$badTimestamp',
+          );
+        }
+      },
+    );
+
+    test(
+      'rejects data-mode, app-mode, and community mismatches on pull response',
+      () async {
+        final dataModeAdapter = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 3,
+              'scope_epoch': 8,
+              'last_seq': 0,
+              'next_cursor': 'opaque-next',
+              'has_more': false,
+              'items': <Object?>[],
+            }, dataMode: 'live'),
+          ),
+        );
+        await expectLater(
+          SyncApi(_client(dataModeAdapter)).pullPage(
+            cursor: 'opaque-current-cursor',
+            mode: AppMode.operational,
+            accessToken: 'access-token',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 8,
+            expectedEpoch: 3,
+            lastCommittedSequence: 0,
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.code,
+              'code',
+              'DATA_MODE_MISMATCH',
+            ),
+          ),
+        );
+
+        final wrongEntityCommunity = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 3,
+              'scope_epoch': 8,
+              'last_seq': 12,
+              'next_cursor': 'opaque-next',
+              'has_more': false,
+              'items': [
+                {
+                  'seq': 12,
+                  'entity_kind': 'task',
+                  'entity_id': '20000000-0000-4000-8000-000000000001',
+                  'op': 'upsert',
+                  'entity_version': 3,
+                  'scope_area_id': null,
+                  'scope_operation_id': null,
+                  'scope_site_id': null,
+                  'created_at': '2026-12-12T09:00:00Z',
+                  'entity': {
+                    'id': 'task-1',
+                    'community_id': '99999999-0000-4000-8000-000000000099',
+                    'mode': 'operational',
+                  },
+                },
+              ],
+            }),
+          ),
+        );
+        await expectLater(
+          SyncApi(_client(wrongEntityCommunity)).pullPage(
+            cursor: 'opaque-current-cursor',
+            mode: AppMode.operational,
+            accessToken: 'access-token',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 8,
+            expectedEpoch: 3,
+            lastCommittedSequence: 11,
+            expectedCommunityId: '20000000-0000-4000-8000-000000000099',
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.kind,
+              'kind',
+              AppFailureKind.malformedPayload,
+            ),
+          ),
+        );
+
+        final wrongEntityMode = _SyncAdapter(
+          (_) async => _json(
+            _envelope({
+              'mode': 'operational',
+              'epoch': 3,
+              'scope_epoch': 8,
+              'last_seq': 12,
+              'next_cursor': 'opaque-next',
+              'has_more': false,
+              'items': [
+                {
+                  'seq': 12,
+                  'entity_kind': 'task',
+                  'entity_id': '20000000-0000-4000-8000-000000000001',
+                  'op': 'upsert',
+                  'entity_version': 3,
+                  'scope_area_id': null,
+                  'scope_operation_id': null,
+                  'scope_site_id': null,
+                  'created_at': '2026-12-12T09:00:00Z',
+                  'entity': {'id': 'task-1', 'mode': 'drill'},
+                },
+              ],
+            }),
+          ),
+        );
+        await expectLater(
+          SyncApi(_client(wrongEntityMode)).pullPage(
+            cursor: 'opaque-current-cursor',
+            mode: AppMode.operational,
+            accessToken: 'access-token',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 8,
+            expectedEpoch: 3,
+            lastCommittedSequence: 11,
+          ),
+          throwsA(
+            isA<AppFailure>().having(
+              (f) => f.kind,
+              'kind',
+              AppFailureKind.malformedPayload,
+            ),
+          ),
+        );
+      },
+    );
   });
 }
