@@ -91,8 +91,15 @@ abstract interface class JagaRepository {
   Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
     VerifyRoadReportCommand command,
   );
+  Future<AppResult<CorridorRouteView>> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+    AppMode? mode,
+  });
 
   // --- Signed Single-Event QR Relay (JAGA2) ---
+  Stream<List<EventLocalReceipt>> watchOutboxReceipts(AppMode mode);
   Future<AppResult<String>> exportQr(String eventId);
   Future<AppResult<QrPreview>> inspectQr(String rawEnvelope);
   Future<AppResult<RelayReceipt>> importQr(QrPreview preview);
@@ -105,6 +112,20 @@ abstract interface class JagaRepository {
   );
   Future<AppResult<HandoverRecordView>> acknowledgeHandover(
     AckHandoverCommand command,
+  );
+
+  // --- Coordinator Governance, Visitors, Follow-ups & Contingency (WBS 3.13) ---
+  bool get supportsGovernance => false;
+  Stream<List<ReviewCaseView>> watchReviews(AppMode mode);
+  Future<AppResult<ReviewCaseView>> resolveReview(ResolveReviewCommand command);
+  Stream<List<VisitorView>> watchVisitors(AppMode mode);
+  Future<AppResult<VisitorMatchResult>> matchVisitor(
+    MatchVisitorCommand command,
+  );
+  Stream<List<FollowupCaseView>> watchFollowups(AppMode mode);
+  Stream<List<ContingencyJournalView>> watchContingencyJournals(AppMode mode);
+  Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
+    MapContingencyCommand command,
   );
 
   void dispose();

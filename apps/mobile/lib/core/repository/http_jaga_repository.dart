@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../database/jaga_database.dart';
 import '../database/public_cache.dart';
+import '../database/scoped_projection_reader.dart';
 import '../database/scoped_sync_cache.dart';
 import '../errors/app_failure.dart';
 import '../errors/app_result.dart';
@@ -9,10 +10,13 @@ import '../models/models.dart';
 import '../network/api_client.dart';
 import '../network/auth_api.dart';
 import '../network/auth_session_client.dart';
+import '../network/governance_api.dart';
+import '../network/handovers_api.dart';
 import '../network/inbox_api.dart';
 import '../network/public_api.dart';
 import '../network/road_reports_api.dart';
 import '../network/sync_api.dart';
+import '../network/wire_json.dart';
 import '../security/device_key_store.dart';
 import '../security/session_store.dart';
 import 'http_outbox.dart';
@@ -35,6 +39,9 @@ class HttpJagaRepository implements JagaRepository {
     SecretKeyStore? projectionSecrets,
     InboxApi? inboxApi,
     RoadReportsApi? roadReportsApi,
+    AuthApi? authApi,
+    GovernanceApi? governanceApi,
+    HandoversApi? handoversApi,
     String? publicCommunity,
   }) : _api = PublicApi(client),
        _cache = PublicCache(database),
@@ -46,24 +53,33 @@ class HttpJagaRepository implements JagaRepository {
        ),
        _inboxApi = inboxApi ?? InboxApi(client),
        _roadReportsApi = roadReportsApi ?? RoadReportsApi(client),
+       _governanceApi = governanceApi ?? GovernanceApi(client),
+       _handoversApi = handoversApi ?? HandoversApi(client),
+       _authApi = authApi ?? AuthApi(client),
        _publicCommunity = publicCommunity?.trim().isEmpty == true
            ? null
            : publicCommunity?.trim(),
        _sessionClient =
            sessionClient ??
            AuthSessionClient(
-             api: AuthApi(client),
+             api: authApi ?? AuthApi(client),
              store: SessionStore(FlutterSecureSecretStore()),
-           );
+           ) {
+    _projectionReader = ScopedProjectionReader(database, _scopedCache);
+  }
 
   final PublicApi _api;
   final PublicCache _cache;
   final AuthSessionClient _sessionClient;
+  final AuthApi _authApi;
   final SyncApi _syncApi;
   final ScopedSyncCache _scopedCache;
+  late final ScopedProjectionReader _projectionReader;
   final HttpOutbox _outbox;
   final InboxApi _inboxApi;
   final RoadReportsApi _roadReportsApi;
+  final GovernanceApi _governanceApi;
+  final HandoversApi _handoversApi;
   final String? _publicCommunity;
   int _sessionRevision = 0;
   bool _changingSession = false;
@@ -78,6 +94,8 @@ class HttpJagaRepository implements JagaRepository {
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
   final _roadGraphCtrl = StreamController<AppMode>.broadcast();
   final _roadReportsCtrl = StreamController<AppMode>.broadcast();
+  final _governanceCtrl = StreamController<AppMode>.broadcast();
+  final _handoverCtrl = StreamController<AppMode>.broadcast();
 
   SessionState _session = SessionState.guest();
   List<InboxItemView> _inbox = const <InboxItemView>[];
@@ -86,6 +104,17 @@ class HttpJagaRepository implements JagaRepository {
   final Map<AppMode, List<RoadReportView>> _roadReports =
       <AppMode, List<RoadReportView>>{};
   final Set<AppMode> _roadGraphRefreshStarted = <AppMode>{};
+  final Map<AppMode, List<ReviewCaseView>> _reviews =
+      <AppMode, List<ReviewCaseView>>{};
+  final Map<AppMode, List<VisitorView>> _visitors =
+      <AppMode, List<VisitorView>>{};
+  final Map<AppMode, List<FollowupCaseView>> _followups =
+      <AppMode, List<FollowupCaseView>>{};
+  final Map<AppMode, List<ContingencyJournalView>> _contingencyJournals =
+      <AppMode, List<ContingencyJournalView>>{};
+  final Map<AppMode, List<HandoverRecordView>> _handovers =
+      <AppMode, List<HandoverRecordView>>{};
+  final Set<String> _lazyRefreshStarted = <String>{};
   SyncView _sync = const SyncView(
     isSyncing: false,
     sseConnected: false,
@@ -511,6 +540,7 @@ class HttpJagaRepository implements JagaRepository {
       if (!_disposed) _inboxCtrl.add(_inbox);
       _roadReports.clear();
       _roadGraphRefreshStarted.clear();
+      _clearGovernanceAndHandoverMemory();
       _emitSession(state);
       return state;
     } finally {
@@ -528,6 +558,7 @@ class HttpJagaRepository implements JagaRepository {
         if (!_disposed) _inboxCtrl.add(_inbox);
         _roadReports.clear();
         _roadGraphs.remove(AppMode.drill);
+        _clearGovernanceAndHandoverMemory();
         if (!_disposed) {
           _roadReportsCtrl.add(AppMode.operational);
           _roadReportsCtrl.add(AppMode.drill);
@@ -659,6 +690,23 @@ class HttpJagaRepository implements JagaRepository {
           !session.isPrivateScopeLocked) {
         await _ignoreNotRouted(() => _refreshInboxFor(session.appMode));
         await _refreshRoadReportsFor(session.appMode);
+        if (_canRelayQr(session.role)) {
+          await _ignoreNotRouted(
+            () => _outbox.refreshTrustRoster(session, _sessionClient, _authApi),
+          );
+        }
+        if (session.role != UserRole.warga) {
+          await _ignoreNotRouted(() => _refreshHandoversFor(session.appMode));
+          await _ignoreNotRouted(() => _refreshVisitorsFor(session.appMode));
+          await _ignoreNotRouted(() => _refreshFollowupsFor(session.appMode));
+          if (session.role == UserRole.koordinatorDesa ||
+              session.role == UserRole.koordinatorRt) {
+            await _ignoreNotRouted(() => _refreshReviewsFor(session.appMode));
+            await _ignoreNotRouted(
+              () => _refreshContingencyFor(session.appMode),
+            );
+          }
+        }
       }
       final public = await publicRefresh;
       _requireRevision(revision);
@@ -812,6 +860,22 @@ class HttpJagaRepository implements JagaRepository {
         ),
       );
       await _scopedCache.purge(accountId);
+      _clearGovernanceAndHandoverMemory();
+    }
+  }
+
+  void _clearGovernanceAndHandoverMemory() {
+    _reviews.clear();
+    _visitors.clear();
+    _followups.clear();
+    _contingencyJournals.clear();
+    _handovers.clear();
+    _lazyRefreshStarted.clear();
+    if (!_disposed) {
+      for (final mode in AppMode.values) {
+        _governanceCtrl.add(mode);
+        _handoverCtrl.add(mode);
+      }
     }
   }
 
@@ -988,17 +1052,80 @@ class HttpJagaRepository implements JagaRepository {
   @override
   Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsReport(
     WhereaboutsReportCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Laporan keberadaan'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.whereaboutsReported,
+    subjectKind: SubjectKind.resident,
+    subjectId: command.residentId,
+    operationId: command.operationId,
+    valid:
+        const {
+          'REPORTED_HOME',
+          'REPORTED_ELSEWHERE',
+          'REPORTED_IN_TRANSIT',
+        }.contains(command.statusCode) &&
+        command.reportMethod.trim().isNotEmpty,
+    payload: {
+      'status': command.statusCode,
+      'site_id': ?command.siteId,
+      'report_method': command.reportMethod.trim(),
+    },
+  );
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsVerification(
     WhereaboutsVerifyCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Verifikasi keberadaan'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.whereaboutsVerified,
+    subjectKind: SubjectKind.resident,
+    subjectId: command.residentId,
+    operationId: command.operationId,
+    expectedVersion: command.expectedVersion,
+    valid:
+        command.expectedVersion > 0 &&
+        const {
+          'VERIFIED_DEPARTED',
+          'VERIFIED_ASSEMBLY',
+          'VERIFIED_SHELTER',
+          'VERIFIED_ELSEWHERE',
+          'VERIFIED_RETURNED',
+        }.contains(command.verifiedKind) &&
+        const {
+          'officer_physical',
+          'trusted_counterpart',
+        }.contains(command.methodCode) &&
+        ((command.verifiedKind != 'VERIFIED_SHELTER' &&
+                command.verifiedKind != 'VERIFIED_ASSEMBLY') ||
+            (command.siteId != null && command.siteId!.trim().isNotEmpty)),
+    payload: {
+      'verified_kind': command.verifiedKind,
+      'site_id': ?command.siteId,
+      'method': command.methodCode,
+      if (command.evidenceRef != null && command.evidenceRef!.trim().isNotEmpty)
+        'evidence_ref': command.evidenceRef!.trim(),
+    },
+  );
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueContingencyObservation(
     ContingencyObservationCommand command,
-  ) async => AppError<EventLocalReceipt>(_unavailable('Jurnal kontingensi'));
+  ) => _enqueueOutbox(
+    mode: command.mode,
+    type: Jaga2EventType.contingencyObserved,
+    subjectKind: SubjectKind.journal,
+    subjectId: command.journalId,
+    valid:
+        command.authorityRef.trim().isNotEmpty &&
+        command.authorityRef.trim().length <= 64 &&
+        command.observedStatusCode.trim().isNotEmpty &&
+        command.observedStatusCode.trim().length <= 32,
+    payload: {
+      'authority_ref': command.authorityRef.trim(),
+      'site_id': ?command.siteId,
+      'kind': command.observedStatusCode.trim(),
+    },
+  );
 
   @override
   bool get supportsOnlineAdmin => false;
@@ -1148,36 +1275,250 @@ class HttpJagaRepository implements JagaRepository {
   });
 
   @override
-  Future<AppResult<String>> exportQr(String eventId) async =>
-      AppError<String>(_unavailable('Ekspor QR'));
+  Future<AppResult<CorridorRouteView>> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+    AppMode? mode,
+  }) => guardIo(() async {
+    final targetMode = mode ?? _session.appMode;
+    if (targetMode != AppMode.operational) {
+      throw AppFailure.validation(
+        code: 'DRILL_ROUTING_UNAVAILABLE',
+        userMessage: 'Mode drill memerlukan endpoint koridor terautentikasi.',
+      );
+    }
+    final community = _effectiveCommunity;
+    if (community == null) {
+      throw AppFailure.validation(
+        code: 'COMMUNITY_REQUIRED',
+        userMessage: 'Pilih wilayah komunitas sebelum menghitung rute koridor.',
+      );
+    }
+    if (_roadGraphs[targetMode] == null ||
+        _roadGraphs[targetMode]!.dataMode != _session.dataMode) {
+      final graph = await _roadReportsApi.fetchRoadGraph(
+        community: community,
+        mode: targetMode,
+        expectedDataMode: _session.dataMode,
+      );
+      if (!_disposed) {
+        _roadGraphs[targetMode] = graph;
+        _roadGraphCtrl.add(targetMode);
+      }
+    }
+    try {
+      final route = await _roadReportsApi.calculateRoute(
+        community: community,
+        mode: targetMode,
+        expectedDataMode: _session.dataMode,
+        startNodeId: startNodeId,
+        destinationSiteId: destinationSiteId,
+        profile: profile,
+      );
+      if (route.status == CorridorRouteStatus.staleGraph) {
+        await _refreshRoadGraphFor(
+          targetMode,
+          dataMode: _session.dataMode,
+        ).catchError((_) {});
+      }
+      return route;
+    } on AppFailure catch (failure) {
+      if (failure.code == 'STALE_GRAPH' || failure.code == 'GRAPH_STALE') {
+        await _refreshRoadGraphFor(
+          targetMode,
+          dataMode: _session.dataMode,
+        ).catchError((_) {});
+      }
+      rethrow;
+    }
+  });
 
   @override
-  Future<AppResult<QrPreview>> inspectQr(String rawEnvelope) async =>
-      AppError<QrPreview>(_unavailable('Pindai QR'));
+  Stream<List<EventLocalReceipt>> watchOutboxReceipts(AppMode mode) {
+    return Stream<List<EventLocalReceipt>>.multi((controller) {
+      StreamSubscription<SessionState>? sessionSub;
+      StreamSubscription<List<EventLocalReceipt>>? dbSub;
+      String? boundKey;
+
+      void rebind() {
+        final session = _session;
+        final canRead =
+            !_disposed &&
+            session.isAuthenticated &&
+            !session.isPrivateScopeLocked &&
+            session.accountId != null &&
+            session.communityId != null;
+        final nextKey = canRead
+            ? '${session.accountId}|${session.communityId}|${session.dataMode.wireName}|${mode.wireName}'
+            : 'locked';
+        if (boundKey == nextKey) return;
+        boundKey = nextKey;
+        unawaited(dbSub?.cancel());
+        dbSub = null;
+        if (!canRead) {
+          if (!controller.isClosed) {
+            controller.add(const <EventLocalReceipt>[]);
+          }
+          return;
+        }
+        dbSub = _outbox
+            .watchReceipts(session.withAppMode(mode))
+            .listen(
+              (rows) {
+                if (!controller.isClosed) controller.add(rows);
+              },
+              onError: (Object err, StackTrace st) {
+                if (!controller.isClosed) controller.addError(err, st);
+              },
+            );
+      }
+
+      sessionSub = _sessionCtrl.stream.listen((_) => rebind());
+      rebind();
+      controller.onCancel = () {
+        unawaited(sessionSub?.cancel());
+        unawaited(dbSub?.cancel());
+        sessionSub = null;
+        dbSub = null;
+        boundKey = null;
+      };
+    });
+  }
 
   @override
-  Future<AppResult<RelayReceipt>> importQr(QrPreview preview) async =>
-      AppError<RelayReceipt>(_unavailable('Relay QR'));
+  Future<AppResult<String>> exportQr(String eventId) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    return _outbox.exportQr(session, eventId);
+  });
 
-  // Private view adapters are pending. These streams don't publish fixtures
-  // or read unverified cached projections into an active session.
   @override
-  Stream<CycleView?> watchActiveCycle() => Stream<CycleView?>.value(null);
+  Future<AppResult<QrPreview>> inspectQr(String rawEnvelope) =>
+      guardIo(() async {
+        final revision = _sessionRevision;
+        final session = _session;
+        _requirePrivateScope(session, revision);
+        if (!_canRelayQr(session.role)) {
+          throw AppFailure.forbidden(code: 'FORBIDDEN');
+        }
+        try {
+          await _outbox.refreshTrustRoster(session, _sessionClient, _authApi);
+        } on AppFailure catch (failure) {
+          await _lockOnDeniedScope(session, revision, failure);
+          if (failure.kind == AppFailureKind.unauthorized ||
+              failure.kind == AppFailureKind.forbidden) {
+            rethrow;
+          }
+        }
+        _requirePrivateScope(session, revision);
+        return _outbox.inspectQr(session, rawEnvelope);
+      });
+
+  @override
+  Future<AppResult<RelayReceipt>> importQr(QrPreview preview) =>
+      guardIo(() async {
+        final revision = _sessionRevision;
+        final session = _session;
+        _requirePrivateScope(session, revision);
+        if (!_canRelayQr(session.role)) {
+          throw AppFailure.forbidden(code: 'FORBIDDEN');
+        }
+        final receipt = await _outbox.importQr(
+          session,
+          preview,
+          assertCurrent: () => _requirePrivateScope(session, revision),
+        );
+        if (_isCurrent(revision)) {
+          final counts = await guardIo(() => _outbox.counts(session));
+          if (_isCurrent(revision)) {
+            final values = counts.dataOrNull;
+            if (values != null) {
+              _emitSync(outboxCounts: values);
+            }
+          }
+        }
+        return receipt;
+      });
+
+  bool _canRelayQr(UserRole role) =>
+      role == UserRole.petugasPosko ||
+      role == UserRole.koordinatorRt ||
+      role == UserRole.koordinatorDesa;
+
+  Stream<T> _watchScoped<T>(T Function(ScopedProjectionBundle bundle) select) {
+    return Stream<T>.multi((controller) {
+      StreamSubscription<SessionState>? sessionSub;
+      StreamSubscription<ScopedProjectionBundle>? dbSub;
+      String? boundKey;
+
+      void rebind() {
+        final session = _session;
+        final canRead =
+            !_disposed &&
+            session.isAuthenticated &&
+            !session.isPrivateScopeLocked &&
+            session.accountId != null &&
+            session.communityId != null;
+        final nextKey = canRead
+            ? '${session.accountId}|${session.communityId}|${session.dataMode.wireName}|${session.appMode.wireName}|${session.scopeEpoch}'
+            : 'locked|${session.dataMode.wireName}|${session.appMode.wireName}';
+        if (boundKey == nextKey) return;
+        boundKey = nextKey;
+        unawaited(dbSub?.cancel());
+        dbSub = null;
+        if (!canRead) {
+          if (!controller.isClosed) {
+            controller.add(select(ScopedProjectionBundle.empty(session)));
+          }
+          return;
+        }
+        dbSub = _projectionReader
+            .watchBundle(session)
+            .listen(
+              (bundle) {
+                if (!controller.isClosed) controller.add(select(bundle));
+              },
+              onError: (Object err, StackTrace st) {
+                if (!controller.isClosed) controller.addError(err, st);
+              },
+            );
+      }
+
+      sessionSub = _sessionCtrl.stream.listen((_) => rebind());
+      rebind();
+      controller.onCancel = () {
+        unawaited(sessionSub?.cancel());
+        unawaited(dbSub?.cancel());
+        sessionSub = null;
+        dbSub = null;
+        boundKey = null;
+      };
+    });
+  }
+
+  @override
+  Stream<CycleView?> watchActiveCycle() =>
+      _watchScoped((bundle) => bundle.activeCycle);
 
   @override
   Stream<OperationView?> watchActiveOperation() =>
-      Stream<OperationView?>.value(null);
+      _watchScoped((bundle) => bundle.activeOperation);
 
   @override
-  Stream<List<AreaView>> watchAreas() => Stream<List<AreaView>>.value(const []);
+  Stream<List<AreaView>> watchAreas() => _watchScoped((bundle) => bundle.areas);
 
   @override
   Stream<List<HouseholdView>> watchHouseholds() =>
-      Stream<List<HouseholdView>>.value(const <HouseholdView>[]);
+      _watchScoped((bundle) => bundle.households);
 
   @override
   Stream<List<ResidentView>> watchResidents() =>
-      Stream<List<ResidentView>>.value(const <ResidentView>[]);
+      _watchScoped((bundle) => bundle.residents);
 
   @override
   Stream<List<ManagedAccountView>> watchManagedAccounts() =>
@@ -1185,11 +1526,11 @@ class HttpJagaRepository implements JagaRepository {
 
   @override
   Stream<List<TaskView>> watchTasks(TaskFilter filter) =>
-      Stream<List<TaskView>>.value(const <TaskView>[]);
+      _watchScoped((bundle) => bundle.tasksFor(filter));
 
   @override
   Stream<List<HelpRequestView>> watchHelpRequests() =>
-      Stream<List<HelpRequestView>>.value(const <HelpRequestView>[]);
+      _watchScoped((bundle) => bundle.helpRequests);
 
   @override
   Stream<List<InboxItemView>> watchInbox() async* {
@@ -1200,41 +1541,402 @@ class HttpJagaRepository implements JagaRepository {
   /// Zero counts with a null `asOfUtc` mean "no snapshot loaded", not
   /// "zero households confirmed". Guest surfaces never render this.
   @override
-  Stream<DashboardView> watchDashboard() => Stream<DashboardView>.value(
-    DashboardView(
-      dataMode: _session.dataMode,
-      appMode: AppMode.operational,
-      snapshotHouseholds: 0,
-      confirmedHouseholds: 0,
-      openHelpRequests: 0,
-      activeTasks: 0,
-      operationTargetPersons: 0,
-      verifiedArrivals: 0,
-      unresolvedConflicts: 0,
-      localPendingEvents: 0,
-    ),
-  );
+  Stream<DashboardView> watchDashboard() =>
+      _watchScoped((bundle) => bundle.dashboard);
 
   @override
-  bool get supportsHandovers => false;
+  bool get supportsHandovers => true;
+
+  bool get _canReadStaffEndpoints =>
+      !_disposed &&
+      _session.isAuthenticated &&
+      !_session.mustChangePassword &&
+      !_session.isPrivateScopeLocked &&
+      _session.role != UserRole.warga &&
+      _session.role != UserRole.guest;
+
+  bool get _canReadCoordinatorEndpoints =>
+      _canReadStaffEndpoints &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt);
+
+  Future<void> _refreshHandoversFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _handoversApi.fetchHandovers(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _handovers[mode] = List<HandoverRecordView>.unmodifiable(items);
+    _handoverCtrl.add(mode);
+  }
+
+  Future<void> _refreshReviewsFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _governanceApi.fetchReviews(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _reviews[mode] = List<ReviewCaseView>.unmodifiable(items);
+    _governanceCtrl.add(mode);
+  }
+
+  Future<void> _refreshVisitorsFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _governanceApi.fetchVisitors(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _visitors[mode] = List<VisitorView>.unmodifiable(items);
+    _governanceCtrl.add(mode);
+  }
+
+  Future<void> _refreshFollowupsFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _governanceApi.fetchFollowups(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _followups[mode] = List<FollowupCaseView>.unmodifiable(items);
+    _governanceCtrl.add(mode);
+  }
+
+  Future<void> _refreshContingencyFor(AppMode mode) async {
+    final revision = _sessionRevision;
+    final items = await _withBearerRetry(
+      (token) => _governanceApi.fetchContingencyJournals(
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+      ),
+    );
+    if (!_isCurrent(revision) || _disposed) return;
+    _contingencyJournals[mode] = List<ContingencyJournalView>.unmodifiable(
+      items,
+    );
+    _governanceCtrl.add(mode);
+  }
+
+  Stream<List<T>> _watchModeList<T>({
+    required AppMode mode,
+    required Stream<AppMode> updates,
+    required bool Function() canRead,
+    required List<T>? Function() current,
+    required String refreshKey,
+    required Future<void> Function() refresh,
+  }) {
+    return Stream<List<T>>.multi((controller) {
+      StreamSubscription<SessionState>? sessionSub;
+      StreamSubscription<AppMode>? updateSub;
+
+      void emitCurrent() {
+        if (controller.isClosed) return;
+        if (!canRead()) {
+          controller.add(const <Never>[]);
+          return;
+        }
+        final cached = current();
+        controller.add(cached ?? const <Never>[]);
+        if (cached == null && _lazyRefreshStarted.add(refreshKey)) {
+          unawaited(
+            refresh().catchError((_) {
+              _lazyRefreshStarted.remove(refreshKey);
+            }),
+          );
+        }
+      }
+
+      sessionSub = _sessionCtrl.stream.listen((_) => emitCurrent());
+      updateSub = updates.listen((changedMode) {
+        if (changedMode == mode) emitCurrent();
+      });
+      emitCurrent();
+      controller.onCancel = () {
+        unawaited(sessionSub?.cancel());
+        unawaited(updateSub?.cancel());
+      };
+    });
+  }
 
   @override
   Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) =>
-      Stream<List<HandoverRecordView>>.value(const <HandoverRecordView>[]);
+      _watchModeList(
+        mode: mode,
+        updates: _handoverCtrl.stream,
+        canRead: () => _canReadStaffEndpoints,
+        current: () => _handovers[mode],
+        refreshKey: 'handover:${mode.wireName}',
+        refresh: () => _refreshHandoversFor(mode),
+      );
 
   @override
   Future<AppResult<HandoverRecordView>> createHandover(
     CreateHandoverCommand command,
-  ) async => AppError<HandoverRecordView>(
-    _unavailable('Serah terima shift dan perangkat'),
-  );
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    final incomingActorId = command.incomingActorId?.trim();
+    if (incomingActorId == null ||
+        !WireJson.uuidPattern.hasMatch(incomingActorId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Pilih petugas atau koordinator penerima serah terima.',
+      );
+    }
+    if ((command.operationId == null ||
+            !WireJson.uuidPattern.hasMatch(command.operationId!)) &&
+        (command.siteId == null ||
+            !WireJson.uuidPattern.hasMatch(command.siteId!))) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Serah terima membutuhkan konteks operasi atau posko.',
+      );
+    }
+    final created = await _withBearerRetry(
+      (token) => _handoversApi.createHandover(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _handovers[command.mode] ?? const <HandoverRecordView>[];
+    _handovers[command.mode] = List<HandoverRecordView>.unmodifiable([
+      created,
+      ...list.where((h) => h.id != created.id),
+    ]);
+    if (!_disposed) _handoverCtrl.add(command.mode);
+    return created;
+  });
 
   @override
   Future<AppResult<HandoverRecordView>> acknowledgeHandover(
     AckHandoverCommand command,
-  ) async => AppError<HandoverRecordView>(
-    _unavailable('Konfirmasi serah terima shift dan perangkat'),
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (!WireJson.uuidPattern.hasMatch(command.handoverId)) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID serah terima tidak valid.',
+      );
+    }
+    final updated = await _withBearerRetry(
+      (token) => _handoversApi.acknowledgeHandover(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _handovers[command.mode] ?? const <HandoverRecordView>[];
+    final next = list.any((h) => h.id == updated.id)
+        ? list.map((h) => h.id == updated.id ? updated : h).toList()
+        : [updated, ...list];
+    _handovers[command.mode] = List<HandoverRecordView>.unmodifiable(next);
+    if (!_disposed) _handoverCtrl.add(command.mode);
+    return updated;
+  });
+
+  @override
+  bool get supportsGovernance => true;
+
+  @override
+  Stream<List<ReviewCaseView>> watchReviews(AppMode mode) => _watchModeList(
+    mode: mode,
+    updates: _governanceCtrl.stream,
+    canRead: () => _canReadCoordinatorEndpoints,
+    current: () => _reviews[mode],
+    refreshKey: 'reviews:${mode.wireName}',
+    refresh: () => _refreshReviewsFor(mode),
   );
+
+  @override
+  Future<AppResult<ReviewCaseView>> resolveReview(
+    ResolveReviewCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role != UserRole.koordinatorDesa &&
+        session.role != UserRole.koordinatorRt) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.reviewId) ||
+        command.disposition.trim().isEmpty ||
+        command.reason.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Disposisi dan alasan resolusi review wajib diisi.',
+      );
+    }
+    final resolved = await _withBearerRetry(
+      (token) => _governanceApi.resolveReview(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _reviews[command.mode] ?? const <ReviewCaseView>[];
+    final next = list.any((r) => r.id == resolved.id)
+        ? list.map((r) => r.id == resolved.id ? resolved : r).toList()
+        : [resolved, ...list];
+    _reviews[command.mode] = List<ReviewCaseView>.unmodifiable(next);
+    if (!_disposed) _governanceCtrl.add(command.mode);
+    return resolved;
+  });
+
+  @override
+  Stream<List<VisitorView>> watchVisitors(AppMode mode) => _watchModeList(
+    mode: mode,
+    updates: _governanceCtrl.stream,
+    canRead: () => _canReadStaffEndpoints,
+    current: () => _visitors[mode],
+    refreshKey: 'visitors:${mode.wireName}',
+    refresh: () => _refreshVisitorsFor(mode),
+  );
+
+  @override
+  Future<AppResult<VisitorMatchResult>> matchVisitor(
+    MatchVisitorCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.visitorId) ||
+        command.reason.trim().isEmpty ||
+        (command.decision == VisitorMatchDecision.match &&
+            (command.residentId == null ||
+                !WireJson.uuidPattern.hasMatch(command.residentId!)))) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Data pencocokan pengunjung wajib dilengkapi.',
+      );
+    }
+    final result = await _withBearerRetry(
+      (token) => _governanceApi.matchVisitor(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list = _visitors[command.mode] ?? const <VisitorView>[];
+    _visitors[command.mode] = List<VisitorView>.unmodifiable(
+      list.map(
+        (v) => v.id == result.visitorId
+            ? VisitorView(
+                id: v.id,
+                communityId: v.communityId,
+                operationId: v.operationId,
+                journalId: v.journalId,
+                siteId: v.siteId,
+                minimalLabel: v.minimalLabel,
+                observationCode: v.observationCode,
+                observerId: v.observerId,
+                eventId: v.eventId,
+                observedAtUtc: v.observedAtUtc,
+                status: result.status,
+              )
+            : v,
+      ),
+    );
+    if (!_disposed) _governanceCtrl.add(command.mode);
+    return result;
+  });
+
+  @override
+  Stream<List<FollowupCaseView>> watchFollowups(AppMode mode) => _watchModeList(
+    mode: mode,
+    updates: _governanceCtrl.stream,
+    canRead: () => _canReadStaffEndpoints,
+    current: () => _followups[mode],
+    refreshKey: 'followups:${mode.wireName}',
+    refresh: () => _refreshFollowupsFor(mode),
+  );
+
+  @override
+  Stream<List<ContingencyJournalView>> watchContingencyJournals(AppMode mode) =>
+      _watchModeList(
+        mode: mode,
+        updates: _governanceCtrl.stream,
+        canRead: () => _canReadCoordinatorEndpoints,
+        current: () => _contingencyJournals[mode],
+        refreshKey: 'contingency:${mode.wireName}',
+        refresh: () => _refreshContingencyFor(mode),
+      );
+
+  @override
+  Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
+    MapContingencyCommand command,
+  ) => guardIo(() async {
+    final revision = _sessionRevision;
+    final session = _session;
+    _requirePrivateScope(session, revision);
+    if (session.role != UserRole.koordinatorDesa &&
+        session.role != UserRole.koordinatorRt) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+    if (!WireJson.uuidPattern.hasMatch(command.journalId) ||
+        !WireJson.uuidPattern.hasMatch(command.operationId) ||
+        command.reason.trim().isEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'ID jurnal, ID operasi, dan alasan pemetaan wajib diisi.',
+      );
+    }
+    final updated = await _withBearerRetry(
+      (token) => _governanceApi.mapContingencyJournal(
+        command: command,
+        accessToken: token,
+        expectedDataMode: session.dataMode,
+        expectedScopeEpoch: session.scopeEpoch,
+      ),
+    );
+    _requireRevision(revision);
+    final list =
+        _contingencyJournals[command.mode] ?? const <ContingencyJournalView>[];
+    final next = list.any((j) => j.id == updated.id)
+        ? list.map((j) => j.id == updated.id ? updated : j).toList()
+        : [updated, ...list];
+    _contingencyJournals[command.mode] =
+        List<ContingencyJournalView>.unmodifiable(next);
+    if (!_disposed) _governanceCtrl.add(command.mode);
+    return updated;
+  });
 
   @override
   void dispose() {
@@ -1244,5 +1946,7 @@ class HttpJagaRepository implements JagaRepository {
     _inboxCtrl.close();
     _roadGraphCtrl.close();
     _roadReportsCtrl.close();
+    _governanceCtrl.close();
+    _handoverCtrl.close();
   }
 }

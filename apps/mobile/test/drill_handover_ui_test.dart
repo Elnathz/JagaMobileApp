@@ -20,9 +20,13 @@ import 'package:jaga_mobile/features/shared_screens/sync_and_profile_screens.dar
 import 'package:material_ui/material_ui.dart';
 
 class _TrackingHandoverRepository extends FakeJagaRepository {
+  bool allowHandovers = true;
   final List<CreateHandoverCommand> capturedCreateHandovers =
       <CreateHandoverCommand>[];
   final List<AckHandoverCommand> capturedAckHandovers = <AckHandoverCommand>[];
+
+  @override
+  bool get supportsHandovers => allowHandovers;
 
   @override
   Future<AppResult<HandoverRecordView>> createHandover(
@@ -194,7 +198,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(controller.scopedHandovers, isEmpty);
 
-        // 4. HttpJagaRepository fail-closed check
+        // 4. HttpJagaRepository wires handovers and fails closed when guest
         final db = JagaDatabase(NativeDatabase.memory());
         addTearDown(db.close);
         final client = ApiClient(
@@ -217,12 +221,20 @@ void main() {
         addTearDown(httpRepo.dispose);
         final httpCtrl = AppController(repository: httpRepo);
         addTearDown(httpCtrl.dispose);
-        expect(httpCtrl.supportsHandovers, isFalse);
+        expect(httpCtrl.supportsHandovers, isTrue);
+        expect(httpCtrl.scopedHandovers, isEmpty);
+
+        // Verify unsupported-handover repository disables creation cleanly
+        final unsupportedRepo = _TrackingHandoverRepository()
+          ..allowHandovers = false;
+        addTearDown(unsupportedRepo.dispose);
+        final unsupportedCtrl = AppController(repository: unsupportedRepo);
+        addTearDown(unsupportedCtrl.dispose);
 
         await tester.pumpWidget(
           _wrap(
-            controller: httpCtrl,
-            builder: (_) => ShiftHandoverScreen(controller: httpCtrl),
+            controller: unsupportedCtrl,
+            builder: (_) => ShiftHandoverScreen(controller: unsupportedCtrl),
           ),
         );
         await tester.pumpAndSettle();

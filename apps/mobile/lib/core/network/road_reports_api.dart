@@ -13,6 +13,8 @@ class RoadReportsApi {
 
   final ApiClient _client;
   final RoutingApi _routingApi;
+  final Map<AppMode, ({String community, RoadSnapshot snapshot})> _snapshots =
+      <AppMode, ({String community, RoadSnapshot snapshot})>{};
 
   Future<RoadGraphSnapshotView> fetchRoadGraph({
     required String community,
@@ -27,6 +29,7 @@ class RoadReportsApi {
     final nodeLabels = <String, String>{
       for (final n in snap.nodes) n.id: n.label,
     };
+    _snapshots[mode] = (community: community, snapshot: snap);
     return RoadGraphSnapshotView(
       graphVersion: snap.graphVersion,
       routingRevision: snap.routingRevision,
@@ -34,6 +37,18 @@ class RoadReportsApi {
       sourceRef: snap.sourceRef,
       mode: snap.mode,
       dataMode: snap.dataMode,
+      destinations: snap.destinations
+          .map(
+            (d) => RoadDestinationView(
+              siteId: d.siteId,
+              nodeId: d.nodeId,
+              label: d.label,
+              kind: d.kind,
+              state: d.state,
+              eligible: d.eligible,
+            ),
+          )
+          .toList(growable: false),
       nodes: snap.nodes
           .map(
             (n) => RoadNodeView(
@@ -75,6 +90,69 @@ class RoadReportsApi {
             );
           })
           .toList(growable: false),
+    );
+  }
+
+  Future<CorridorRouteView> calculateRoute({
+    required String community,
+    required AppMode mode,
+    required DataMode expectedDataMode,
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+  }) async {
+    var cached = _snapshots[mode];
+    if (cached == null ||
+        cached.community != community ||
+        cached.snapshot.dataMode != expectedDataMode) {
+      await fetchRoadGraph(
+        community: community,
+        mode: mode,
+        expectedDataMode: expectedDataMode,
+      );
+      cached = _snapshots[mode];
+    }
+    if (cached == null) {
+      throw const AppFailure(
+        kind: AppFailureKind.unavailable,
+        code: 'GRAPH_UNAVAILABLE',
+        userMessage: 'Data koridor jalan belum tersedia.',
+        isRetryable: true,
+      );
+    }
+    final rawSnapshot = cached.snapshot;
+    final route = await _routingApi.calculateRoute(
+      community: community,
+      snapshot: rawSnapshot,
+      startNodeId: startNodeId,
+      destinationSiteId: destinationSiteId,
+      profile: _toRoutingProfile(profile),
+    );
+    return CorridorRouteView(
+      status: _mapRouteStatus(route.status),
+      startNodeId: startNodeId,
+      destinationSiteId: destinationSiteId,
+      profile: profile,
+      reason: route.reason,
+      edgeIds: route.edgeIds,
+      geometry: route.geometry
+          .map(
+            (p) => RoadPointView(latitude: p.latitude, longitude: p.longitude),
+          )
+          .toList(growable: false),
+      distanceMeters: route.distanceMeters,
+      graphVersion: route.graphVersion,
+      routingRevision: route.routingRevision,
+      computedAtUtc: route.computedAtUtc,
+      serverTimeUtc: route.serverTimeUtc,
+      validUntilUtc: route.validUntilUtc,
+      sourceRef: route.sourceRef,
+      mode: route.mode,
+      dataMode: route.dataMode,
+      canDisplayCheck: (current) =>
+          current.graphVersion == rawSnapshot.graphVersion &&
+          current.routingRevision == rawSnapshot.routingRevision &&
+          route.canDisplayPolylineFor(currentSnapshot: rawSnapshot),
     );
   }
 
@@ -309,6 +387,25 @@ class RoadReportsApi {
 
   RoadTravelProfile _mapTravelProfile(TravelProfile profile) =>
       _parseProfileWire(profile.wireName);
+
+  TravelProfile _toRoutingProfile(RoadTravelProfile profile) =>
+      switch (profile) {
+        RoadTravelProfile.walk => TravelProfile.walk,
+        RoadTravelProfile.wheelchair => TravelProfile.wheelchair,
+        RoadTravelProfile.motorcycle => TravelProfile.motorcycle,
+        RoadTravelProfile.car => TravelProfile.car,
+        RoadTravelProfile.evacVehicle => TravelProfile.evacuationVehicle,
+      };
+
+  CorridorRouteStatus _mapRouteStatus(RouteStatus status) => switch (status) {
+    RouteStatus.available => CorridorRouteStatus.available,
+    RouteStatus.noRoute => CorridorRouteStatus.noRoute,
+    RouteStatus.outsideCoverage => CorridorRouteStatus.outsideCoverage,
+    RouteStatus.staleGraph => CorridorRouteStatus.staleGraph,
+    RouteStatus.destinationUnavailable =>
+      CorridorRouteStatus.destinationUnavailable,
+    RouteStatus.reviewRequired => CorridorRouteStatus.reviewRequired,
+  };
 
   RoadTravelProfile _parseProfileWire(String wire, {String? requestId}) {
     for (final p in RoadTravelProfile.values) {

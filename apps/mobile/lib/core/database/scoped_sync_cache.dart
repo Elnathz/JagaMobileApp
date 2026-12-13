@@ -20,14 +20,54 @@ class ScopedSyncCache {
 
   Future<ScopedSyncSnapshot?> read(SessionState session) async {
     final row = await _row(session);
-    if (row == null ||
-        row.dataMode != session.dataMode.wireName ||
-        row.communityId != session.communityId ||
-        row.scopeEpoch != session.scopeEpoch) {
+    if (!_matchesSession(session, row)) {
       return null;
     }
     return row;
   }
+
+  Future<({DateTime? asOfUtc, Map<String, Object?> projections})?>
+  readProjections(SessionState session) async {
+    final row = await read(session);
+    if (row == null) return null;
+    final meta = await _meta(session);
+    final projections = await _decrypt(session, row);
+    return (
+      asOfUtc: meta?.lastPullSuccessUtc ?? meta?.serverTimeAnchorUtc,
+      projections: projections,
+    );
+  }
+
+  Stream<({DateTime? asOfUtc, Map<String, Object?> projections})?>
+  watchProjections(SessionState session) {
+    final accountId = session.accountId;
+    if (accountId == null) {
+      return Stream<
+        ({DateTime? asOfUtc, Map<String, Object?> projections})?
+      >.value(null);
+    }
+    return (_db.select(_db.scopedSyncSnapshots)..where(
+          (t) =>
+              t.accountId.equals(accountId) &
+              t.mode.equals(session.appMode.wireName),
+        ))
+        .watchSingleOrNull()
+        .asyncMap((row) async {
+          if (!_matchesSession(session, row)) return null;
+          final meta = await _meta(session);
+          final projections = await _decrypt(session, row!);
+          return (
+            asOfUtc: meta?.lastPullSuccessUtc ?? meta?.serverTimeAnchorUtc,
+            projections: projections,
+          );
+        });
+  }
+
+  bool _matchesSession(SessionState session, ScopedSyncSnapshot? row) =>
+      row != null &&
+      row.dataMode == session.dataMode.wireName &&
+      row.communityId == session.communityId &&
+      row.scopeEpoch == session.scopeEpoch;
 
   Future<void> install(
     SessionState session,

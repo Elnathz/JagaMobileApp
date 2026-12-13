@@ -26,7 +26,8 @@ enum SubjectKind {
   task('task'),
   cycle('cycle'),
   visitor('visitor'),
-  handover('handover');
+  handover('handover'),
+  journal('journal');
 
   const SubjectKind(this.wireName);
   final String wireName;
