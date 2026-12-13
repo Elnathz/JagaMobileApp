@@ -8,6 +8,14 @@ JAGA dirancang agar tetap bisa dipakai di wilayah lereng gunung atau posko darur
 
 ---
 
+## Unduh Aplikasi
+
+Aplikasi Android JAGA dapat diunduh melalui situs berikut:
+
+- **https://jaga.mulaipullih.my.id**
+
+---
+
 ## Mengapa JAGA Dibuat?
 
 Saat status gunung api naik ke **Siaga (Level III)** atau **Awas (Level IV)**, informasi resmi sebenarnya sudah dirilis oleh pemerintah. Namun di lapangan, pengurus RT, relawan, dan warga sering menghadapi kendala nyata:
