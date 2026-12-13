@@ -44,6 +44,10 @@ class _TrackingRoadRepository extends FakeJagaRepository {
       <CreateRoadReportCommand>[];
   final List<VerifyRoadReportCommand> capturedVerifyCommands =
       <VerifyRoadReportCommand>[];
+  bool allowRoadReports = true;
+
+  @override
+  bool get supportsRoadReports => allowRoadReports;
 
   @override
   Future<AppResult<RoadReportView>> submitRoadReport(
@@ -525,10 +529,17 @@ void main() {
 
         final httpCtrl = AppController(repository: httpRepo);
         addTearDown(httpCtrl.dispose);
+        expect(httpCtrl.supportsRoadReports, isTrue);
+
+        final unsupportedRepo = _TrackingRoadRepository()
+          ..allowRoadReports = false;
+        addTearDown(unsupportedRepo.dispose);
+        final unsupportedCtrl = AppController(repository: unsupportedRepo);
+        addTearDown(unsupportedCtrl.dispose);
         await tester.pumpWidget(
           _wrap(
-            controller: httpCtrl,
-            builder: (_) => RoadConditionsScreen(controller: httpCtrl),
+            controller: unsupportedCtrl,
+            builder: (_) => RoadConditionsScreen(controller: unsupportedCtrl),
           ),
         );
         await tester.pumpAndSettle();

@@ -23,6 +23,8 @@ class StoredSession {
     this.areaId,
     this.householdId,
     this.scopeEpoch = 0,
+    this.deviceId,
+    this.keyId,
     this.leaseId,
     this.leaseExpiresAtUtc,
     this.rosterVersion,
@@ -41,6 +43,8 @@ class StoredSession {
   final String? areaId;
   final String? householdId;
   final int scopeEpoch;
+  final String? deviceId;
+  final String? keyId;
   final String? leaseId;
   final DateTime? leaseExpiresAtUtc;
   final int? rosterVersion;
@@ -52,6 +56,8 @@ class StoredSession {
     DateTime? refreshExpiresAtUtc,
     bool? mustChangePassword,
     int? scopeEpoch,
+    String? deviceId,
+    String? keyId,
     String? leaseId,
     DateTime? leaseExpiresAtUtc,
     int? rosterVersion,
@@ -70,6 +76,8 @@ class StoredSession {
       areaId: areaId,
       householdId: householdId,
       scopeEpoch: scopeEpoch ?? this.scopeEpoch,
+      deviceId: deviceId ?? this.deviceId,
+      keyId: keyId ?? this.keyId,
       leaseId: leaseId ?? this.leaseId,
       leaseExpiresAtUtc: leaseExpiresAtUtc ?? this.leaseExpiresAtUtc,
       rosterVersion: rosterVersion ?? this.rosterVersion,
@@ -90,6 +98,8 @@ class StoredSession {
     'area_id': areaId,
     'household_id': householdId,
     'scope_epoch': scopeEpoch,
+    'device_id': deviceId,
+    'key_id': keyId,
     'lease_id': leaseId,
     'lease_expires_at': leaseExpiresAtUtc?.toIso8601String(),
     'roster_version': rosterVersion,
@@ -147,6 +157,8 @@ class SessionStore {
       areaId: json['area_id'] as String?,
       householdId: json['household_id'] as String?,
       scopeEpoch: json['scope_epoch'] is int ? json['scope_epoch'] as int : 0,
+      deviceId: json['device_id'] as String?,
+      keyId: json['key_id'] as String?,
       leaseId: json['lease_id'] as String?,
       leaseExpiresAtUtc: _dateOrNull(json, 'lease_expires_at'),
       rosterVersion: json['roster_version'] as int?,

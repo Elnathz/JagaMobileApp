@@ -49,6 +49,7 @@ final jagaRepositoryProvider = Provider<JagaRepository>((ref) {
         receiveTimeout: config.receiveTimeout,
       ),
       database: ref.watch(jagaDatabaseProvider),
+      publicCommunity: config.community,
     );
   } else {
     repo = FakeJagaRepository();

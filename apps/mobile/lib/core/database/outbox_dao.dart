@@ -23,6 +23,7 @@ part 'outbox_dao.g.dart';
     ScopedHelpRequests,
     TrustRosters,
     SyncMetas,
+    ScopedSyncSnapshots,
     InboxItems,
   ],
 )
@@ -150,6 +151,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   Future<void> applyServerReceiptAtomic({
     required EventReceiptsCompanion receipt,
     String? errorCode,
+    DateTime? nextRetryAtUtc,
   }) {
     return transaction(() async {
       final eventId = receipt.eventId.value;
@@ -191,6 +193,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
             retryCount: Value(stored.retryCount + 1),
             errorCode: Value(errorCode ?? receipt.code.value),
             lastAttemptAtUtc: Value(DateTime.now().toUtc()),
+            nextRetryAtUtc: Value(nextRetryAtUtc),
           ),
         );
         return;
@@ -229,6 +232,7 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
           status: Value(derivedStatus.name),
           errorCode: Value(errorCode),
           lastAttemptAtUtc: Value(DateTime.now().toUtc()),
+          nextRetryAtUtc: const Value(null),
         ),
       );
 
@@ -277,6 +281,9 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   ///   high-water mark reaches that `changeSeq`.
   /// - `accepted` + `applied=true` + `changeSeq == null` never clears here; it
   ///   waits for [commitBootstrapAtomic].
+  ///
+  /// [reconcileOverlays] requires the caller to know that the queued event and
+  /// receipt belong to the same server data namespace as this snapshot.
   Future<int> commitRegularPullAtomic({
     required String accountId,
     required String mode,
@@ -286,6 +293,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     required String nextCursor,
     required Future<int?> Function() applyProjections,
     DateTime? pulledAtUtc,
+    bool reconcileOverlays = true,
+    String? expectedOriginDataMode,
   }) {
     _assertValidMode(mode);
     _assertValidCursor(nextCursor);
@@ -333,9 +342,12 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
         throw _scopeMismatch();
       }
 
+      if (!reconcileOverlays) return 0;
       return _clearEligibleOverlays(
         accountId: accountId,
         mode: mode,
+        communityId: expectedCommunityId,
+        expectedOriginDataMode: expectedOriginDataMode,
         highWaterSeq: highWaterSeq,
         isBootstrap: false,
       );
@@ -354,7 +366,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   /// Existing mode-bound private projections for the account are replaced
   /// inside the transaction before [applyProjections] writes the snapshot.
   /// Bootstrap is the only path that may clear `applied=true` overlays whose
-  /// receipt carried no `changeSeq`; there is no public bypass flag.
+  /// receipt carried no `changeSeq`. [reconcileOverlays] has the same
+  /// namespace requirement as [commitRegularPullAtomic].
   Future<int> commitBootstrapAtomic({
     required String accountId,
     required String mode,
@@ -364,6 +377,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     required String nextCursor,
     required Future<int?> Function() applyProjections,
     DateTime? pulledAtUtc,
+    bool reconcileOverlays = true,
+    String? expectedOriginDataMode,
   }) {
     _assertValidMode(mode);
     _assertValidCursor(nextCursor);
@@ -414,9 +429,12 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
         ),
       );
 
+      if (!reconcileOverlays) return 0;
       return _clearEligibleOverlays(
         accountId: accountId,
         mode: mode,
+        communityId: communityId,
+        expectedOriginDataMode: expectedOriginDataMode,
         highWaterSeq: highWaterSeq,
         isBootstrap: true,
       );
@@ -479,6 +497,8 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
   Future<int> _clearEligibleOverlays({
     required String accountId,
     required String mode,
+    required String communityId,
+    required String? expectedOriginDataMode,
     required int? highWaterSeq,
     required bool isBootstrap,
   }) async {
@@ -493,6 +513,19 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
 
     var cleared = 0;
     for (final overlay in candidates) {
+      if (expectedOriginDataMode != null) {
+        final matchingOrigin =
+            await (select(outboxEvents)..where(
+                  (t) =>
+                      t.eventId.equals(overlay.eventId) &
+                      t.accountId.equals(accountId) &
+                      t.communityId.equals(communityId) &
+                      t.mode.equals(mode) &
+                      t.originDataMode.equals(expectedOriginDataMode),
+                ))
+                .getSingleOrNull();
+        if (matchingOrigin == null) continue;
+      }
       final receipt = await (select(
         eventReceipts,
       )..where((r) => r.eventId.equals(overlay.eventId))).getSingleOrNull();
@@ -515,6 +548,85 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
     }
     return cleared;
   }
+
+  Future<void> deferHttpRetry(
+    OutboxEvent event, {
+    required String errorCode,
+    required DateTime nextRetryAtUtc,
+  }) async {
+    await (update(outboxEvents)..where(
+          (t) =>
+              t.eventId.equals(event.eventId) &
+              t.bodySha256Hex.equals(event.bodySha256Hex) &
+              t.status.isIn([
+                OutboxStatus.pending.name,
+                OutboxStatus.relayed.name,
+              ]),
+        ))
+        .write(
+          OutboxEventsCompanion(
+            retryCount: Value(event.retryCount + 1),
+            errorCode: Value(errorCode),
+            lastAttemptAtUtc: Value(DateTime.now().toUtc()),
+            nextRetryAtUtc: Value(nextRetryAtUtc),
+          ),
+        );
+  }
+
+  Future<void> replaceTrustRoster({
+    required String accountId,
+    required String communityId,
+    required int rosterVersion,
+    required List<
+      ({
+        String deviceId,
+        String keyId,
+        String accountId,
+        String role,
+        String publicKeyB64,
+        DateTime leaseExpiresAtUtc,
+      })
+    >
+    devices,
+  }) {
+    return transaction(() async {
+      await (delete(
+        trustRosters,
+      )..where((t) => t.accountId.equals(accountId))).go();
+      for (final d in devices) {
+        await into(trustRosters).insertOnConflictUpdate(
+          TrustRostersCompanion.insert(
+            accountId: accountId,
+            keyId: d.keyId,
+            communityId: communityId,
+            deviceId: d.deviceId,
+            actorId: d.accountId,
+            role: d.role,
+            publicKeyB64: d.publicKeyB64,
+            leaseExpiresAtUtc: d.leaseExpiresAtUtc,
+            rosterVersion: rosterVersion,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<TrustRoster?> findTrustedDevice({
+    required String accountId,
+    required String communityId,
+    required String deviceId,
+    required String keyId,
+    required String actorId,
+  }) =>
+      (select(trustRosters)..where(
+            (t) =>
+                t.accountId.equals(accountId) &
+                t.communityId.equals(communityId) &
+                t.deviceId.equals(deviceId) &
+                t.keyId.equals(keyId) &
+                t.actorId.equals(actorId),
+          ))
+          .getSingleOrNull();
 
   /// Lists all pending or relayed events for [accountId] within explicit [mode]
   /// ordered by creation time.
@@ -552,6 +664,20 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
         .watch();
   }
 
+  /// Drops a stale feed checkpoint in one operation namespace.
+  Future<void> resetPullCheckpoint(String accountId, {required String mode}) {
+    _assertValidMode(mode);
+    return transaction(() async {
+      await _deleteScopedProjections(accountId, mode);
+      await (delete(scopedSyncSnapshots)
+            ..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode)))
+          .go();
+      await (delete(syncMetas)
+            ..where((t) => t.accountId.equals(accountId) & t.mode.equals(mode)))
+          .go();
+    });
+  }
+
   /// Purges ALL unauthorized private projections, overlays, inbox items,
   /// trust rosters, session metadata, and sync cursors/clock anchors for [accountId],
   /// while strictly preserving `outbox_events` and `event_receipts`.
@@ -583,6 +709,9 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
       )..where((t) => t.accountId.equals(accountId))).go();
       await (delete(
         trustRosters,
+      )..where((t) => t.accountId.equals(accountId))).go();
+      await (delete(
+        scopedSyncSnapshots,
       )..where((t) => t.accountId.equals(accountId))).go();
       await (delete(
         syncMetas,

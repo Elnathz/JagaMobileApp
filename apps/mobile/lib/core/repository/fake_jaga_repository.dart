@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../errors/app_failure.dart';
 import '../errors/app_result.dart';
+import '../maps/corridor_router.dart';
 import '../models/models.dart';
 import 'jaga_repository.dart';
 
@@ -124,6 +125,7 @@ class FakeJagaRepository implements JagaRepository {
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
   final _roadChangesCtrl = StreamController<void>.broadcast();
   final _handoverChangesCtrl = StreamController<void>.broadcast();
+  final _governanceCtrl = StreamController<void>.broadcast();
 
   late List<VolcanoView> _volcanoes;
   ReportVersionView? _latestReport;
@@ -141,6 +143,11 @@ class FakeJagaRepository implements JagaRepository {
   late List<InboxItemView> _inbox;
 
   final List<HandoverRecordView> _handovers = <HandoverRecordView>[];
+  final List<ReviewCaseView> _reviews = <ReviewCaseView>[];
+  final List<VisitorView> _visitors = <VisitorView>[];
+  final List<FollowupCaseView> _followups = <FollowupCaseView>[];
+  final List<ContingencyJournalView> _contingencyJournals =
+      <ContingencyJournalView>[];
   final Map<String, ({String payloadHash, HandoverRecordView data})>
   _handoverReceipts =
       <String, ({String payloadHash, HandoverRecordView data})>{};
@@ -531,6 +538,69 @@ class FakeJagaRepository implements JagaRepository {
           status: HandoverStatus.waitingAck,
         ),
       );
+
+    _reviews
+      ..clear()
+      ..add(
+        ReviewCaseView(
+          id: '10000000-0000-4000-8000-000000000911',
+          communityId: _communityId,
+          mode: AppMode.operational,
+          kind: 'whereabouts_conflict',
+          subjectKind: 'resident',
+          subjectId: '10000000-0000-4000-8000-000000000105',
+          expectedVersion: 1,
+          status: 'OPEN',
+          version: 1,
+          createdAtUtc: now.subtract(const Duration(minutes: 18)),
+        ),
+      );
+    _visitors
+      ..clear()
+      ..add(
+        VisitorView(
+          id: '10000000-0000-4000-8000-000000000921',
+          communityId: _communityId,
+          operationId: _activeOperation?.id,
+          siteId: _poskoGrantedSiteId,
+          minimalLabel: 'Tamu Posko Tanpa KTP',
+          observationCode: 'VISITOR_UNIDENTIFIED',
+          observerId: '10000000-0000-4000-8000-000000000014',
+          observedAtUtc: now.subtract(const Duration(minutes: 12)),
+          status: 'PENDING_MATCH',
+        ),
+      );
+    _followups
+      ..clear()
+      ..add(
+        FollowupCaseView(
+          id: '10000000-0000-4000-8000-000000000931',
+          communityId: _communityId,
+          mode: AppMode.operational,
+          contextId: _activeOperation?.id ?? _communityId,
+          subjectKind: 'resident',
+          subjectId: '10000000-0000-4000-8000-000000000105',
+          reasonKind: 'unreachable',
+          status: 'OPEN',
+          version: 1,
+          createdAtUtc: now.subtract(const Duration(minutes: 10)),
+        ),
+      );
+    _contingencyJournals
+      ..clear()
+      ..add(
+        ContingencyJournalView(
+          id: '10000000-0000-4000-8000-000000000941',
+          communityId: _communityId,
+          mode: AppMode.operational,
+          authorityRef: 'SK-CAMAT-DARURAT-01',
+          authoritySource: 'Kecamatan setempat',
+          authorityObservedAtUtc: now.subtract(const Duration(minutes: 40)),
+          actorId: '10000000-0000-4000-8000-000000000011',
+          status: 'PROVISIONAL',
+          createdAtUtc: now.subtract(const Duration(minutes: 40)),
+        ),
+      );
   }
 
   void _seedRoadGraphs(DateTime now) {
@@ -669,6 +739,16 @@ class FakeJagaRepository implements JagaRepository {
         dataMode: DataMode.fixture,
         nodes: nodes,
         segments: segments,
+        destinations: <RoadDestinationView>[
+          RoadDestinationView(
+            siteId: _poskoGrantedSiteId,
+            nodeId: nodes[3].nodeId,
+            label: 'Posko Balai Desa Tanjungreka',
+            kind: 'SHELTER',
+            state: 'open',
+            eligible: true,
+          ),
+        ],
       );
     }
 
@@ -955,6 +1035,7 @@ class FakeJagaRepository implements JagaRepository {
     );
     _roadChangesCtrl.add(null);
     _handoverChangesCtrl.add(null);
+    _governanceCtrl.add(null);
   }
 
   RoadGraphSnapshotView? _visibleRoadGraph(AppMode mode) {
@@ -1142,6 +1223,26 @@ class FakeJagaRepository implements JagaRepository {
   Stream<SyncView> watchSync() => _seeded(_buildSyncView, _syncCtrl.stream);
 
   @override
+  Stream<List<EventLocalReceipt>> watchOutboxReceipts(AppMode mode) => _seeded(
+    () => _canReadPrivateScope
+        ? List<EventLocalReceipt>.unmodifiable(
+            _currentAccountOutbox.reversed
+                .where((e) => e.mode == mode)
+                .map((e) => e.receipt),
+          )
+        : const <EventLocalReceipt>[],
+    _syncCtrl.stream.map(
+      (_) => _canReadPrivateScope
+          ? List<EventLocalReceipt>.unmodifiable(
+              _currentAccountOutbox.reversed
+                  .where((e) => e.mode == mode)
+                  .map((e) => e.receipt),
+            )
+          : const <EventLocalReceipt>[],
+    ),
+  );
+
+  @override
   Stream<List<InboxItemView>> watchInbox() => _seeded(
     () => _canReadPrivateScope
         ? List<InboxItemView>.unmodifiable(_inbox)
@@ -1293,18 +1394,19 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
-  Future<AppResult<BootstrapSnapshot>> bootstrap() => guardIo(() async {
-    if (simulateOffline) throw AppFailure.offline();
-    final now = DateTime.now().toUtc();
-    _lastServerContactUtc = now;
-    _emitAll();
-    return BootstrapSnapshot(
-      session: _session,
-      cursor: 'fixture-cursor-1',
-      serverTimeUtc: now,
-      dataMode: DataMode.fixture,
-    );
-  });
+  Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode}) =>
+      guardIo(() async {
+        if (simulateOffline) throw AppFailure.offline();
+        final now = DateTime.now().toUtc();
+        _lastServerContactUtc = now;
+        _emitAll();
+        return BootstrapSnapshot(
+          session: _session,
+          cursor: 'fixture-cursor-1',
+          serverTimeUtc: now,
+          dataMode: DataMode.fixture,
+        );
+      });
 
   /// Builds a schema-aligned 18-field JAGA2 body (matching `contracts/events.schema.json`)
   /// and queues it under the current account's isolated outbox.
@@ -2972,7 +3074,9 @@ class FakeJagaRepository implements JagaRepository {
   };
 
   @override
-  Future<AppResult<SyncRunResult>> syncNow() => guardIo(() async {
+  Future<AppResult<SyncRunResult>> syncNow({
+    AppMode? mode,
+  }) => guardIo(() async {
     _assertCanMutateLocally();
     if (simulateOffline) throw AppFailure.offline();
 
@@ -2984,6 +3088,7 @@ class FakeJagaRepository implements JagaRepository {
     var pulledChanges = 0;
 
     for (final entry in _currentAccountOutbox) {
+      if (mode != null && entry.mode != mode) continue;
       if (entry.receipt.status != OutboxStatus.pending &&
           entry.receipt.status != OutboxStatus.relayed) {
         continue;
@@ -3654,6 +3759,33 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  Future<AppResult<CorridorRouteView>> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+    AppMode? mode,
+  }) => guardIo(() async {
+    final targetMode = mode ?? _session.appMode;
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Perhitungan rute membutuhkan koneksi ke server.',
+      );
+    }
+    final snapshot = _roadGraphs[targetMode];
+    if (snapshot == null) {
+      throw AppFailure.notFound();
+    }
+    return CorridorRouter.calculate(
+      snapshot: snapshot,
+      sites: _sites,
+      startNodeId: startNodeId,
+      destinationSiteId: destinationSiteId,
+      profile: profile,
+      nowUtc: DateTime.now().toUtc(),
+    );
+  });
+
+  @override
   Future<AppResult<String>> exportQr(String eventId) => guardIo(() async {
     _assertCanMutateLocally(
       allowedRoles: const <UserRole>{
@@ -3996,8 +4128,256 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  bool get supportsGovernance => true;
+
+  bool get _canReadGovernance =>
+      _canReadPrivateScope &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko ||
+          _session.role == UserRole.relawan);
+
+  @override
+  Stream<List<ReviewCaseView>> watchReviews(AppMode mode) => _seeded(
+    () =>
+        _canReadGovernance &&
+            (_session.role == UserRole.koordinatorDesa ||
+                _session.role == UserRole.koordinatorRt)
+        ? _reviews.where((r) => r.mode == mode).toList(growable: false)
+        : const <ReviewCaseView>[],
+    _governanceCtrl.stream.map(
+      (_) =>
+          _canReadGovernance &&
+              (_session.role == UserRole.koordinatorDesa ||
+                  _session.role == UserRole.koordinatorRt)
+          ? _reviews.where((r) => r.mode == mode).toList(growable: false)
+          : const <ReviewCaseView>[],
+    ),
+  );
+
+  @override
+  Future<AppResult<ReviewCaseView>> resolveReview(
+    ResolveReviewCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.koordinatorDesa,
+        UserRole.koordinatorRt,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Resolusi review memerlukan koneksi ke server.',
+      );
+    }
+    final reason = command.reason.trim();
+    if (command.disposition.trim().isEmpty || reason.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Disposisi dan alasan resolusi review wajib diisi.',
+      );
+    }
+    final idx = _reviews.indexWhere(
+      (r) => r.id == command.reviewId && r.mode == command.mode,
+    );
+    if (idx == -1) throw AppFailure.notFound();
+    final current = _reviews[idx];
+    if (current.status == 'RESOLVED') {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'ALREADY_RESOLVED',
+        userMessage: 'Kasus review sudah diselesaikan.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    final updated = ReviewCaseView(
+      id: current.id,
+      communityId: current.communityId,
+      mode: current.mode,
+      kind: current.kind,
+      subjectKind: current.subjectKind,
+      subjectId: current.subjectId,
+      expectedVersion: current.expectedVersion,
+      status: 'RESOLVED',
+      assignedReviewerId: _session.accountId,
+      disposition: command.disposition.trim(),
+      dispositionReason: reason,
+      correctionEventId: current.correctionEventId,
+      version: current.version + 1,
+      createdAtUtc: current.createdAtUtc,
+      resolvedAtUtc: now,
+      evidence: current.evidence,
+    );
+    _reviews[idx] = updated;
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
+  Stream<List<VisitorView>> watchVisitors(AppMode mode) => _seeded(
+    () => _canReadGovernance
+        ? List<VisitorView>.unmodifiable(_visitors)
+        : const <VisitorView>[],
+    _governanceCtrl.stream.map(
+      (_) => _canReadGovernance
+          ? List<VisitorView>.unmodifiable(_visitors)
+          : const <VisitorView>[],
+    ),
+  );
+
+  @override
+  Future<AppResult<VisitorMatchResult>> matchVisitor(
+    MatchVisitorCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.koordinatorDesa,
+        UserRole.koordinatorRt,
+        UserRole.petugasPosko,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Pencocokan tamu memerlukan koneksi ke server.',
+      );
+    }
+    final reason = command.reason.trim();
+    if (reason.isEmpty ||
+        (command.decision == VisitorMatchDecision.match &&
+            command.residentId == null)) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Data pencocokan tamu belum lengkap.',
+      );
+    }
+    final idx = _visitors.indexWhere((v) => v.id == command.visitorId);
+    if (idx == -1) throw AppFailure.notFound();
+    final v = _visitors[idx];
+    final nextStatus = command.decision == VisitorMatchDecision.match
+        ? 'MATCHED'
+        : 'NO_MATCH';
+    _visitors[idx] = VisitorView(
+      id: v.id,
+      communityId: v.communityId,
+      operationId: v.operationId,
+      journalId: v.journalId,
+      siteId: v.siteId,
+      minimalLabel: v.minimalLabel,
+      observationCode: v.observationCode,
+      observerId: v.observerId,
+      eventId: v.eventId,
+      observedAtUtc: v.observedAtUtc,
+      status: nextStatus,
+    );
+    final now = DateTime.now().toUtc();
+    _lastServerContactUtc = now;
+    _emitAll();
+    return VisitorMatchResult(
+      id: _uuid.v4(),
+      visitorId: v.id,
+      status: nextStatus,
+      decision: command.decision,
+      residentId: command.residentId,
+      reason: reason,
+      decidedAtUtc: now,
+    );
+  });
+
+  @override
+  Stream<List<FollowupCaseView>> watchFollowups(AppMode mode) => _seeded(
+    () => _canReadGovernance
+        ? _followups.where((f) => f.mode == mode).toList(growable: false)
+        : const <FollowupCaseView>[],
+    _governanceCtrl.stream.map(
+      (_) => _canReadGovernance
+          ? _followups.where((f) => f.mode == mode).toList(growable: false)
+          : const <FollowupCaseView>[],
+    ),
+  );
+
+  @override
+  Stream<List<ContingencyJournalView>> watchContingencyJournals(AppMode mode) =>
+      _seeded(
+        () =>
+            _canReadGovernance &&
+                (_session.role == UserRole.koordinatorDesa ||
+                    _session.role == UserRole.koordinatorRt)
+            ? _contingencyJournals
+                  .where((j) => j.mode == mode)
+                  .toList(growable: false)
+            : const <ContingencyJournalView>[],
+        _governanceCtrl.stream.map(
+          (_) =>
+              _canReadGovernance &&
+                  (_session.role == UserRole.koordinatorDesa ||
+                      _session.role == UserRole.koordinatorRt)
+              ? _contingencyJournals
+                    .where((j) => j.mode == mode)
+                    .toList(growable: false)
+              : const <ContingencyJournalView>[],
+        ),
+      );
+
+  @override
+  Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
+    MapContingencyCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.koordinatorDesa,
+        UserRole.koordinatorRt,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Pemetaan jurnal kontingensi memerlukan koneksi ke server.',
+      );
+    }
+    final reason = command.reason.trim();
+    if (reason.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Alasan pemetaan jurnal wajib diisi.',
+      );
+    }
+    final idx = _contingencyJournals.indexWhere(
+      (j) => j.id == command.journalId && j.mode == command.mode,
+    );
+    if (idx == -1) throw AppFailure.notFound();
+    final j = _contingencyJournals[idx];
+    final now = DateTime.now().toUtc();
+    final updated = ContingencyJournalView(
+      id: j.id,
+      communityId: j.communityId,
+      mode: j.mode,
+      authorityRef: j.authorityRef,
+      authoritySource: j.authoritySource,
+      authorityObservedAtUtc: j.authorityObservedAtUtc,
+      actorId: j.actorId,
+      status: 'MAPPED',
+      createdAtUtc: j.createdAtUtc,
+      mapping: JournalMappingView(
+        id: _uuid.v4(),
+        operationId: command.operationId,
+        approvedBy: _session.accountId ?? _communityId,
+        reason: reason,
+        approvedAtUtc: now,
+      ),
+    );
+    _contingencyJournals[idx] = updated;
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
   void dispose() {
     _handoverChangesCtrl.close();
+    _governanceCtrl.close();
     _sessionCtrl.close();
     _volcanoesCtrl.close();
     _reportCtrl.close();

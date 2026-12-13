@@ -3310,6 +3310,7 @@ pub async fn pull_sync_changes(
                    c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
             FROM changes c
             WHERE c.community_id = $1
+              AND c.entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND c.mode = $2
               AND c.seq > $3
               AND (
@@ -3376,6 +3377,7 @@ pub async fn pull_sync_changes(
                    scope_area_id, scope_operation_id, scope_site_id, created_at
             FROM changes
             WHERE community_id = $1
+              AND entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND mode = $2
               AND seq > $3
             ORDER BY seq ASC
@@ -3395,6 +3397,7 @@ pub async fn pull_sync_changes(
                    scope_area_id, scope_operation_id, scope_site_id, created_at
             FROM changes
             WHERE community_id = $1
+              AND entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND mode = $2
               AND seq > $3
               AND (
@@ -3419,6 +3422,7 @@ pub async fn pull_sync_changes(
                    c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
             FROM changes c
             WHERE c.community_id = $1
+              AND c.entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND c.mode = $2
               AND c.seq > $3
               AND (

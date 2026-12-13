@@ -45,7 +45,8 @@ class _RecordingRepo implements JagaRepository {
   }
 
   @override
-  Future<AppResult<BootstrapSnapshot>> bootstrap() => inner.bootstrap();
+  Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode}) =>
+      inner.bootstrap(mode: mode);
 
   @override
   Future<AppResult<void>> changePassword({
@@ -125,7 +126,8 @@ class _RecordingRepo implements JagaRepository {
       inner.markInboxRead(itemId);
 
   @override
-  Future<AppResult<SyncRunResult>> syncNow() => inner.syncNow();
+  Future<AppResult<SyncRunResult>> syncNow({AppMode? mode}) =>
+      inner.syncNow(mode: mode);
 
   @override
   Stream<CycleView?> watchActiveCycle() => inner.watchActiveCycle();
@@ -206,8 +208,25 @@ class _RecordingRepo implements JagaRepository {
   ) => inner.verifyRoadReport(command);
 
   @override
+  Future<AppResult<CorridorRouteView>> calculateCorridorRoute({
+    required String startNodeId,
+    required String destinationSiteId,
+    required RoadTravelProfile profile,
+    AppMode? mode,
+  }) => inner.calculateCorridorRoute(
+    startNodeId: startNodeId,
+    destinationSiteId: destinationSiteId,
+    profile: profile,
+    mode: mode,
+  );
+
+  @override
   Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) =>
       inner.watchHandovers(mode);
+
+  @override
+  Stream<List<EventLocalReceipt>> watchOutboxReceipts(AppMode mode) =>
+      inner.watchOutboxReceipts(mode);
 
   @override
   Future<AppResult<HandoverRecordView>> createHandover(
@@ -218,6 +237,40 @@ class _RecordingRepo implements JagaRepository {
   Future<AppResult<HandoverRecordView>> acknowledgeHandover(
     AckHandoverCommand command,
   ) => inner.acknowledgeHandover(command);
+
+  @override
+  bool get supportsGovernance => inner.supportsGovernance;
+
+  @override
+  Stream<List<ReviewCaseView>> watchReviews(AppMode mode) =>
+      inner.watchReviews(mode);
+
+  @override
+  Future<AppResult<ReviewCaseView>> resolveReview(
+    ResolveReviewCommand command,
+  ) => inner.resolveReview(command);
+
+  @override
+  Stream<List<VisitorView>> watchVisitors(AppMode mode) =>
+      inner.watchVisitors(mode);
+
+  @override
+  Future<AppResult<VisitorMatchResult>> matchVisitor(
+    MatchVisitorCommand command,
+  ) => inner.matchVisitor(command);
+
+  @override
+  Stream<List<FollowupCaseView>> watchFollowups(AppMode mode) =>
+      inner.watchFollowups(mode);
+
+  @override
+  Stream<List<ContingencyJournalView>> watchContingencyJournals(AppMode mode) =>
+      inner.watchContingencyJournals(mode);
+
+  @override
+  Future<AppResult<ContingencyJournalView>> mapContingencyJournal(
+    MapContingencyCommand command,
+  ) => inner.mapContingencyJournal(command);
 }
 
 Widget _wrap({

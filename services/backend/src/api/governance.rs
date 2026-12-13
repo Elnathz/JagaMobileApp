@@ -2476,7 +2476,7 @@ async fn load_visible_handovers(
 }
 
 pub(super) async fn handover_sync_projection(
-    db: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     member: &ActiveMember,
     mode: &str,
     id: Uuid,
@@ -2484,9 +2484,8 @@ pub(super) async fn handover_sync_projection(
     if member.role == "resident" {
         return Ok(None);
     }
-    let mut conn = db.acquire().await?;
     let rows = load_visible_handovers(
-        &mut conn,
+        conn,
         member,
         HandoverSelection {
             status: None,
@@ -2499,7 +2498,7 @@ pub(super) async fn handover_sync_projection(
     .await?;
     match rows.into_iter().next() {
         Some(row) => Ok(Some(serde_json::json!(
-            row.row.visible_dto(&mut conn, member, &row.mode).await?
+            row.row.visible_dto(conn, member, &row.mode).await?
         ))),
         None => Ok(None),
     }

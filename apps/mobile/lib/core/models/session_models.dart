@@ -74,6 +74,25 @@ class SessionState {
   bool get isPrivateScopeLocked =>
       isAuthenticated && leaseStatus != LeaseStatus.active;
 
+  SessionState withAppMode(AppMode mode) => SessionState(
+    role: role,
+    dataMode: dataMode,
+    appMode: mode,
+    accountId: accountId,
+    membershipId: membershipId,
+    communityId: communityId,
+    communityLabel: communityLabel,
+    areaId: areaId,
+    deviceId: deviceId,
+    keyId: keyId,
+    leaseId: leaseId,
+    scopeEpoch: scopeEpoch,
+    mustChangePassword: mustChangePassword,
+    leaseStatus: leaseStatus,
+    leaseExpiresAtUtc: leaseExpiresAtUtc,
+    capabilities: capabilities,
+  );
+
   factory SessionState.guest({DataMode dataMode = DataMode.fixture}) =>
       SessionState(
         role: UserRole.guest,
