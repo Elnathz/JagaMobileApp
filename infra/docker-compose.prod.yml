@@ -1,81 +1,102 @@
-name: jaga-prod
+name: jaga-fixture
 
-# Production runtime compose:
-# - Uses immutable JAGA_IMAGE_REF (image@sha256:...) built outside the VPS.
-# - Separates DDL migrations (`migrate` profile) from least-privilege DML `api` runtime (`AUTO_MIGRATE=false`).
+x-restricted: &restricted
+  image: ${JAGA_IMAGE_REF:?Set a tested image reference}
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+  logging: &logs
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
     restart: unless-stopped
-    env_file:
-      - ../.env.prod
+    env_file: [env/db.env]
+    command: [postgres, -c, shared_buffers=128MB, -c, work_mem=4MB, -c, max_connections=20, -c, maintenance_work_mem=64MB]
     cpus: "0.50"
     mem_limit: 640m
-    security_opt:
-      - no-new-privileges:true
+    security_opt: [no-new-privileges:true]
     volumes:
-      - jaga_pg_prod:/var/lib/postgresql/data
-    networks:
-      - jaga_internal
+      - postgres_data:/var/lib/postgresql/data
+    networks: [jaga_internal]
+    logging: *logs
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 10s
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 20
 
   migrate:
-    image: ${JAGA_IMAGE_REF:?JAGA_IMAGE_REF must be set to an immutable image reference or digest}
-    profiles: ["migrate"]
-    restart: "no"
-    env_file:
-      - ../.env.prod
-    command: ["--migrate-only"]
+    <<: *restricted
+    env_file: [env/migrate.env]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        jaga_backend --migrate-only
+        psql -Xq -v ON_ERROR_STOP=1 --dbname="$${MIGRATION_DATABASE_URL}" <<'SQL'
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public._sqlx_migrations FROM jaga_runtime;
+        GRANT SELECT ON public._sqlx_migrations TO jaga_runtime;
+        SQL
+    healthcheck:
+      disable: true
     depends_on:
       db:
         condition: service_healthy
     cpus: "0.25"
     mem_limit: 192m
-    read_only: true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=8m
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - jaga_internal
+    networks: [jaga_internal]
+
+  seed:
+    <<: *restricted
+    profiles: [tooling]
+    env_file: [env/migrate.env]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -n "$${DEMO_SEED_PASSWORD}"
+        test -n "$${LEASE_SIGNING_KEY_ID}"
+        test -n "$${LEASE_SIGNING_KEY_HEX}"
+        export MAGMA_MODE=fixture DATABASE_URL="$${MIGRATION_DATABASE_URL}"
+        exec seed
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    cpus: "0.50"
+    mem_limit: 384m
+    networks: [jaga_internal]
 
   api:
-    image: ${JAGA_IMAGE_REF:?JAGA_IMAGE_REF must be set to an immutable image reference or digest}
+    <<: *restricted
     restart: unless-stopped
-    env_file:
-      - ../.env.prod
+    env_file: [env/api.env]
     environment:
       BIND_ADDR: "0.0.0.0:18081"
       AUTO_MIGRATE: "false"
+      MAGMA_MODE: "fixture"
     ports:
-      - "127.0.0.1:18081:18081"
+      - "127.0.0.1:${JAGA_HOST_PORT:-18081}:18081"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     cpus: "0.50"
     mem_limit: 384m
-    read_only: true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=16m
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - jaga_internal
-      - jaga_egress
+    networks: [jaga_internal, jaga_egress]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18081/health"]
-      interval: 15s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18081/ready"]
+      interval: 5s
       timeout: 3s
-      start_period: 10s
-      retries: 5
+      start_period: 5s
+      retries: 12
 
 networks:
   jaga_internal:
@@ -85,4 +106,4 @@ networks:
     driver: bridge
 
 volumes:
-  jaga_pg_prod:
+  postgres_data:

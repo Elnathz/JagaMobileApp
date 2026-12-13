@@ -1,100 +1,123 @@
-# JAGA Release, Audit, DB Topology & Rollback Runbook
+# Rilis dan rollback backend JAGA
 
-Dokumen ini mendefinisikan prosedur rilis, audit dependensi/secret, pemisahan role database, verifikasi restore, dan rollback untuk baseline [ARCHITECTURE_DEPLOYMENT.md](./ARCHITECTURE_DEPLOYMENT.md).
+WBS `1.13`, `4.03.1`, dan `4.03.2`. Rilis awal menggunakan `jaga-fixture` pada VPS bersama Pulih. Lihat [preflight VPS](./VPS_PREFLIGHT.md) untuk temuan operator dan pemeriksaan ulang.
 
----
+## Topologi dan rilis
 
-## 1. Shared VPS Preflight & DB Topology (WBS `1.13`)
+- PostgreSQL 16 memakai network internal dan volume `jaga-fixture` tanpa port host. Limit DB `0.50` CPU dan `640m` RAM. Migrator dibatasi `0.25` CPU dan `192m` RAM.
+- API dibatasi `0.50` CPU dan `384m` RAM, UID/GID `10001`, filesystem read-only, dan bind default `127.0.0.1:18081`. Runtime hanya menggunakan peran operasional dan izin baca riwayat SQLx untuk `/ready`.
+- Gunakan Compose dasar, data sintetis, dan signing key yang dibuat khusus fixture. `jaga-prod` dicadangkan untuk live. Caddy, `pulih_edge`, dan MAGMA live memerlukan persetujuan terpisah.
+- Bangun dan uji image melalui [workflow release](../.github/workflows/backend-release.yml) di GitHub-hosted runner. Pemilik repo memasang required reviewer pada environment `jaga-release` dan menetapkan variabel `JAGA_RELEASE_GATE_CONFIGURED=true`. Saat workflow belum terdaftar di default branch, operator rilis dapat memublikasikan lightweight tag `jaga-fixture-*` pada commit terbaru `deployment` yang telah disetujui. Setelah workflow terdaftar, manual dispatch menerima commit `deployment` atau `main` dan input `release_sha` yang cocok. Workflow menguji dan memublikasikan image ke GHCR tanpa deploy otomatis. Ambil SHA penuh, digest, dan bukti dari run yang disetujui.
 
-### Keputusan Topologi & Pemisahan Role DB (`1.13.2`)
-- **Local Development ([compose.yaml](../compose.yaml), project `jaga-dev`)**: `postgres:16-alpine` lokal terikat ke `127.0.0.1:5432` dengan volume `jaga_pg_dev` dan `MAGMA_MODE=fixture`.
-- **Shared VPS Production ([infra/docker-compose.prod.yml](../infra/docker-compose.prod.yml), project `jaga-prod`)**: instance `postgres:16-alpine` terpisah dari layanan Pulih pada Docker bridge network `jaga_internal` (`internal: true`, port `5432` **tidak** di-publish ke host/publik).
-- **Pemisahan Role Database ([infra/db_roles.sql](../infra/db_roles.sql) & [infra/.env.prod.example](../infra/.env.prod.example))**:
-  - `jaga_migrator` (DDL): dipakai **hanya** oleh service one-shot `migrate` (`--migrate-only` / `MIGRATION_DATABASE_URL`).
-  - `jaga_runtime` (DML-only: `SELECT, INSERT, UPDATE, DELETE` + sequence `USAGE, SELECT`): dipakai oleh service `api` dengan `AUTO_MIGRATE=false`. Kredensial superuser (`POSTGRES_USER`) **tidak** dibagikan ke container `api`.
-- **Resource Budget Container**:
-  - `db`: `0.50` CPU, `640m` RAM limit.
-  - `api`: `0.50` CPU, `384m` RAM limit, user non-root `jaga`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, bind `127.0.0.1:18081` di belakang reverse proxy TLS host.
+Audit memakai `cargo audit` dan `cargo deny --locked check`. Pengecualian RustSec yang didokumentasikan di workflow perlu diperiksa setiap rilis. Pengecualian saat ini mencakup `RUSTSEC-2026-0620` pada `curve25519-dalek` serta `RUSTSEC-2026-0459` dan `RUSTSEC-2023-0071` pada dependensi driver SQLx di luar PostgreSQL.
 
-### VPS Capacity Gate & Preflight (`1.13.1` — Pending Authorized VPS Telemetry)
-Status **`1.13.1` masih pending** karena telemetri live dari VPS Pulih belum diambil dari host terotorisasi. Sebelum deploy ke VPS bersama Pulih, operator wajib menjalankan pengecekan pada host terotorisasi dan mencatat peak Pulih + JAGA:
+## File lingkungan
+
+File aktual mode `0600`, milik operator, dan disimpan hanya pada host deploy. Git menyimpan template.
+
+| File | Variabel | Pengguna |
+|---|---|---|
+| `infra/env/release.env` | `JAGA_IMAGE_REF`, `JAGA_RELEASE_SHA`, `JAGA_HOST_PORT` opsional | Compose dan skrip rilis |
+| `infra/env/db.env` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Bootstrap, provisioning, backup |
+| `infra/env/migrate.env` | `MIGRATION_DATABASE_URL`, `DEMO_SEED_PASSWORD`, `LEASE_SIGNING_KEY_ID`, `LEASE_SIGNING_KEY_HEX` | DDL dan seed |
+| `infra/env/api.env` | `DATABASE_URL`, `LEASE_SIGNING_KEY_ID`, `LEASE_SIGNING_KEY_HEX` | API runtime |
+
+Pemilik host menyediakan `/opt/jaga` untuk operator `deploy`. Checkout commit rilis dan siapkan akses pull GHCR bila package privat. Jalankan blok berikut sekali untuk fixture baru. `noclobber` mencegah penimpaan file. Untuk upgrade, perbarui manifest release operator setelah memperoleh SHA dan digest baru. Pertahankan kredensial database, material signing, dan port fixture yang sudah dipakai. Pilih port saat instalasi pertama. Untuk upgrade aplikasi, checkout SHA rilis baru dengan file Git bersih sebelum menjalankan preflight.
+
 ```bash
-free -m
-df -h
-df -i
-docker stats --no-stream
-ss -tulpn | grep -E '18081|5432' || true
+cd /opt/jaga
+(
+    set +x
+    set -euo pipefail
+    set -o noclobber
+    umask 077
+    mkdir -p infra/env
+    read -r -p 'SHA commit release penuh: ' release_sha
+    read -r -p 'Digest image SHA-256 (64 hex tanpa prefix): ' image_digest
+    [[ "$release_sha" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]
+    [[ "$image_digest" =~ ^[a-f0-9]{64}$ ]]
+    [[ "$(git rev-parse HEAD)" == "$release_sha" ]]
+    db_password="$(openssl rand -hex 32)"
+    migrator_password="$(openssl rand -hex 32)"
+    runtime_password="$(openssl rand -hex 32)"
+    demo_password="$(openssl rand -hex 32)"
+    signing_key="$(openssl rand -hex 32)"
+    signing_id="$(cat /proc/sys/kernel/random/uuid)"
+
+    printf 'JAGA_IMAGE_REF=ghcr.io/elnathz/jagamobileapp-backend@sha256:%s\nJAGA_RELEASE_SHA=%s\nJAGA_HOST_PORT=18081\n' \
+        "$image_digest" "$release_sha" > infra/env/release.env
+    printf 'POSTGRES_USER=jaga_admin\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=jaga_fixture\n' \
+        "$db_password" > infra/env/db.env
+    printf 'MIGRATION_DATABASE_URL=postgres://jaga_migrator:%s@db:5432/jaga_fixture\nDEMO_SEED_PASSWORD=%s\nLEASE_SIGNING_KEY_ID=%s\nLEASE_SIGNING_KEY_HEX=%s\n' \
+        "$migrator_password" "$demo_password" "$signing_id" "$signing_key" > infra/env/migrate.env
+    printf 'DATABASE_URL=postgres://jaga_runtime:%s@db:5432/jaga_fixture\nLEASE_SIGNING_KEY_ID=%s\nLEASE_SIGNING_KEY_HEX=%s\n' \
+        "$runtime_password" "$signing_id" "$signing_key" > infra/env/api.env
+)
 ```
-**Syarat minimum sebelum deploy (PRD §147 & `ARCHITECTURE_DEPLOYMENT.md` §5):**
-- Available RAM `>= 1.5 GiB` sebelum deploy dan menyisakan safety reserve setelah stack `jaga-prod` menyala.
-- Free disk `>= 10 GiB` (dan inode tersedia memadai).
-- Sustained CPU `< 60%` sebelum deploy.
-- **Stop condition**: Jika salah satu ambang batas gagal atau port `18081` bentrok, hentikan deployment; **dilarang keras** melakukan build Rust di shared VPS.
 
----
+## Deploy fixture privat
 
-## 2. Dependency, License & Secret Audit (WBS `3.10.2` / `4.03.1`)
+Siapkan `EXPECTED_HOST` dan `PULIH_CONTAINERS` sesuai [preflight](./VPS_PREFLIGHT.md). Jalankan dari `/opt/jaga` pada VPS terotorisasi.
 
-Audit dijalankan pada `services/backend/Cargo.lock` dan [deny.toml](../services/backend/deny.toml) di CI (`.github/workflows/backend.yml`):
-- **Advisory scan**: `cargo audit` terhadap `Cargo.lock` (RustSec advisory database).
-- **Approved Exceptions (Transitive Dependencies pada `Cargo.lock`)**:
-  - `RUSTSEC-2026-0620` (`curve25519-dalek 4.1.3`, transitive dari `ed25519-dalek 2.2.0`): fix berada pada major release `>=5.1.0` yang belum diadopsi `ed25519-dalek 2.x`; dipantau untuk upgrade saat `ed25519-dalek` merilis dukungan v5.
-  - `RUSTSEC-2026-0459` (`libsqlite3-sys 0.30.1`, transitive dari `sqlx 0.8.6`): tidak digunakan di runtime JAGA (backend hanya memakai driver PostgreSQL).
-  - `RUSTSEC-2023-0071` (`rsa 0.9.10`, transitive dari `sqlx 0.8.6` / MySQL auth): tidak digunakan di runtime JAGA (backend hanya memakai PostgreSQL + Ed25519).
-- **License & source policy**: `cargo deny --locked check` memverifikasi semua transitive dependency berasal dari `crates.io-index`, tanpa wildcard, dan berlisensi permisif yang diizinkan di `deny.toml`.
-- **Secret scan**: pemindaian pola kredensial pada tracked files di luar test/docs/template; `.env` dan `.env.prod` wajib di-gitignore dan disuntikkan hanya di host/CI.
-- **Base image pinning ([Dockerfile](../services/backend/Dockerfile))**:
-  - Builder: `rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85`
-  - Runtime: `debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`
+```bash
+bash scripts/preflight.sh "$EXPECTED_HOST"
+bash scripts/deploy.sh "$EXPECTED_HOST"
+```
 
----
+Deploy mengulang preflight dalam lock, menarik image, dan mencocokkan label revisi OCI dengan SHA release. Setelah API lama berhenti, Compose menyiapkan database khusus JAGA. Deploy membackup volume yang sudah ada, menyediakan peran, menjalankan migrasi, menyiapkan seed saat inisialisasi, dan memverifikasi izin sebelum menghidupkan API. Smoke memeriksa `/health`, `/ready` mode fixture, dan isi katalog gunung. Deploy membandingkan status serving, healthcheck, restart count Pulih, dan hasil URL health jika diisi. Setelah sukses, SHA dan digest dicatat pada `infra/env/.jaga-state/releases.log`.
 
-## 3. Release Packaging & Container Deployment (WBS `4.03.1`)
+Upgrade aplikasi menyimpan container PostgreSQL yang ada. Jika digest PostgreSQL atau konfigurasinya berubah, preflight menghentikan rilis. Iqbal perlu menjadwalkan upgrade PostgreSQL terpisah setelah backup dan verifikasi restore.
 
-1. **Build di CI atau workstation (bukan di VPS)** menggunakan override [docker-compose.build.yml](../infra/docker-compose.build.yml):
-   ```bash
-   docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.build.yml build api
-   ```
-2. **Catat immutable digest** image yang lolos smoke test (`JAGA_IMAGE_REF=<registry_or_repo>@sha256:<digest>`), lalu distribusikan ke VPS (`docker pull` atau `docker load`).
-3. **Jalankan migrasi & stack di VPS** memakai digest immutable di `.env.prod`:
-   ```bash
-   docker compose -f infra/docker-compose.prod.yml --profile migrate run --rm migrate
-   docker compose -f infra/docker-compose.prod.yml up -d db api
-   curl -fsS http://127.0.0.1:18081/health
-   curl -fsS http://127.0.0.1:18081/ready
-   ```
+Jika langkah gagal setelah API mulai, skrip mencoba menghentikan API fixture. Volume tetap tersedia untuk diagnosis. Untuk mengakses API dari workstation, gunakan host SSH terotorisasi.
 
----
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18081:127.0.0.1:18081 deploy@AUTHORIZED_SSH_HOST
+```
 
-## 4. Backup, Isolated Restore & Safe Rollback (WBS `4.03.2`)
+Gunakan port sesuai manifest jika operator mengubah default. Koordinasikan base URL Flutter dan jalur privat perangkat dengan Satria. Perubahan Caddy menunggu persetujuan exposure, validasi DNS/HTTPS, backup dan validasi config, serta hasil pemeriksaan Pulih production dan staging.
 
-### Kebijakan Backup Produksi
-- Ambil backup sebelum setiap rilis dengan permission ketat (`chmod 600`, owner khusus operator/backup):
-  ```bash
-  umask 077
-  mkdir -p /var/backups/jaga
-  docker compose -f infra/docker-compose.prod.yml exec -T db \
-    pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom \
-    > "/var/backups/jaga/jaga_pre_deploy_$(date -u +%Y%m%dT%H%M%SZ).dump"
-  ```
-- Simpan salinan terenkripsi off-host, terapkan retensi minimum 7–14 hari, dan catat log hasil verifikasi restore berkala.
-- **Verifikasi terisolasi** menggunakan [scripts/backup_restore_verify.sh](../scripts/backup_restore_verify.sh): membuat database sementara berakhiran hex acak, membandingkan manifest `_sqlx_migrations` (`version`, `checksum`, `success`), daftar tabel `public`, dan row count tabel inti antara sumber dan hasil restore, lalu membersihkan database sementara milik proses tersebut saja.
+## Backup dan verifikasi restore
 
-### Prosedur Rollback (Tanpa Merusak DB Produksi)
-- **Jalur Utama — Schema Kompatibel (Rollback Image Digest Immutable)**:
-  1. Ubah `JAGA_IMAGE_REF` di `.env.prod` ke **digest `@sha256:...` versi sebelumnya** (immutable, bukan tag mutable).
-  2. Jalankan ulang `api`:
-     ```bash
-     docker compose -f infra/docker-compose.prod.yml up -d api
-     curl -fsS http://127.0.0.1:18081/health
-     curl -fsS http://127.0.0.1:18081/ready
-     ```
-- **Jalur Schema Tidak Kompatibel — Forward/Recovery Migration**:
-  1. Hentikan `api` (`docker compose -f infra/docker-compose.prod.yml stop api`).
-  2. Prioritaskan **reviewed recovery migration** baru yang aman terhadap data eksisting sebelum menyalakan versi image target.
-- **Disaster Recovery (Hanya Jika Data/Schema Rusak Berat — Jangan `pg_restore --clean` Langsung ke DB Produksi)**:
-  1. **Stop writes**: `docker compose -f infra/docker-compose.prod.yml stop api`.
-  2. **Catat RPO/RTO**: estimasikan potensi kehilangan write antara timestamp dump pre-deploy dan waktu insiden (`RPO = selisih waktu sejak backup`, target `RTO <= 30 menit`), dan komunikasikan ke koordinator/operator.
-  3. **Backup kondisi saat ini terlebih dahulu** (`jaga_incident_<ts>.dump`) sebelum menyentuh data apa pun. **Dilarang** menghapus DB atau volume produksi (`jaga_pg_prod`).
-  4. **Restore ke DB terpisah** (`jaga_prod_recovery_<ts>`), jalankan validasi integritas (`_sqlx_migrations`, tabel, row count, read query `/api/v1/public/volcanoes` di staging/fixture).
-  5. **Controlled cutover**: setelah persetujuan operator, arahkan koneksi ke DB tervalidasi (atau rename DB dalam maintenance window) dan verifikasi `/health` + `/ready`.
+Dump upgrade tersimpan di `infra/env/.jaga-state/pre-deploy-*.dump` dengan mode `0600`. Catat ukuran, waktu UTC, dan SHA rilis sebelumnya di kanal operator. Gunakan retensi 7–14 hari dan simpan salinan terenkripsi off-host pada lokasi yang disetujui.
+
+Pemeriksaan daftar isi membuktikan arsip dapat dibaca. Pengujian restore membutuhkan database terpisah. [Skrip verifikasi](../scripts/backup_restore_verify.sh) membandingkan versi, checksum, status migrasi, daftar tabel publik, dan jumlah baris tiap tabel. Skrip menghapus dump sementara setelah tes.
+
+Untuk mengulang verifikasi pada instance fixture terisolasi dari pengguna, hentikan write selama snapshot. Perintah ini membuat dan membersihkan satu database sementara di PostgreSQL fixture.
+
+```bash
+docker compose --project-name jaga-fixture --env-file infra/env/release.env \
+  -f infra/docker-compose.prod.yml exec -T db bash -c '
+    export DATABASE_URL="postgresql:///${POSTGRES_DB}?user=${POSTGRES_USER}&host=/var/run/postgresql"
+    export PGPASSWORD="$POSTGRES_PASSWORD"
+    exec bash -s
+  ' < scripts/backup_restore_verify.sh
+```
+
+## Rollback API
+
+Iqbal memeriksa apakah image sebelumnya kompatibel dengan skema dan data pascamigrasi. Buktikan pada salinan fixture terisolasi sebelum memberi flag `--schema-compatible`. `/ready` mencocokkan versi migrasi wajib dan checksum tertanam. Uji kompatibilitas data tetap diperlukan.
+
+- Jika upgrade gagal sebelum tercatat sukses, pilih `current` untuk rilis terakhir yang lolos.
+- Jika upgrade sudah tercatat sukses, pilih `previous` untuk rilis sukses sebelumnya. Cocokkan SHA dan digest file yang dipilih.
+- Pada deploy pertama tanpa rilis sukses sebelumnya, lakukan perbaikan forward dengan volume fixture yang sama.
+
+```bash
+bash scripts/rollback.sh "$EXPECTED_HOST" current --schema-compatible
+# Untuk membatalkan upgrade yang sudah tercatat sukses, pakai previous.
+```
+
+Rollback menarik image immutable dan membuat ulang API fixture saja. Migrasi tidak dijalankan. Setelah smoke dan pengecekan Pulih lulus, manifest menunjuk digest rollback.
+
+Jika skema tidak kompatibel, hentikan API fixture dan gunakan recovery migration yang sudah direview. Database yang pernah menerapkan `0010_paper_transcriptions` memerlukan rencana upgrade tersendiri karena `0010` kini berisi migrasi lain. Jangan mengubah checksum SQLx secara manual atau menghapus volume.
+
+Jika perlu restore, hentikan write, ambil backup insiden, dan catat potensi write yang belum tercakup serta waktu pemulihan aktual. Pulihkan ke database terpisah, lalu verifikasi migrasi, owner, grant, tabel, jumlah baris, dan smoke sebelum cutover dengan persetujuan operator. Jangan gunakan `pg_restore --clean` terhadap database aktif atau perintah Docker prune dan `docker compose down -v` pada VPS bersama.
+
+## Bukti penerimaan
+
+| WBS | Bukti yang diperlukan |
+|---|---|
+| `1.13` | Preflight pada VPS terotorisasi, sampling CPU, headroom dan baseline Pulih |
+| `4.03.1` | SHA, digest GHCR, run CI, hasil migrasi/role, smoke fixture, Pulih sebelum/sesudah |
+| `4.03.2` | Dump yang bisa dipulihkan, hasil restore terisolasi, dan rollback image kompatibel |
+
+Snapshot operator sudah tercatat. Status selesai menunggu bukti aktual dan review non-author. MAGMA live, exposure publik, dan kapasitas produksi memerlukan verifikasi serta persetujuan terpisah.

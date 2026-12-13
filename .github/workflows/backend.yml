@@ -7,7 +7,7 @@ on:
       - "services/backend/**"
       - "contracts/**"
       - "infra/**"
-      - "scripts/backup_restore_verify.sh"
+      - "scripts/**"
       - ".github/workflows/backend.yml"
   push:
     branches: [deployment, main]
@@ -15,15 +15,20 @@ on:
       - "services/backend/**"
       - "contracts/**"
       - "infra/**"
-      - "scripts/backup_restore_verify.sh"
+      - "scripts/**"
       - ".github/workflows/backend.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      artifact:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: backend-${{ github.ref }}
+  group: backend-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -41,7 +46,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
         env:
           POSTGRES_USER: jaga
           POSTGRES_PASSWORD: jaga_ci_local_only
@@ -106,7 +111,7 @@ jobs:
       - name: Secret pattern scan
         working-directory: .
         run: |
-          if git grep -n -E "(MAGMA_SECRET_KEY=[A-Za-z0-9+/=_-]{8,}|LEASE_SIGNING_KEY_HEX=[0-9a-fA-F]{32,}|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)" -- ':!.env.example' ':!infra/.env.prod.example' ':!docs/**' ':!services/backend/tests/**' ':!services/backend/.env.example' ':!.github/workflows/backend.yml'; then
+          if git grep -q -E "(MAGMA_SECRET_KEY=[A-Za-z0-9+/=_-]{8,}|LEASE_SIGNING_KEY_HEX=[0-9a-fA-F]{32,}|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----)" -- ':!.env.example' ':!infra/.env.prod.example' ':!docs/**' ':!services/backend/tests/**' ':!services/backend/.env.example' ':!.github/workflows/backend.yml'; then
             echo "ERROR: potential secret literal detected" >&2
             exit 1
           fi
@@ -114,76 +119,24 @@ jobs:
       - name: cargo test
         run: cargo test --locked
 
-      - name: Build release container & verify separated DB roles + smoke API
+      - name: Build and verify the Linux release image using Compose
         working-directory: .
+        env:
+          JAGA_IMAGE_REF: jaga-backend:verified
         run: |
-          docker build -t jaga-backend:ci -f services/backend/Dockerfile services/backend
+          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$JAGA_IMAGE_REF" -f services/backend/Dockerfile services/backend
+          bash scripts/verify_release_fixture.sh
 
-          # Provision separated migrator (DDL) and runtime (DML) roles on CI Postgres
-          docker run --rm --network host \
-            -v "${PWD}/infra:/infra:ro" \
-            postgres:16-alpine \
-            psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 \
-              -v migrator_pw='ci_migrator_pw' \
-              -v runtime_pw='ci_runtime_pw' \
-              -f /infra/db_roles.sql
-
-          # Validate production compose config with fixture env
-          cat > .env.prod <<'EOF'
-          JAGA_IMAGE_REF=jaga-backend:ci
-          POSTGRES_USER=jaga
-          POSTGRES_PASSWORD=jaga_ci_local_only
-          POSTGRES_DB=jaga_fixture
-          MIGRATION_DATABASE_URL=postgres://jaga_migrator:ci_migrator_pw@127.0.0.1:5432/jaga_fixture
-          DATABASE_URL=postgres://jaga_runtime:ci_runtime_pw@127.0.0.1:5432/jaga_fixture
-          AUTO_MIGRATE=false
-          BIND_ADDR=0.0.0.0:18081
-          MAGMA_MODE=fixture
-          EOF
-          docker compose -f infra/docker-compose.prod.yml --env-file .env.prod config >/dev/null
-
-          # Run DDL migrations with migrator role (`--migrate-only`)
-          docker run --rm --network host \
-            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=8m \
-            --cap-drop=ALL --security-opt no-new-privileges:true \
-            --cpus="0.25" --memory=192m \
-            -e MIGRATION_DATABASE_URL="postgres://jaga_migrator:ci_migrator_pw@127.0.0.1:5432/jaga_fixture" \
-            jaga-backend:ci --migrate-only
-
-          # Start runtime container with DML-only role, AUTO_MIGRATE=false, read-only rootfs, and resource limits
-          docker run -d --name jaga_api_ci --network host \
-            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-            --cap-drop=ALL --security-opt no-new-privileges:true \
-            --cpus="0.50" --memory=384m \
-            -e DATABASE_URL="postgres://jaga_runtime:ci_runtime_pw@127.0.0.1:5432/jaga_fixture" \
-            -e AUTO_MIGRATE=false \
-            -e BIND_ADDR=127.0.0.1:18081 \
-            -e MAGMA_MODE=fixture \
-            jaga-backend:ci
-
-          trap 'docker rm -f jaga_api_ci >/dev/null 2>&1 || true; rm -f .env.prod' EXIT
-
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18081/ready >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:18081/health
-          curl -fsS http://127.0.0.1:18081/ready
-          curl -fsS http://127.0.0.1:18081/api/v1/public/volcanoes | grep -q '"data"'
-
-      - name: Verify backup and isolated restore with seeded data
+      - name: Export the verified image
+        if: inputs.artifact
         working-directory: .
-        run: |
-          chmod +x scripts/backup_restore_verify.sh
-          docker run --rm --network host \
-            -e DATABASE_URL="${DATABASE_URL}" \
-            -v "${PWD}/scripts:/scripts:ro" \
-            postgres:16-alpine \
-            sh -c '
-              apk add --no-cache bash >/dev/null
-              # Seed minimal synthetic data in jaga_fixture to verify row-level restore integrity
-              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO communities (id, label, active) VALUES (gen_random_uuid(), \$\$CI Restore Check\$\$, TRUE);"
-              /scripts/backup_restore_verify.sh
-            '
+        run: docker save jaga-backend:verified | gzip > jaga-backend-image.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.artifact
+        with:
+          name: jaga-backend-image
+          path: jaga-backend-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error

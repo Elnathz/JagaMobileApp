@@ -1,5 +1,10 @@
 target/
 .env
 .env.*
-*.log
-.git/
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key
+**/*.log
+.git
