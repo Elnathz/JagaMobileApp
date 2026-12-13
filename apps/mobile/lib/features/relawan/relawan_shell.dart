@@ -5,6 +5,7 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../governance/governance_screen.dart';
 import '../inbox/inbox_screen.dart';
 import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
@@ -340,22 +341,48 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
             ),
           ],
           const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              key: const ValueKey('relawan-open-road-reports'),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: () {
-                Navigator.of(context).push(
-                  jagaPageRoute<void>(
-                    context,
-                    RoadConditionsScreen(controller: controller),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.add_road_outlined, size: 18),
-              label: const Text('Kondisi & laporan akses jalan'),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey('relawan-open-road-reports'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      RoadConditionsScreen(controller: controller),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.add_road_outlined, size: 18),
+                label: const Text('Kondisi & laporan akses jalan'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('volunteer-open-governance-button'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      GovernanceScreen(
+                        controller: controller,
+                        initialSection: controller.canMatchVisitors
+                            ? GovernanceSection.reconciliation
+                            : GovernanceSection.contingency,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.assignment_late_outlined, size: 18),
+                label: const Text('Tamu, tindak lanjut & darurat'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (tasks.isEmpty)
