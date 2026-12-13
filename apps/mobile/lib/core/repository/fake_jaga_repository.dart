@@ -133,6 +133,8 @@ class FakeJagaRepository implements JagaRepository {
         AppMode.operational: <RecoveryCaseView>[],
         AppMode.drill: <RecoveryCaseView>[],
       };
+  final Map<String, List<RecoveryCaseHistoryView>> _recoveryHistory =
+      <String, List<RecoveryCaseHistoryView>>{};
   final Map<AppMode, LifecyclePhaseView> _lifecyclePhases =
       <AppMode, LifecyclePhaseView>{};
 
@@ -4395,15 +4397,29 @@ class FakeJagaRepository implements JagaRepository {
   @override
   bool get supportsRecovery => true;
 
+  bool _hasRecoveryAuthority(SessionState session) =>
+      session.role == UserRole.koordinatorDesa ||
+      session.role == UserRole.koordinatorRt ||
+      (session.role == UserRole.relawan &&
+          session.capabilities.any(
+            (c) =>
+                c == 'manage_recovery' ||
+                c == 'manage_operation' ||
+                c == 'review_conflict',
+          ));
+
+  bool get _canReadRecoveryCases =>
+      _canReadPrivateScope && _session.role != UserRole.warga;
+
   @override
   Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) => _seeded(
-    () => _canReadPrivateScope
+    () => _canReadRecoveryCases
         ? List<RecoveryCaseView>.unmodifiable(
             _recoveryCases[mode] ?? const <RecoveryCaseView>[],
           )
         : const <RecoveryCaseView>[],
     _recoveryCtrl.stream.map(
-      (_) => _canReadPrivateScope
+      (_) => _canReadRecoveryCases
           ? List<RecoveryCaseView>.unmodifiable(
               _recoveryCases[mode] ?? const <RecoveryCaseView>[],
             )
@@ -4415,11 +4431,7 @@ class FakeJagaRepository implements JagaRepository {
   Future<AppResult<RecoveryCaseView>> createRecoveryCase(
     CreateRecoveryCaseCommand command,
   ) => guardIo(() async {
-    if (!_canReadPrivateScope) {
-      throw AppFailure.forbidden(code: 'FORBIDDEN');
-    }
-    if (_session.role != UserRole.koordinatorDesa &&
-        _session.role != UserRole.koordinatorRt) {
+    if (!_canReadPrivateScope || !_hasRecoveryAuthority(_session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (simulateOffline) {
@@ -4446,6 +4458,22 @@ class FakeJagaRepository implements JagaRepository {
       created,
       ...(_recoveryCases[command.mode] ?? const <RecoveryCaseView>[]),
     ];
+    _recoveryHistory[created.caseId] = <RecoveryCaseHistoryView>[
+      RecoveryCaseHistoryView(
+        id: _uuid.v4(),
+        caseId: created.caseId,
+        action: 'CREATE',
+        oldStatus: null,
+        newStatus: created.status.wireName,
+        oldVersion: null,
+        newVersion: created.version,
+        reason: command.reason?.trim().isNotEmpty == true
+            ? command.reason!.trim()
+            : 'Kasus pemulihan dibuat.',
+        actorId: _session.accountId ?? 'system',
+        createdAtUtc: now,
+      ),
+    ];
     _lastServerContactUtc = now;
     _emitAll();
     return created;
@@ -4455,10 +4483,7 @@ class FakeJagaRepository implements JagaRepository {
   Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
     RecoveryCaseActionCommand command,
   ) => guardIo(() async {
-    if (!_canReadPrivateScope) {
-      throw AppFailure.forbidden(code: 'FORBIDDEN');
-    }
-    if (_session.role == UserRole.warga) {
+    if (!_canReadPrivateScope || _session.role == UserRole.warga) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (simulateOffline) {
@@ -4477,17 +4502,102 @@ class FakeJagaRepository implements JagaRepository {
             'Versi kasus pemulihan berubah; muat ulang sebelum menyimpan.',
       );
     }
-    final nextStatus = switch (command.action) {
-      'assign' || 'follow_up' => RecoveryCaseStatus.inProgress,
-      'submit_review' => RecoveryCaseStatus.pendingReview,
-      'resolve' => RecoveryCaseStatus.resolved,
-      'close' => RecoveryCaseStatus.closed,
-      'reopen' => RecoveryCaseStatus.open,
-      _ => throw AppFailure.validation(
-        code: 'INVALID_INPUT',
-        userMessage: 'Aksi kasus pemulihan tidak dikenali.',
-      ),
+    final canReviewOrCoord = _hasRecoveryAuthority(_session);
+    final isAssignee =
+        _session.accountId != null && current.assigneeRef == _session.accountId;
+    final actionAllowed = switch (command.action) {
+      RecoveryCaseAction.start ||
+      RecoveryCaseAction.submitVerification => canReviewOrCoord || isAssignee,
+      RecoveryCaseAction.assign ||
+      RecoveryCaseAction.resolve ||
+      RecoveryCaseAction.close ||
+      RecoveryCaseAction.reopen => canReviewOrCoord,
     };
+    if (!actionAllowed) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
+
+    late final RecoveryCaseStatus nextStatus;
+    late final String historyAction;
+    String? nextAssignee = current.assigneeRef;
+    switch (command.action) {
+      case RecoveryCaseAction.assign:
+        if (current.status != RecoveryCaseStatus.open &&
+            current.status != RecoveryCaseStatus.inProgress) {
+          throw AppFailure.conflict(
+            code: 'INVALID_CASE_STATE',
+            userMessage:
+                'Tidak dapat menugaskan kasus berstatus ${current.status.wireName}.',
+          );
+        }
+        final target = command.assigneeMembershipId?.trim() ?? '';
+        if (target.isEmpty) {
+          throw AppFailure.validation(
+            code: 'INVALID_INPUT',
+            userMessage: 'assigneeMembershipId wajib diisi untuk ASSIGN.',
+          );
+        }
+        nextStatus = current.status;
+        historyAction = 'ASSIGN';
+        nextAssignee = target;
+      case RecoveryCaseAction.start:
+        if (current.status != RecoveryCaseStatus.open) {
+          throw AppFailure.conflict(
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Hanya kasus OPEN yang dapat dimulai.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.inProgress;
+        historyAction = 'PROGRESS';
+      case RecoveryCaseAction.submitVerification:
+        if (current.status != RecoveryCaseStatus.open &&
+            current.status != RecoveryCaseStatus.inProgress) {
+          throw AppFailure.conflict(
+            code: 'INVALID_CASE_STATE',
+            userMessage:
+                'Status ${current.status.wireName} tidak dapat diajukan verifikasi.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.waitingVerification;
+        historyAction = 'SUBMIT_VERIFICATION';
+      case RecoveryCaseAction.resolve:
+        if (current.status == RecoveryCaseStatus.resolved ||
+            current.status == RecoveryCaseStatus.closed) {
+          throw AppFailure.conflict(
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Kasus sudah berstatus ${current.status.wireName}.',
+          );
+        }
+        if ((command.evidenceRef?.trim() ?? '').isEmpty) {
+          throw AppFailure.validation(
+            code: 'INVALID_INPUT',
+            userMessage:
+                'evidenceRef wajib diisi untuk menyelesaikan kasus (RESOLVE).',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.resolved;
+        historyAction = 'RESOLVE';
+      case RecoveryCaseAction.close:
+        if (current.status == RecoveryCaseStatus.closed) {
+          throw AppFailure.conflict(
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Kasus pemulihan sudah ditutup.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.closed;
+        historyAction = 'CLOSE';
+      case RecoveryCaseAction.reopen:
+        if (current.status != RecoveryCaseStatus.resolved &&
+            current.status != RecoveryCaseStatus.closed) {
+          throw AppFailure.conflict(
+            code: 'INVALID_CASE_STATE',
+            userMessage: 'Hanya kasus RESOLVED/CLOSED yang dapat dibuka ulang.',
+          );
+        }
+        nextStatus = RecoveryCaseStatus.open;
+        historyAction = 'REOPEN';
+    }
+
     final now = DateTime.now().toUtc();
     final updated = RecoveryCaseView(
       caseId: current.caseId,
@@ -4498,13 +4608,32 @@ class FakeJagaRepository implements JagaRepository {
       subjectRef: current.subjectRef,
       category: current.category,
       status: nextStatus,
-      assigneeRef: command.assigneeMembershipId ?? current.assigneeRef,
+      assigneeRef: nextAssignee,
       nextReviewAtUtc: command.nextReviewAtUtc ?? current.nextReviewAtUtc,
       version: current.version + 1,
       createdAtUtc: current.createdAtUtc,
       updatedAtUtc: now,
     );
     list[idx] = updated;
+    final history = _recoveryHistory.putIfAbsent(
+      current.caseId,
+      () => <RecoveryCaseHistoryView>[],
+    );
+    history.add(
+      RecoveryCaseHistoryView(
+        id: _uuid.v4(),
+        caseId: current.caseId,
+        action: historyAction,
+        oldStatus: current.status.wireName,
+        newStatus: nextStatus.wireName,
+        oldVersion: current.version,
+        newVersion: updated.version,
+        reason: command.reason.trim(),
+        evidenceRef: command.evidenceRef?.trim(),
+        actorId: _session.accountId ?? 'system',
+        createdAtUtc: now,
+      ),
+    );
     _lastServerContactUtc = now;
     _emitAll();
     return updated;
@@ -4514,10 +4643,18 @@ class FakeJagaRepository implements JagaRepository {
   Future<AppResult<List<RecoveryCaseHistoryView>>> fetchRecoveryCaseHistory(
     String caseId,
   ) => guardIo(() async {
-    if (!_canReadPrivateScope) {
+    if (!_canReadPrivateScope || _session.role == UserRole.warga) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
-    return const <RecoveryCaseHistoryView>[];
+    final exists = _recoveryCases.values.any(
+      (cases) => cases.any((c) => c.caseId == caseId),
+    );
+    if (!exists) {
+      throw AppFailure.notFound();
+    }
+    return List<RecoveryCaseHistoryView>.unmodifiable(
+      _recoveryHistory[caseId] ?? const <RecoveryCaseHistoryView>[],
+    );
   });
 
   @override
@@ -4544,12 +4681,19 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     final current = _lifecyclePhases[command.mode];
-    if (command.expectedVersion != null &&
-        current != null &&
-        current.version != command.expectedVersion) {
+    if (current != null) {
+      if (command.expectedVersion != current.version) {
+        throw AppFailure.conflict(
+          code: 'VERSION_CONFLICT',
+          userMessage: 'Versi tahap bencana berubah.',
+        );
+      }
+    } else if (command.expectedVersion != null &&
+        command.expectedVersion != 0) {
       throw AppFailure.conflict(
         code: 'VERSION_CONFLICT',
-        userMessage: 'Versi tahap bencana berubah.',
+        userMessage:
+            'Fase belum diinisialisasi; gunakan expectedVersion 0 atau null.',
       );
     }
     final now = DateTime.now().toUtc();
@@ -4576,7 +4720,7 @@ class FakeJagaRepository implements JagaRepository {
     String operationId, {
     bool external = false,
   }) => guardIo(() async {
-    if (!_canReadPrivateScope) {
+    if (!_canReadPrivateScope || !_hasRecoveryAuthority(_session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     final mode = _activeOperation?.mode ?? _session.appMode;

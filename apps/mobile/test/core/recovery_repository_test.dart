@@ -236,11 +236,190 @@ void main() {
         expect(phase.version, 3);
       },
     );
+    test(
+      'paginates recovery cases across next_cursor (>100 items) and parses WAITING_VERIFICATION & all action wires',
+      () async {
+        final adapter = _QueuedRecoveryAdapter();
+        final dio = Dio(BaseOptions(baseUrl: 'https://jaga.example.invalid'))
+          ..httpClientAdapter = adapter;
+        final api = RecoveryApi(ApiClient(dio));
+
+        Map<String, dynamic> caseJson(int idx, String status) =>
+            <String, dynamic>{
+              'case_id':
+                  '10000000-0000-4000-8000-${idx.toString().padLeft(12, '0')}',
+              'mode': 'operational',
+              'source_operation_id': opId,
+              'original_help_id': null,
+              'subject_kind': 'household',
+              'subject_ref': 'Keluarga $idx',
+              'category': 'shelter_support',
+              'status': status,
+              'assignee_ref': null,
+              'next_review_at': null,
+              'version': 1,
+              'created_at': '2026-12-13T09:00:00Z',
+              'updated_at': '2026-12-13T09:00:00Z',
+            };
+
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'items': List<Map<String, dynamic>>.generate(
+              100,
+              (i) => caseJson(i + 1, 'OPEN'),
+            ),
+            'next_cursor': '100',
+          }),
+        );
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'items': <Map<String, dynamic>>[
+              caseJson(101, 'WAITING_VERIFICATION'),
+            ],
+            'next_cursor': null,
+          }),
+        );
+
+        final allCases = await api.fetchRecoveryCases(
+          mode: AppMode.operational,
+          accessToken: 'tok',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 1,
+        );
+        expect(allCases.length, 101);
+        expect(allCases.last.status, RecoveryCaseStatus.waitingVerification);
+        expect(adapter.requests.length, 2);
+
+        for (final action in RecoveryCaseAction.values) {
+          adapter.enqueueJson(
+            200,
+            _envelope(
+              caseJson(
+                1,
+                action == RecoveryCaseAction.submitVerification
+                    ? 'WAITING_VERIFICATION'
+                    : 'OPEN',
+              ),
+            ),
+          );
+          await api.actOnRecoveryCase(
+            command: RecoveryCaseActionCommand(
+              mode: AppMode.operational,
+              caseId: caseId,
+              expectedVersion: 1,
+              action: action,
+              assigneeMembershipId: action == RecoveryCaseAction.assign
+                  ? subjectId
+                  : null,
+              reason: 'Uji wire ${action.wireName}',
+              evidenceRef: action == RecoveryCaseAction.resolve
+                  ? 'ev-01'
+                  : null,
+            ),
+            accessToken: 'tok',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 1,
+          );
+          expect(adapter.requests.last.$3?['action'], action.wireName);
+        }
+      },
+    );
+    test(
+      'paginates recovery cases across next_cursor (>100 items) and parses WAITING_VERIFICATION & all action wires',
+      () async {
+        final adapter = _QueuedRecoveryAdapter();
+        final dio = Dio(BaseOptions(baseUrl: 'https://jaga.example.invalid'))
+          ..httpClientAdapter = adapter;
+        final api = RecoveryApi(ApiClient(dio));
+
+        Map<String, dynamic> caseJson(int idx, String status) =>
+            <String, dynamic>{
+              'case_id': '10000000-0000-4000-8000-${idx.toString().padLeft(12, '0')}',
+              'mode': 'operational',
+              'source_operation_id': opId,
+              'original_help_id': null,
+              'subject_kind': 'household',
+              'subject_ref': 'Keluarga $idx',
+              'category': 'shelter_support',
+              'status': status,
+              'assignee_ref': null,
+              'next_review_at': null,
+              'version': 1,
+              'created_at': '2026-12-13T09:00:00Z',
+              'updated_at': '2026-12-13T09:00:00Z',
+            };
+
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'items': List<Map<String, dynamic>>.generate(
+              100,
+              (i) => caseJson(i + 1, 'OPEN'),
+            ),
+            'next_cursor': '100',
+          }),
+        );
+        adapter.enqueueJson(
+          200,
+          _envelope(<String, dynamic>{
+            'items': <Map<String, dynamic>>[
+              caseJson(101, 'WAITING_VERIFICATION'),
+            ],
+            'next_cursor': null,
+          }),
+        );
+
+        final allCases = await api.fetchRecoveryCases(
+          mode: AppMode.operational,
+          accessToken: 'tok',
+          expectedDataMode: DataMode.fixture,
+          expectedScopeEpoch: 1,
+        );
+        expect(allCases.length, 101);
+        expect(allCases.last.status, RecoveryCaseStatus.waitingVerification);
+        expect(adapter.requests.length, 2);
+
+        for (final action in RecoveryCaseAction.values) {
+          adapter.enqueueJson(
+            200,
+            _envelope(
+              caseJson(
+                1,
+                action == RecoveryCaseAction.submitVerification
+                    ? 'WAITING_VERIFICATION'
+                    : 'OPEN',
+              ),
+            ),
+          );
+          await api.actOnRecoveryCase(
+            command: RecoveryCaseActionCommand(
+              mode: AppMode.operational,
+              caseId: caseId,
+              expectedVersion: 1,
+              action: action,
+              assigneeMembershipId: action == RecoveryCaseAction.assign
+                  ? subjectId
+                  : null,
+              reason: 'Uji wire ${action.wireName}',
+              evidenceRef: action == RecoveryCaseAction.resolve
+                  ? 'ev-01'
+                  : null,
+            ),
+            accessToken: 'tok',
+            expectedDataMode: DataMode.fixture,
+            expectedScopeEpoch: 1,
+          );
+          expect(adapter.requests.last.$3?['action'], action.wireName);
+        }
+      },
+    );
   });
 
   group('WBS 3.21 FakeJagaRepository recovery & CAS isolation', () {
     test(
-      'isolates operational vs drill recovery, enforces CAS & role bounds, and keeps cases open across ops',
+      'isolates operational vs drill recovery, enforces CAS, role bounds, history, and all backend actions',
       () async {
         final repo = FakeJagaRepository();
         addTearDown(repo.dispose);
@@ -277,7 +456,7 @@ void main() {
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: 99,
-            action: 'follow_up',
+            action: RecoveryCaseAction.start,
             reason: 'Cek lapangan',
           ),
         );
@@ -287,20 +466,97 @@ void main() {
           AppFailureKind.conflict,
         );
 
-        // Valid CAS action advances version
-        final validAct = await repo.actOnRecoveryCase(
+        // ASSIGN keeps OPEN, START -> IN_PROGRESS, SUBMIT_VERIFICATION -> WAITING_VERIFICATION,
+        // RESOLVE -> RESOLVED, CLOSE -> CLOSED, REOPEN -> OPEN
+        final assigned = await repo.actOnRecoveryCase(
           RecoveryCaseActionCommand(
             mode: AppMode.operational,
             caseId: caseView.caseId,
             expectedVersion: caseView.version,
-            action: 'follow_up',
-            reason: 'Koordinasi ulang',
+            action: RecoveryCaseAction.assign,
+            assigneeMembershipId: '10000000-0000-4000-8000-000000000014',
+            reason: 'Tugaskan relawan',
           ),
         );
-        expect(validAct, isA<AppSuccess<RecoveryCaseView>>());
-        expect((validAct as AppSuccess<RecoveryCaseView>).data.version, 2);
+        expect(assigned, isA<AppSuccess<RecoveryCaseView>>());
+        final v2 = (assigned as AppSuccess<RecoveryCaseView>).data;
+        expect(v2.status, RecoveryCaseStatus.open);
+        expect(v2.version, 2);
 
-        // Lifecycle phase transition isolated to operational
+        final started = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: v2.version,
+            action: RecoveryCaseAction.start,
+            reason: 'Mulai kunjungan',
+          ),
+        );
+        final v3 = (started as AppSuccess<RecoveryCaseView>).data;
+        expect(v3.status, RecoveryCaseStatus.inProgress);
+
+        final submitted = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: v3.version,
+            action: RecoveryCaseAction.submitVerification,
+            reason: 'Ajukan verifikasi',
+          ),
+        );
+        final v4 = (submitted as AppSuccess<RecoveryCaseView>).data;
+        expect(v4.status, RecoveryCaseStatus.waitingVerification);
+
+        final resolved = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: v4.version,
+            action: RecoveryCaseAction.resolve,
+            evidenceRef: 'dok-01',
+            reason: 'Selesai ditangani',
+          ),
+        );
+        final v5 = (resolved as AppSuccess<RecoveryCaseView>).data;
+        expect(v5.status, RecoveryCaseStatus.resolved);
+
+        final closed = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: v5.version,
+            action: RecoveryCaseAction.close,
+            reason: 'Tutup kasus',
+          ),
+        );
+        final v6 = (closed as AppSuccess<RecoveryCaseView>).data;
+        expect(v6.status, RecoveryCaseStatus.closed);
+
+        final reopened = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: v6.version,
+            action: RecoveryCaseAction.reopen,
+            reason: 'Buka ulang untuk tindak lanjut',
+          ),
+        );
+        final v7 = (reopened as AppSuccess<RecoveryCaseView>).data;
+        expect(v7.status, RecoveryCaseStatus.open);
+        expect(v7.version, 7);
+
+        // History records CREATE + 6 actions in chronological order
+        final historyRes = await repo.fetchRecoveryCaseHistory(caseView.caseId);
+        expect(historyRes, isA<AppSuccess<List<RecoveryCaseHistoryView>>>());
+        final history =
+            (historyRes as AppSuccess<List<RecoveryCaseHistoryView>>).data;
+        expect(history.length, 7);
+        expect(history.first.action, 'CREATE');
+        expect(history[3].action, 'SUBMIT_VERIFICATION');
+        expect(history[3].newStatus, 'WAITING_VERIFICATION');
+        expect(history.last.action, 'REOPEN');
+
+        // Lifecycle phase transition isolated to operational & enforces CAS (null & stale rejected)
         final phaseRes = await repo.transitionLifecyclePhase(
           TransitionLifecyclePhaseCommand(
             mode: AppMode.operational,
@@ -319,13 +575,80 @@ void main() {
         );
         expect(await repo.watchLifecyclePhase(AppMode.drill).first, isNull);
 
-        // Warga cannot create or mutate recovery cases
+        // Null expectedVersion when phase already exists must fail with conflict
+        final nullCasPhase = await repo.transitionLifecyclePhase(
+          TransitionLifecyclePhaseCommand(
+            mode: AppMode.operational,
+            expectedVersion: null,
+            phase: DisasterLifecyclePhase.preparedness,
+            authorityRef: 'SIMULASI-PREP-02',
+            authoritySource: 'Koordinator Simulasi',
+            authorityIssuedAtUtc: DateTime.utc(2026, 12, 13, 11, 0),
+            reason: 'Uji CAS null',
+          ),
+        );
+        expect(nullCasPhase, isA<AppError<LifecyclePhaseView>>());
+        expect(
+          (nullCasPhase as AppError<LifecyclePhaseView>).failure.kind,
+          AppFailureKind.conflict,
+        );
+
+        // Relawan without manage_recovery cannot create or evaluate; assigned relawan can START
+        final relawanLogin = await repo.login(
+          username: 'relawan',
+          password: 'password-demo-valid',
+          deviceLabel: 'Test Device',
+        );
+        expect(relawanLogin, isA<AppSuccess<SessionState>>());
+        final relawanDeniedCreate = await repo.createRecoveryCase(
+          const CreateRecoveryCaseCommand(
+            mode: AppMode.operational,
+            sourceOperationId: opId,
+            subjectKind: 'household',
+            subjectId: subjectId,
+            category: 'shelter_support',
+          ),
+        );
+        expect(
+          (relawanDeniedCreate as AppError<RecoveryCaseView>).failure.kind,
+          AppFailureKind.forbidden,
+        );
+        final relawanDeniedEval = await repo.fetchOperationEvaluation(opId);
+        expect(
+          (relawanDeniedEval as AppError<OperationEvaluationView>).failure.kind,
+          AppFailureKind.forbidden,
+        );
+        final relawanAssignedStart = await repo.actOnRecoveryCase(
+          RecoveryCaseActionCommand(
+            mode: AppMode.operational,
+            caseId: caseView.caseId,
+            expectedVersion: v7.version,
+            action: RecoveryCaseAction.start,
+            reason: 'Relawan ditugaskan mulai',
+          ),
+        );
+        expect(relawanAssignedStart, isA<AppSuccess<RecoveryCaseView>>());
+
+        // Warga cannot read recovery list, history, or create recovery cases
         final wargaLogin = await repo.login(
           username: 'warga',
           password: 'password-demo-valid',
           deviceLabel: 'Test Device',
         );
         expect(wargaLogin, isA<AppSuccess<SessionState>>());
+        expect(
+          await repo.watchRecoveryCases(AppMode.operational).first,
+          isEmpty,
+        );
+        final wargaHistory = await repo.fetchRecoveryCaseHistory(
+          caseView.caseId,
+        );
+        expect(
+          (wargaHistory as AppError<List<RecoveryCaseHistoryView>>)
+              .failure
+              .kind,
+          AppFailureKind.forbidden,
+        );
         final denied = await repo.createRecoveryCase(
           const CreateRecoveryCaseCommand(
             mode: AppMode.operational,

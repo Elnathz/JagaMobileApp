@@ -4,7 +4,7 @@ import 'session_models.dart';
 enum RecoveryCaseStatus {
   open('OPEN'),
   inProgress('IN_PROGRESS'),
-  pendingReview('PENDING_REVIEW'),
+  waitingVerification('WAITING_VERIFICATION'),
   resolved('RESOLVED'),
   closed('CLOSED');
 
@@ -17,6 +17,18 @@ enum RecoveryCaseStatus {
     }
     throw AppFailure.malformedPayload();
   }
+}
+
+enum RecoveryCaseAction {
+  assign('ASSIGN'),
+  start('START'),
+  submitVerification('SUBMIT_VERIFICATION'),
+  resolve('RESOLVE'),
+  close('CLOSE'),
+  reopen('REOPEN');
+
+  const RecoveryCaseAction(this.wireName);
+  final String wireName;
 }
 
 enum DisasterLifecyclePhase {
@@ -248,7 +260,7 @@ class RecoveryCaseActionCommand {
   final AppMode mode;
   final String caseId;
   final int expectedVersion;
-  final String action;
+  final RecoveryCaseAction action;
   final String? assigneeMembershipId;
   final String reason;
   final String? evidenceRef;

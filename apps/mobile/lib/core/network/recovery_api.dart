@@ -22,30 +22,49 @@ class RecoveryApi {
     required DataMode expectedDataMode,
     int? expectedScopeEpoch,
   }) async {
-    final envelope = await _client.get(
-      '/api/v1/recovery/cases',
-      query: {
-        'mode': mode.wireName,
-        if (sourceOperationId != null && sourceOperationId.isNotEmpty)
-          'source_operation_id': sourceOperationId,
-        if (status != null && status.isNotEmpty) 'status': status,
-        'limit': 100,
-      },
-      accessToken: accessToken,
-    );
-    WireJson.assertEnvelopeScope(
-      envelope,
-      expectedDataMode: expectedDataMode,
-      expectedScopeEpoch: expectedScopeEpoch,
-    );
-    final reqId = envelope.requestId;
-    final data = WireJson.asMap(envelope.data, requestId: reqId);
-    final items = WireJson.asMapList(data['items'], requestId: reqId);
-    return items
-        .map(
-          (row) => _toRecoveryCase(row, expectedMode: mode, requestId: reqId),
-        )
-        .toList(growable: false);
+    final allItems = <RecoveryCaseView>[];
+    String? cursor;
+    final seenCursors = <String>{};
+    while (true) {
+      final envelope = await _client.get(
+        '/api/v1/recovery/cases',
+        query: {
+          'mode': mode.wireName,
+          if (sourceOperationId != null && sourceOperationId.isNotEmpty)
+            'source_operation_id': sourceOperationId,
+          if (status != null && status.isNotEmpty) 'status': status,
+          'limit': 100,
+          if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+        },
+        accessToken: accessToken,
+      );
+      WireJson.assertEnvelopeScope(
+        envelope,
+        expectedDataMode: expectedDataMode,
+        expectedScopeEpoch: expectedScopeEpoch,
+      );
+      final reqId = envelope.requestId;
+      final data = WireJson.asMap(envelope.data, requestId: reqId);
+      final items = WireJson.asMapList(data['items'], requestId: reqId);
+      for (final row in items) {
+        allItems.add(
+          _toRecoveryCase(row, expectedMode: mode, requestId: reqId),
+        );
+      }
+      final nextCursor = WireJson.optionalString(
+        data,
+        'next_cursor',
+        requestId: reqId,
+      );
+      if (nextCursor == null || nextCursor.isEmpty) {
+        break;
+      }
+      if (!seenCursors.add(nextCursor)) {
+        throw AppFailure.malformedPayload(requestId: reqId);
+      }
+      cursor = nextCursor;
+    }
+    return List<RecoveryCaseView>.unmodifiable(allItems);
   }
 
   Future<RecoveryCaseView> createRecoveryCase({
@@ -95,7 +114,7 @@ class RecoveryApi {
       '/api/v1/recovery/cases/${command.caseId}/actions',
       body: {
         'expected_version': command.expectedVersion,
-        'action': command.action.trim(),
+        'action': command.action.wireName,
         if (command.assigneeMembershipId != null)
           'assignee_membership_id': command.assigneeMembershipId,
         'reason': command.reason.trim(),

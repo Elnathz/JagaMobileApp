@@ -2006,8 +2006,7 @@ class HttpJagaRepository implements JagaRepository {
     final revision = _sessionRevision;
     final session = _session;
     _requirePrivateScope(session, revision);
-    if (session.role != UserRole.koordinatorDesa &&
-        session.role != UserRole.koordinatorRt) {
+    if (!_hasRecoveryAuthority(session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (!WireJson.uuidPattern.hasMatch(command.reviewId) ||
@@ -2127,8 +2126,7 @@ class HttpJagaRepository implements JagaRepository {
     final revision = _sessionRevision;
     final session = _session;
     _requirePrivateScope(session, revision);
-    if (session.role != UserRole.koordinatorDesa &&
-        session.role != UserRole.koordinatorRt) {
+    if (!_hasRecoveryAuthority(session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (!WireJson.uuidPattern.hasMatch(command.journalId) ||
@@ -2194,13 +2192,23 @@ class HttpJagaRepository implements JagaRepository {
     _recoveryCtrl.add(mode);
   }
 
+  bool _hasRecoveryAuthority(SessionState session) =>
+      session.role == UserRole.koordinatorDesa ||
+      session.role == UserRole.koordinatorRt ||
+      (session.role == UserRole.relawan &&
+          session.capabilities.any(
+            (c) =>
+                c == 'manage_recovery' ||
+                c == 'manage_operation' ||
+                c == 'review_conflict',
+          ));
+
   @override
   Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode) =>
       _watchModeList(
         mode: mode,
         updates: _recoveryCtrl.stream,
-        canRead: () =>
-            _canReadStaffEndpoints || _session.role == UserRole.warga,
+        canRead: () => _canReadStaffEndpoints,
         current: () => _recoveryCases[mode],
         refreshKey: 'recovery_cases:${mode.wireName}',
         refresh: () => _refreshRecoveryCasesFor(mode),
@@ -2213,8 +2221,7 @@ class HttpJagaRepository implements JagaRepository {
     final revision = _sessionRevision;
     final session = _session;
     _requirePrivateScope(session, revision);
-    if (session.role != UserRole.koordinatorDesa &&
-        session.role != UserRole.koordinatorRt) {
+    if (!_hasRecoveryAuthority(session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (!WireJson.uuidPattern.hasMatch(command.sourceOperationId) ||
@@ -2286,6 +2293,9 @@ class HttpJagaRepository implements JagaRepository {
     final revision = _sessionRevision;
     final session = _session;
     _requirePrivateScope(session, revision);
+    if (session.role == UserRole.warga) {
+      throw AppFailure.forbidden(code: 'FORBIDDEN');
+    }
     if (!WireJson.uuidPattern.hasMatch(caseId)) {
       throw AppFailure.validation(
         code: 'INVALID_INPUT',
@@ -2382,8 +2392,7 @@ class HttpJagaRepository implements JagaRepository {
     final revision = _sessionRevision;
     final session = _session;
     _requirePrivateScope(session, revision);
-    if (session.role != UserRole.koordinatorDesa &&
-        session.role != UserRole.koordinatorRt) {
+    if (!_hasRecoveryAuthority(session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (!WireJson.uuidPattern.hasMatch(operationId)) {
@@ -2414,8 +2423,7 @@ class HttpJagaRepository implements JagaRepository {
     final revision = _sessionRevision;
     final session = _session;
     _requirePrivateScope(session, revision);
-    if (session.role != UserRole.koordinatorDesa &&
-        session.role != UserRole.koordinatorRt) {
+    if (!_hasRecoveryAuthority(session)) {
       throw AppFailure.forbidden(code: 'FORBIDDEN');
     }
     if (!WireJson.uuidPattern.hasMatch(command.operationId)) {
