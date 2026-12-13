@@ -3315,9 +3315,9 @@ pub async fn create_paper_transcription(
                     SELECT 1 FROM staff_grants g
                     WHERE g.community_id = $1
                       AND g.membership_id = $2
-                      AND g.status = 'active'
-                      AND g.expires_at > NOW()
-                      AND (g.mode IS NULL OR g.mode = $3)
+                      AND g.revoked_at IS NULL
+                      AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                      AND g.mode = $3
                       AND (g.area_id IS NULL OR g.area_id = $4)
                       AND (g.operation_id IS NULL OR g.operation_id = $5)
                       AND g.capability = ANY($6)
@@ -3329,7 +3329,7 @@ pub async fn create_paper_transcription(
             .bind(&req.mode)
             .bind(area_id)
             .bind(req.operation_id)
-            .bind(&["transcribe_paper", "assess_needs", "verify_whereabouts"][..])
+            .bind(&["transcribe_paper", "verify_whereabouts"][..])
             .fetch_one(&mut *tx)
             .await?;
             if !allowed {

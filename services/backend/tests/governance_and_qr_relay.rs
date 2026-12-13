@@ -4375,7 +4375,7 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
         .unwrap();
 
     // Revoked grant for vol_revoked
-    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, status, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, 'revoked', $5)")
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, revoked_at, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, NOW(), $5)")
         .bind(Uuid::new_v4())
         .bind(fix.community_id)
         .bind(actors["vol_revoked"].1)
