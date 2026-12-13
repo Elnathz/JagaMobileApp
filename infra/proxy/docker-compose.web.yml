@@ -1,6 +1,6 @@
 name: jaga-web
 services:
-  web:
+  jaga-web:
     image: nginx@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606
     user: "101:101"
     entrypoint: ["nginx", "-g", "daemon off;"]
@@ -25,9 +25,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    networks:
-      pulih_edge:
-        aliases: [jaga-web]
+    networks: [pulih_edge]
     logging:
       driver: json-file
       options:

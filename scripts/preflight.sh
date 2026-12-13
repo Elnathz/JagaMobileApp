@@ -193,19 +193,27 @@ jaga_check_api_networks() {
     fi
 }
 
-jaga_verify_public_edge() {
+jaga_connect_public_edge() {
     [[ "${JAGA_HTTPS_EXPOSURE:-0}" == 1 ]] || return 0
-    local api_id networks aliases proxy_ip
+    local api_id networks names proxy_ip
     api_id="$("${compose[@]}" ps -q api)" || jaga_die "cannot resolve fixture API"
     [[ -n "$api_id" ]] || jaga_die "public fixture API is not running"
     networks="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$api_id")"
-    jaga_check_api_networks public-ready "$networks"
-    aliases="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{if eq $name "pulih_edge"}}{{range $config.Aliases}}{{println .}}{{end}}{{end}}{{end}}' "$api_id")" ||
-        jaga_die "cannot inspect fixture API aliases"
-    grep -Fxq jaga-api <<< "$aliases" || jaga_die "fixture API is missing its proxy alias"
+    jaga_check_api_networks public "$networks"
     proxy_ip="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{if eq $name "pulih_edge"}}{{$config.IPAddress}}{{end}}{{end}}' pulih-caddy-1)" ||
         jaga_die "cannot recheck Pulih Caddy proxy address"
     [[ "$proxy_ip" == "$JAGA_TRUSTED_PROXY_IP" ]] || jaga_die "Pulih Caddy address changed during deployment"
+    if ! grep -Fxq pulih_edge <<< "$networks"; then
+        docker network connect --alias jaga-api pulih_edge "$api_id" ||
+            jaga_die "cannot connect fixture API to the Pulih edge"
+    fi
+    names="$(docker inspect --type container --format '{{range (index .NetworkSettings.Networks "pulih_edge").DNSNames}}{{println .}}{{end}}' "$api_id")" ||
+        jaga_die "cannot inspect fixture API aliases"
+    grep -Fxq jaga-api <<< "$names" || jaga_die "fixture API is missing its proxy alias"
+    if grep -Exq 'api|web' <<< "$names"; then
+        docker network disconnect pulih_edge "$api_id" || jaga_die "cannot detach conflicting fixture API"
+        jaga_die "fixture API used a DNS name reserved by Pulih"
+    fi
 }
 
 jaga_verify_resources() {
