@@ -94,6 +94,8 @@ class AppController extends ChangeNotifier {
   StreamSubscription<List<FollowupCaseView>>? _followupsSub;
   StreamSubscription<List<ContingencyJournalView>>? _contingencySub;
   String? _boundGovernanceKey;
+  StreamSubscription<List<EventLocalReceipt>>? _outboxReceiptsSub;
+  String? _boundOutboxReceiptsKey;
 
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
@@ -204,6 +206,26 @@ class AppController extends ChangeNotifier {
 
   List<EventLocalReceipt> get recentReceipts =>
       List<EventLocalReceipt>.unmodifiable(_recentReceipts);
+
+  bool get canExportQr =>
+      !isPrivateScopeLocked &&
+      _session.isAuthenticated &&
+      _session.role != UserRole.warga &&
+      _session.role != UserRole.guest;
+
+  bool get canImportQr =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.role == UserRole.petugasPosko);
+
+  List<EventLocalReceipt> get exportableOutboxReceipts => _recentReceipts
+      .where(
+        (r) =>
+            r.status == OutboxStatus.pending ||
+            r.status == OutboxStatus.relayed,
+      )
+      .toList(growable: false);
 
   bool get supportsRoadReports => repository.supportsRoadReports;
   RoadGraphSnapshotView? get roadGraph => _roadGraph;
@@ -465,6 +487,7 @@ class AppController extends ChangeNotifier {
       _rebindRoadStreamsIfNeeded();
       _rebindHandoverStreamIfNeeded();
       _rebindGovernanceStreamsIfNeeded();
+      _rebindOutboxReceiptsStreamIfNeeded();
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -586,6 +609,39 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  void _rebindOutboxReceiptsStreamIfNeeded() {
+    final targetMode = activeAppMode;
+    final nextKey = _session.isAuthenticated && !isPrivateScopeLocked
+        ? '${_session.accountId ?? ''}:${_session.dataMode.wireName}:${targetMode.name}'
+        : 'locked:${targetMode.name}';
+    if (_boundOutboxReceiptsKey == nextKey) return;
+    _boundOutboxReceiptsKey = nextKey;
+    _outboxReceiptsSub?.cancel();
+    if (!_session.isAuthenticated || isPrivateScopeLocked) {
+      _recentReceipts.clear();
+      return;
+    }
+    _outboxReceiptsSub = repository.watchOutboxReceipts(targetMode).listen((
+      value,
+    ) {
+      if (_boundOutboxReceiptsKey == nextKey) {
+        _recentReceipts
+          ..clear()
+          ..addAll(value);
+        notifyListeners();
+      }
+    });
+  }
+
+  void _upsertRecentReceipt(EventLocalReceipt receipt) {
+    final idx = _recentReceipts.indexWhere((r) => r.eventId == receipt.eventId);
+    if (idx >= 0) {
+      _recentReceipts[idx] = receipt;
+    } else {
+      _recentReceipts.insert(0, receipt);
+    }
+  }
+
   void enterGuestMode() {
     _inGuestView = true;
     _isDrillMode = false;
@@ -647,6 +703,7 @@ class AppController extends ChangeNotifier {
           _routeInvalidated = false;
           _isBusy = false;
           _rebindGovernanceStreamsIfNeeded();
+          _rebindOutboxReceiptsStreamIfNeeded();
           notifyListeners();
           await _syncRoadDraftsForActiveNamespace(force: true);
           return true;
@@ -743,6 +800,7 @@ class AppController extends ChangeNotifier {
           _followups = const <FollowupCaseView>[];
           _contingencyJournals = const <ContingencyJournalView>[];
           _boundGovernanceKey = null;
+          _boundOutboxReceiptsKey = null;
           return true;
         case AppError<void>(failure: final failure):
           _lastError = failure.userMessage;
@@ -834,6 +892,7 @@ class AppController extends ChangeNotifier {
       _rebindRoadStreamsIfNeeded();
       _rebindHandoverStreamIfNeeded();
       _rebindGovernanceStreamsIfNeeded();
+      _rebindOutboxReceiptsStreamIfNeeded();
       unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       notifyListeners();
     }
@@ -988,7 +1047,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1027,7 +1086,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1059,7 +1118,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1095,7 +1154,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1157,7 +1216,7 @@ class AppController extends ChangeNotifier {
         );
         switch (result) {
           case AppSuccess<EventLocalReceipt>(data: final receipt):
-            _recentReceipts.insert(0, receipt);
+            _upsertRecentReceipt(receipt);
             recorded++;
           case AppError<EventLocalReceipt>(failure: final failure):
             _lastError = failure.userMessage;
@@ -1814,7 +1873,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return receipt;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -2654,7 +2713,7 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _recentReceipts.insert(0, receipt);
+          _upsertRecentReceipt(receipt);
           return receipt;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -2731,6 +2790,124 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.07 (`UI17`): Exports a locally queued event as a signed JAGA2 QR
+  /// envelope without clearing it from the outbox or claiming server receipt.
+  Future<String?> exportOutboxEventQr(String eventId) async {
+    if (!canExportQr) {
+      _lastError =
+          'Ekspor QR tidak tersedia saat akses terkunci atau peran tidak berwenang.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.exportQr(eventId);
+      switch (result) {
+        case AppSuccess<String>(data: final envelope):
+          return envelope;
+        case AppError<String>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyiapkan kode QR catatan lokal.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.07 (`UI24`): Inspects a scanned or pasted JAGA2 QR envelope
+  /// locally (signature & duplicate status) without importing yet.
+  Future<QrPreview?> inspectRelayedQr(String rawEnvelope) async {
+    if (!canImportQr) {
+      _lastError =
+          'Pemindaian estafet QR hanya tersedia untuk Petugas Posko dan Koordinator.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.inspectQr(rawEnvelope.trim());
+      switch (result) {
+        case AppSuccess<QrPreview>(data: final preview):
+          return preview;
+        case AppError<QrPreview>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Kode QR tidak dapat diperiksa.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.07 (`UI24`): Imports a locally verified peer JAGA2 QR envelope
+  /// into the local relay outbox queue without asserting server acceptance.
+  Future<RelayReceipt?> importRelayedQr(QrPreview preview) async {
+    if (!canImportQr) {
+      _lastError =
+          'Penerimaan estafet QR hanya tersedia untuk Petugas Posko dan Koordinator.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.importQr(preview);
+      switch (result) {
+        case AppSuccess<RelayReceipt>(data: final receipt):
+          return receipt;
+        case AppError<RelayReceipt>(failure: final failure):
+          _lastError = failure.code == 'QR_VERIFICATION_UNAVAILABLE'
+              ? 'Verifikasi tanda tangan perangkat untuk impor QR belum aktif pada mode latihan ini.'
+              : failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.code == 'QR_VERIFICATION_UNAVAILABLE'
+          ? 'Verifikasi tanda tangan perangkat untuk impor QR belum aktif pada mode latihan ini.'
+          : failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan catatan estafet QR ke perangkat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -2741,6 +2918,7 @@ class AppController extends ChangeNotifier {
     _visitorsSub?.cancel();
     _followupsSub?.cancel();
     _contingencySub?.cancel();
+    _outboxReceiptsSub?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }

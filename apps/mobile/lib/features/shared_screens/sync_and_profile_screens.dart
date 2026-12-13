@@ -5,6 +5,7 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
+import '../qr/qr_relay_screen.dart';
 import '../inbox/inbox_screen.dart';
 import 'shift_handover_screen.dart';
 
@@ -106,7 +107,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                       runSpacing: 6,
                       children: [
                         Text(
-                          'Pending ${sync.pendingCount}',
+                          'Menunggu ${sync.pendingCount}',
                           style: tt.bodySmall,
                         ),
                         Text(
@@ -177,6 +178,38 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                   ],
                 ),
               ),
+              if (widget.controller.canExportQr ||
+                  widget.controller.canImportQr) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('sync-open-qr-relay-button'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => QrRelayScreen(
+                            controller: widget.controller,
+                            initialTab:
+                                widget.controller.canImportQr &&
+                                    widget
+                                        .controller
+                                        .exportableOutboxReceipts
+                                        .isEmpty
+                                ? QrRelayTab.scan
+                                : QrRelayTab.export,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.qr_code_2, size: 18),
+                    label: const Text('Buka estafet QR offline'),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               Text('Riwayat catatan lokal sesi ini', style: tt.titleMedium),
               const SizedBox(height: 10),
@@ -199,8 +232,11 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               JagaStatusDot(
                                 label: outboxStatusLabel(receipt.status),
