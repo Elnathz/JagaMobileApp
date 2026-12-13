@@ -250,7 +250,7 @@ async fn csv_import_preview_duplicate_atomic_rollback_and_scope() {
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 3. Preview detects valid, duplicate_in_file, duplicate_existing, and cross-RT invalid row
     let mixed_csv = "\
@@ -284,7 +284,7 @@ RT 03,KK-009,Warga Lintas RT,ADULT
         Some(json!({ "csv_content": mixed_csv })),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     let count_after_fail: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM residents WHERE community_id = $1")
