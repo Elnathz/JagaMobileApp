@@ -223,6 +223,9 @@ paths:
         cursor (`cursor` omitted, empty, or `"initial"` starts from `seq = 0` in the requested
         `mode`). Subsequent pulls use the mode encoded in the cursor. The server timestamp is
         `meta.server_time`. Stale epoch or scope epoch returns HTTP 409 `CURSOR_RESET_REQUIRED`.
+        Operation target, shelter stay, and inbox upserts use the same visibility rules and
+        entity shapes as the bootstrap snapshot. Each upsert hydrates the current visible
+        projection, so multiple changes for one entity may carry the same current fields.
       parameters:
         - name: cursor
           in: query
@@ -269,7 +272,8 @@ paths:
         Metadata-only change feed (entity_kind, entity_id, op, entity_version, scope)
         for incremental invalidation and per-entity GET refresh. This endpoint does
         not return entity projection snapshots for applyProjections; opaque cursor
-        snapshot delivery belongs to /api/v1/sync/pull in the next increment.
+        snapshot delivery belongs to /api/v1/sync/pull. Operation target, shelter stay and
+        inbox projection changes are available only from /api/v1/sync/pull.
       parameters:
         - name: mode
           in: query
@@ -3185,6 +3189,10 @@ components:
           format: int64
         entity_kind:
           type: string
+          description: >-
+            `operation_target` uses the resident UUID as `entity_id` and requires
+            `scope_operation_id` to form the projection key. `stay` uses the shelter
+            stay UUID. `inbox_item` uses the inbox item UUID.
         entity_id:
           type: string
           format: uuid
@@ -3208,6 +3216,12 @@ components:
           format: date-time
         entity:
           type: [object, "null"]
+          description: >-
+            For `operation_target`, `stay`, and `inbox_item`, the object matches the
+            corresponding `operation_targets`, `stays`, or `inbox_items` bootstrap item.
+            Exclusion and checkout update the projection through `excluded_at` and
+            `checked_out_at`. Inbox `read_at` belongs to the authenticated device,
+            and a persisted read change is visible only to that device.
     SyncPullData:
       type: object
       required: [mode, epoch, scope_epoch, last_seq, next_cursor, has_more, items]
