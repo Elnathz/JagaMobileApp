@@ -2056,13 +2056,13 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
 
     let rep_ver_id = Uuid::new_v4();
     let cycle_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO report_versions (id, volcano_id, mode, source_key, status_level, issued_at, observed_at, summary_text, source_label, is_current, is_historical, quality_flags, material_hash) VALUES ($1, $2, 'fixture', 'co-rep-1', 2, NOW(), NOW(), 'Siaga', 'SIMULASI', TRUE, FALSE, '[]'::jsonb, 'hash-co-1')")
+    sqlx::query("INSERT INTO report_versions (id, volcano_id, mode, version_seq, content_hash, level_raw) VALUES ($1, $2, 'fixture', 1, decode(repeat('00', 32), 'hex'), 'Siaga')")
         .bind(rep_ver_id)
         .bind(volcano_id)
         .execute(&temp.pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO info_cycles (id, community_id, mode, report_version_id, status, created_by) VALUES ($1, $2, 'operational', $3, 'OPEN', $4)")
+    sqlx::query("INSERT INTO info_cycles (id, community_id, mode, report_version_id, status, opened_by) VALUES ($1, $2, 'operational', $3, 'OPEN', $4)")
         .bind(cycle_id)
         .bind(community_id)
         .bind(rep_ver_id)
