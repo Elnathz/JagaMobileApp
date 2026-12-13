@@ -6,6 +6,7 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../inbox/inbox_screen.dart';
+import '../recovery/recovery_lifecycle_screen.dart';
 import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
@@ -340,22 +341,46 @@ class _VolunteerTasksTabState extends State<_VolunteerTasksTab> {
             ),
           ],
           const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              key: const ValueKey('relawan-open-road-reports'),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
-              onPressed: () {
-                Navigator.of(context).push(
-                  jagaPageRoute<void>(
-                    context,
-                    RoadConditionsScreen(controller: controller),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.add_road_outlined, size: 18),
-              label: const Text('Kondisi & laporan akses jalan'),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey('relawan-open-road-reports'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      RoadConditionsScreen(controller: controller),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.add_road_outlined, size: 18),
+                label: const Text('Kondisi & laporan akses jalan'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('relawan-open-recovery-lifecycle'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      RecoveryLifecycleScreen(
+                        controller: controller,
+                        initialTabIndex: 1,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.assignment_turned_in_outlined, size: 18),
+                label: const Text('Kasus & fase pemulihan'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (tasks.isEmpty)

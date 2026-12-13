@@ -84,6 +84,16 @@ class AppController extends ChangeNotifier {
   StreamSubscription<List<HandoverRecordView>>? _handoverSub;
   AppMode? _boundHandoverMode;
 
+  LifecyclePhaseView? _lifecyclePhase;
+  List<RecoveryCaseView> _recoveryCases = const <RecoveryCaseView>[];
+  OperationEvaluationView? _operationEvaluation;
+  bool _externalEvaluationPreview = false;
+  StreamSubscription<LifecyclePhaseView?>? _phaseSub;
+  StreamSubscription<List<RecoveryCaseView>>? _recoveryCasesSub;
+  StreamSubscription<OperationEvaluationView?>? _evaluationSub;
+  AppMode? _boundRecoveryMode;
+  bool? _boundExternalEvaluation;
+
   SessionState _session = SessionState.guest(dataMode: DataMode.fixture);
   List<VolcanoView> _volcanoes = const <VolcanoView>[];
   ReportVersionView? _latestReport;
@@ -192,6 +202,26 @@ class AppController extends ChangeNotifier {
   RoadGraphSnapshotView? get roadGraph => _roadGraph;
   List<RoadReportView> get roadReports => _roadReports;
   String? get lastFailureCode => _lastFailureCode;
+
+  bool get supportsRecoveryLifecycle => repository.supportsRecoveryLifecycle;
+  LifecyclePhaseView? get lifecyclePhase => _lifecyclePhase;
+  List<RecoveryCaseView> get recoveryCases => _recoveryCases;
+  OperationEvaluationView? get operationEvaluation => _operationEvaluation;
+  bool get externalEvaluationPreview => _externalEvaluationPreview;
+  bool get canTransitionLifecyclePhase =>
+      !isPrivateScopeLocked &&
+      _session.role == UserRole.koordinatorDesa &&
+      _session.areaId == null;
+  bool get canManageRecoveryCases =>
+      !isPrivateScopeLocked &&
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.capabilities.contains('manage_recovery'));
+  bool get canCreateEvaluationSnapshot =>
+      !isPrivateScopeLocked &&
+      ((_session.role == UserRole.koordinatorDesa && _session.areaId == null) ||
+          _session.capabilities.contains('manage_operation') ||
+          _session.capabilities.contains('manage_recovery'));
 
   String? get _validatedRoadDraftNamespace {
     if (!repository.supportsRoadReports) return null;
@@ -394,6 +424,7 @@ class AppController extends ChangeNotifier {
       }
       _rebindRoadStreamsIfNeeded();
       _rebindHandoverStreamIfNeeded();
+      _rebindRecoveryStreamsIfNeeded();
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -425,6 +456,7 @@ class AppController extends ChangeNotifier {
     listen(repository.watchInbox(), (value) => _inbox = value);
     _rebindRoadStreamsIfNeeded();
     _rebindHandoverStreamIfNeeded();
+    _rebindRecoveryStreamsIfNeeded();
   }
 
   void _rebindRoadStreamsIfNeeded() {
@@ -460,12 +492,61 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  void _rebindRecoveryStreamsIfNeeded() {
+    final targetMode = activeAppMode;
+    final targetExt = _externalEvaluationPreview;
+    if (_boundRecoveryMode == targetMode &&
+        _boundExternalEvaluation == targetExt) {
+      return;
+    }
+    _boundRecoveryMode = targetMode;
+    _boundExternalEvaluation = targetExt;
+    _phaseSub?.cancel();
+    _recoveryCasesSub?.cancel();
+    _evaluationSub?.cancel();
+    _phaseSub = repository.watchLifecyclePhase(targetMode).listen((value) {
+      if (_boundRecoveryMode == targetMode) {
+        _lifecyclePhase = value;
+        notifyListeners();
+      }
+    });
+    _recoveryCasesSub = repository.watchRecoveryCases(targetMode).listen((
+      value,
+    ) {
+      if (_boundRecoveryMode == targetMode) {
+        _recoveryCases = value;
+        notifyListeners();
+      }
+    });
+    _evaluationSub = repository
+        .watchOperationEvaluation(targetMode, externalView: targetExt)
+        .listen((value) {
+          if (_boundRecoveryMode == targetMode &&
+              _boundExternalEvaluation == targetExt) {
+            _operationEvaluation = value;
+            notifyListeners();
+          }
+        });
+  }
+
+  void setExternalEvaluationPreview(bool enabled) {
+    if (_externalEvaluationPreview == enabled) return;
+    _externalEvaluationPreview = enabled;
+    _rebindRecoveryStreamsIfNeeded();
+    notifyListeners();
+  }
+
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+  ) => repository.watchRecoveryCaseHistory(caseId, activeAppMode);
+
   void enterGuestMode() {
     _inGuestView = true;
     _isDrillMode = false;
     _lastError = null;
     _rebindRoadStreamsIfNeeded();
     _rebindHandoverStreamIfNeeded();
+    _rebindRecoveryStreamsIfNeeded();
     notifyListeners();
   }
 
@@ -696,6 +777,7 @@ class AppController extends ChangeNotifier {
       _loadedRoadDraftNamespace = null;
       _rebindRoadStreamsIfNeeded();
       _rebindHandoverStreamIfNeeded();
+      _rebindRecoveryStreamsIfNeeded();
       unawaited(_syncRoadDraftsForActiveNamespace(force: true));
       notifyListeners();
     }
@@ -2259,12 +2341,264 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.20 / UI56: Manual disaster lifecycle phase transition requiring
+  /// an official authority reference (Koordinator Desa only).
+  Future<LifecyclePhaseView?> transitionLifecyclePhase({
+    required DisasterPhase phase,
+    required String authorityRef,
+    required String authoritySource,
+    required String reason,
+    DateTime? authorityIssuedAtUtc,
+  }) async {
+    final cleanRef = authorityRef.trim();
+    final cleanSource = authoritySource.trim();
+    final cleanReason = reason.trim();
+    if (cleanRef.isEmpty || cleanSource.isEmpty || cleanReason.isEmpty) {
+      _lastError =
+          'Nomor rujukan otoritas, sumber resmi, dan alasan peralihan wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final mode = activeAppMode;
+    final expectedVer = _lifecyclePhase?.mode == mode
+        ? _lifecyclePhase?.version
+        : null;
+    final logicalKey =
+        'phase:${_session.accountId ?? ''}:${mode.wireName}:${phase.wireName}:$expectedVer:$cleanRef:$cleanReason';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.transitionLifecyclePhase(
+        TransitionPhaseCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          expectedVersion: expectedVer,
+          phase: phase,
+          authorityRef: cleanRef,
+          authoritySource: cleanSource,
+          authorityIssuedAtUtc: (authorityIssuedAtUtc ?? DateTime.now())
+              .toUtc(),
+          operationId: _activeOperation?.id,
+          reason: cleanReason,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<LifecyclePhaseView>(data: final saved):
+          _pendingAdminKeys.remove(logicalKey);
+          return saved;
+        case AppError<LifecyclePhaseView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Peralihan fase bencana gagal disimpan.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.20 / UI58: Opens an idempotent carry-over or new recovery case.
+  Future<RecoveryCaseView?> createRecoveryCase({
+    required String sourceOperationId,
+    required String subjectKind,
+    required String subjectId,
+    required String category,
+    String? originalHelpId,
+    String? authorityRef,
+    DateTime? nextReviewAtUtc,
+    String? reason,
+  }) async {
+    final cleanCategory = category.trim();
+    if (cleanCategory.isEmpty) {
+      _lastError = 'Kategori kasus pemulihan wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    final mode = activeAppMode;
+    final logicalKey =
+        'recovery_create:${_session.accountId ?? ''}:${mode.wireName}:$sourceOperationId:${originalHelpId ?? '$subjectKind:$subjectId:$cleanCategory'}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.createRecoveryCase(
+        CreateRecoveryCaseCommand(
+          idempotencyKey: idemKey,
+          mode: mode,
+          sourceOperationId: sourceOperationId,
+          originalHelpId: originalHelpId,
+          subjectKind: subjectKind,
+          subjectId: subjectId,
+          category: cleanCategory,
+          authorityRef: authorityRef,
+          nextReviewAtUtc: nextReviewAtUtc,
+          reason: reason,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<RecoveryCaseView>(data: final created):
+          _pendingAdminKeys.remove(logicalKey);
+          return created;
+        case AppError<RecoveryCaseView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Kasus pemulihan gagal dibuka.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.20 / UI59: Executes CAS recovery case action with mandatory reason
+  /// and UUID v4 opaque evidence reference (required on RESOLVE).
+  Future<RecoveryCaseView?> actOnRecoveryCase({
+    required RecoveryCaseView item,
+    required RecoveryCaseAction action,
+    required String reason,
+    String? assigneeMembershipId,
+    String? evidenceRef,
+    DateTime? nextReviewAtUtc,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 240) {
+      _lastError = 'Alasan tindak lanjut wajib diisi (1-240 huruf).';
+      notifyListeners();
+      return null;
+    }
+    final cleanEvidence = evidenceRef?.trim();
+    if (action == RecoveryCaseAction.resolve &&
+        (cleanEvidence == null || cleanEvidence.isEmpty)) {
+      _lastError =
+          'Kode rujukan bukti wajib diisi sebelum menyelesaikan kasus pemulihan.';
+      notifyListeners();
+      return null;
+    }
+    final mode = activeAppMode;
+    final logicalKey =
+        'recovery_act:${_session.accountId ?? ''}:${mode.wireName}:${item.caseId}:v${item.version}:${action.wireName}:$cleanReason:${assigneeMembershipId ?? ''}:${cleanEvidence ?? ''}';
+    final idemKey = _pendingAdminKeys.putIfAbsent(
+      logicalKey,
+      () => _handoverUuid.v4(),
+    );
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.actOnRecoveryCase(
+        RecoveryCaseActionCommand(
+          caseId: item.caseId,
+          idempotencyKey: idemKey,
+          mode: mode,
+          expectedVersion: item.version,
+          action: action,
+          assigneeMembershipId: assigneeMembershipId,
+          reason: cleanReason,
+          evidenceRef: cleanEvidence?.isEmpty == true ? null : cleanEvidence,
+          nextReviewAtUtc: nextReviewAtUtc,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<RecoveryCaseView>(data: final updated):
+          _pendingAdminKeys.remove(logicalKey);
+          return updated;
+        case AppError<RecoveryCaseView>(failure: final failure):
+          if (!failure.isRetryable) {
+            _pendingAdminKeys.remove(logicalKey);
+          }
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      if (!failure.isRetryable) {
+        _pendingAdminKeys.remove(logicalKey);
+      }
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Pembaruan kasus pemulihan gagal diproses.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// WBS 3.20 / UI60: Persists an immutable authoritative evaluation snapshot.
+  Future<OperationEvaluationView?> createEvaluationSnapshot({
+    String? notes,
+  }) async {
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      final result = await repository.createEvaluationSnapshot(
+        mode: activeAppMode,
+        notes: notes,
+        externalView: _externalEvaluationPreview,
+      );
+      switch (result) {
+        case AppSuccess<OperationEvaluationView>(data: final saved):
+          return saved;
+        case AppError<OperationEvaluationView>(failure: final failure):
+          _lastError = failure.userMessage;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return null;
+    } catch (_) {
+      _lastError = 'Snapshot evaluasi operasi gagal disimpan.';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
     _handoverSub?.cancel();
+    _phaseSub?.cancel();
+    _recoveryCasesSub?.cancel();
+    _evaluationSub?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
     }

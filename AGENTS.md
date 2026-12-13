@@ -6,6 +6,8 @@ Status: baseline aturan kolaborasi v0.6. Integrasi live MAGMA dan release masih 
 
 Before every task, read root AGENTS, nearest nested AGENTS, approved PRD/TDD/DESIGN/RULEBOOK, DECISIONS, applicable role brief, contracts, live WBS and existing repository status. Confirm WBS ID, acceptance criteria, dependencies, scope, expected evidence. Never copy obsolete product decisions into a new branch. Official rules override internal docs; coordinate discrepancies with Farros/Iqbal/Satria.
 
+Shared project source of truth: [JAGA Google Drive](https://drive.google.com/drive/folders/16H2UggbBhdmILA3RDuVf301WVS5AXgzF). At each project task, list the folder and read the current approved source documents and live WBS through the Google Drive connector. The link alone does not load Drive contents; if Drive access fails, state that and identify the local sources used instead.
+
 | Skill | When mandatory | Evidence / fallback |
 |---|---|---|
 | Superpowers | Every engineering task: brainstorming/plan, implementation, TDD, systematic debugging, code review and verification before completion as appropriate | Discover installed skill, read its actual instructions, apply applicable workflow. Record used subskills; don't invent skill paths. |

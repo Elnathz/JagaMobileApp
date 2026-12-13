@@ -107,5 +107,32 @@ abstract interface class JagaRepository {
     AckHandoverCommand command,
   );
 
+  // --- Lifecycle, Recovery & Operation Evaluation (v0.6 / WBS 3.20 / UI56-60) ---
+  bool get supportsRecoveryLifecycle => false;
+  Stream<LifecyclePhaseView?> watchLifecyclePhase(AppMode mode);
+  Stream<List<RecoveryCaseView>> watchRecoveryCases(AppMode mode);
+  Stream<List<RecoveryCaseHistoryEntry>> watchRecoveryCaseHistory(
+    String caseId,
+    AppMode mode,
+  );
+  Stream<OperationEvaluationView?> watchOperationEvaluation(
+    AppMode mode, {
+    bool externalView = false,
+  });
+  Future<AppResult<LifecyclePhaseView>> transitionLifecyclePhase(
+    TransitionPhaseCommand command,
+  );
+  Future<AppResult<RecoveryCaseView>> createRecoveryCase(
+    CreateRecoveryCaseCommand command,
+  );
+  Future<AppResult<RecoveryCaseView>> actOnRecoveryCase(
+    RecoveryCaseActionCommand command,
+  );
+  Future<AppResult<OperationEvaluationView>> createEvaluationSnapshot({
+    required AppMode mode,
+    String? notes,
+    bool externalView = false,
+  });
+
   void dispose();
 }

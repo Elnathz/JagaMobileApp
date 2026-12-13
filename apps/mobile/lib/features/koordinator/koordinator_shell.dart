@@ -6,6 +6,7 @@ import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../maps/volcano_map_screen.dart';
+import '../recovery/recovery_lifecycle_screen.dart';
 import '../roads/road_report_screen.dart';
 import '../shared_screens/shift_handover_screen.dart';
 import '../shared_screens/sync_and_profile_screens.dart';
@@ -667,6 +668,20 @@ class _CoordinatorSummaryTabState extends State<_CoordinatorSummaryTab> {
                   ),
                   style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                   child: const Text('Verifikasi akses jalan'),
+                ),
+                TextButton(
+                  key: const ValueKey('coordinator-open-recovery-lifecycle'),
+                  onPressed: () => Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      RecoveryLifecycleScreen(
+                        controller: controller,
+                        initialTabIndex: 0,
+                      ),
+                    ),
+                  ),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: const Text('Fase & pemulihan'),
                 ),
               ],
             ),
@@ -1715,6 +1730,31 @@ class _CoordinatorOperationTabState extends State<_CoordinatorOperationTab> {
                     },
                     icon: const Icon(Icons.swap_horiz, size: 18),
                     label: const Text('Kelola serah terima jaga'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey(
+                      'coordinator-op-open-recovery-lifecycle',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        jagaPageRoute<void>(
+                          context,
+                          RecoveryLifecycleScreen(
+                            controller: controller,
+                            initialTabIndex: 2,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.assessment_outlined, size: 18),
+                    label: const Text('Fase, pemulihan & evaluasi'),
                   ),
                 ),
               ],
