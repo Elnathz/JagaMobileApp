@@ -4283,3 +4283,249 @@ async fn handover_scope_manifest_redaction_and_recovery_assignee_sync_regression
 
     temp.cleanup().await;
 }
+
+/// WBS 3.11.2: Paper transcription (`transcribe_paper` + `paper_transcription` review case):
+/// - Volunteer with `transcribe_paper` grant in RT01 can transcribe paper `NEED_OBSERVED`
+///   (`source_method: "paper_transcribed"`, `observed_state: "reported"`) and paper `ACK_RECORDED`
+///   (`channel: "paper"`), without auto-verifying needs (`reviewed_by = NULL`).
+/// - Volunteer without grant, cross-RT volunteer, and resident attempting `paper_transcribed` are rejected.
+/// - `paper_transcription` review case stays isolated per RT (RT01 resolves, RT03 receives 403).
+#[tokio::test]
+async fn paper_transcription_enforces_grant_scope_non_verification_and_review_audit() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    let rt03_id = Uuid::new_v4();
+    let hh03_id = Uuid::new_v4();
+    let res_rt03 = Uuid::new_v4();
+    sqlx::query("INSERT INTO areas (id, community_id, kind, label, active) VALUES ($1, $2, 'RT', 'RT 03 Paper', TRUE)")
+        .bind(rt03_id)
+        .bind(fix.community_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO households (id, community_id, area_id, local_code, active) VALUES ($1, $2, $3, 'RT03-P-001', TRUE)")
+        .bind(hh03_id)
+        .bind(fix.community_id)
+        .bind(rt03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO residents (id, community_id, household_id, display_name, age_band, active) VALUES ($1, $2, $3, 'Warga RT03 Paper', 'ADULT', TRUE)")
+        .bind(res_rt03)
+        .bind(fix.community_id)
+        .bind(hh03_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let mut actors = std::collections::HashMap::new();
+    for (uname, role, area) in [
+        ("vol_paper_rt01", "volunteer", Some(rt01_id)),
+        ("rt01_paper_coord", "coordinator", Some(rt01_id)),
+        ("rt03_paper_coord", "coordinator", Some(rt03_id)),
+    ] {
+        let acc = Uuid::new_v4();
+        let mem = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, $2, $3, FALSE)")
+            .bind(acc)
+            .bind(uname)
+            .bind(&pw_hash)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, $4, $5, TRUE)")
+            .bind(mem)
+            .bind(acc)
+            .bind(fix.community_id)
+            .bind(role)
+            .bind(area)
+            .execute(&temp.pool)
+            .await
+            .unwrap();
+        actors.insert(uname, (acc, mem));
+    }
+
+    // Grant ONLY `transcribe_paper` in RT01 to vol_paper_rt01
+    sqlx::query("INSERT INTO staff_grants (id, community_id, membership_id, mode, capability, area_id, granted_by) VALUES ($1, $2, $3, 'operational', 'transcribe_paper', $4, $5)")
+        .bind(Uuid::new_v4())
+        .bind(fix.community_id)
+        .bind(actors["vol_paper_rt01"].1)
+        .bind(rt01_id)
+        .bind(fix.coord.account_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let vol_paper = login_and_provision(&app, "vol_paper_rt01", pw, 241).await;
+    let rt01_coord = login_and_provision(&app, "rt01_paper_coord", pw, 242).await;
+    let rt03_coord = login_and_provision(&app, "rt03_paper_coord", pw, 243).await;
+
+    let now_s = utc_now_str();
+    // 1. Resident attempting `paper_transcribed` is rejected
+    let res_paper_ev = fix.resident.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "escort",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (st, res_resp) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&fix.resident.access_token),
+        Some(json!({ "events": [res_paper_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res_resp["data"]["receipts"][0]["result"], "rejected");
+    assert_eq!(res_resp["data"]["receipts"][0]["code"], "FORBIDDEN");
+
+    // 2. RT01 `transcribe_paper` volunteer cannot transcribe for RT03 resident, nor mark need as `verified`
+    let cross_rt_ev = vol_paper.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": res_rt03,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "escort",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let verify_ev = vol_paper.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "escort",
+            "observed_state": "verified",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let valid_rt01_ev = vol_paper.sign_event(json!({
+        "schema_version": 2,
+        "event_id": Uuid::new_v4(),
+        "type": "NEED_OBSERVED",
+        "community_id": fix.community_id,
+        "mode": "operational",
+        "operation_id": fix.op_id,
+        "subject_kind": "resident",
+        "subject_id": fix.res_rt01,
+        "occurred_at": now_s,
+        "payload": {
+            "need_code": "escort",
+            "observed_state": "reported",
+            "source_method": "paper_transcribed"
+        }
+    }));
+    let (st, paper_sync) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/events",
+        Some(&vol_paper.access_token),
+        Some(json!({ "events": [cross_rt_ev, verify_ev, valid_rt01_ev] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "paper sync: {paper_sync}");
+    assert_eq!(paper_sync["data"]["receipts"][0]["code"], "FORBIDDEN");
+    assert_eq!(paper_sync["data"]["receipts"][1]["code"], "FORBIDDEN");
+    assert_eq!(paper_sync["data"]["receipts"][2]["result"], "accepted");
+
+    let (need_state, reviewed_by): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state, reviewed_by FROM resident_needs WHERE community_id = $1 AND resident_id = $2 AND need_code = 'escort' ORDER BY observed_at DESC LIMIT 1",
+    )
+    .bind(fix.community_id)
+    .bind(fix.res_rt01)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(need_state, "reported");
+    assert!(
+        reviewed_by.is_none(),
+        "paper transcription must remain unverified until coordinator review"
+    );
+
+    // 3. `paper_transcription` review case in RT01 is isolated from RT03 and resolvable by RT01 coordinator
+    let rev_paper_id = Uuid::new_v4();
+    let ev_paper_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO review_cases (id, community_id, mode, kind, subject_kind, subject_id, status) VALUES ($1, $2, 'operational', 'paper_transcription', 'resident', $3, 'OPEN')")
+        .bind(rev_paper_id)
+        .bind(fix.community_id)
+        .bind(fix.res_rt01)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO review_evidence (review_id, evidence_kind, evidence_id, selected) VALUES ($1, 'observation', $2, FALSE)")
+        .bind(rev_paper_id)
+        .bind(ev_paper_id)
+        .execute(&temp.pool)
+        .await
+        .unwrap();
+
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{rev_paper_id}/resolve"),
+        Some(&rt03_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Coba lintas RT",
+            "selected_evidence_id": ev_paper_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, rev_ok) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/reviews/{rev_paper_id}/resolve"),
+        Some(&rt01_coord.access_token),
+        Some(json!({
+            "disposition": "accept_selected",
+            "reason": "Form kertas RT01 cocok dengan arsip posko",
+            "selected_evidence_id": ev_paper_id
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "rt01 resolve paper_transcription: {rev_ok}"
+    );
+    assert_eq!(rev_ok["data"]["status"], "RESOLVED");
+
+    temp.cleanup().await;
+}

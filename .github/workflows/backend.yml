@@ -6,12 +6,14 @@ on:
     paths:
       - "services/backend/**"
       - "contracts/**"
+      - "scripts/backup_restore_verify.sh"
       - ".github/workflows/backend.yml"
   push:
     branches: [deployment, main]
     paths:
       - "services/backend/**"
       - "contracts/**"
+      - "scripts/backup_restore_verify.sh"
       - ".github/workflows/backend.yml"
   workflow_dispatch:
 
@@ -88,3 +90,12 @@ jobs:
 
       - name: cargo test
         run: cargo test --locked
+
+      - name: Verify backup and isolated restore
+        working-directory: .
+        run: |
+          if ! command -v pg_dump >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          chmod +x scripts/backup_restore_verify.sh
+          ./scripts/backup_restore_verify.sh

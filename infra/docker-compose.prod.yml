@@ -1,0 +1,65 @@
+name: jaga-prod
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - ../.env.prod
+    cpus: "0.50"
+    mem_limit: 640m
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - jaga_pg_prod:/var/lib/postgresql/data
+    networks:
+      - jaga_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ../services/backend
+      dockerfile: Dockerfile
+    image: jaga-backend:${JAGA_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file:
+      - ../.env.prod
+    environment:
+      BIND_ADDR: "0.0.0.0:18081"
+    ports:
+      - "127.0.0.1:18081:18081"
+    depends_on:
+      db:
+        condition: service_healthy
+    cpus: "0.50"
+    mem_limit: 384m
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - jaga_internal
+      - jaga_egress
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18081/health"]
+      interval: 15s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+
+networks:
+  jaga_internal:
+    driver: bridge
+    internal: true
+  jaga_egress:
+    driver: bridge
+
+volumes:
+  jaga_pg_prod:

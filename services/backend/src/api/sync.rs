@@ -2859,13 +2859,20 @@ async fn handle_need_observed(
             }
         }
         _ => {
+            let allowed_caps: &[&str] = if payload.source_method == "paper_transcribed"
+                && payload.observed_state == "reported"
+            {
+                &["verify_whereabouts", "assess_needs", "transcribe_paper"]
+            } else {
+                &["verify_whereabouts", "assess_needs"]
+            };
             let can_observe = has_staff_outreach_grant_tx(
                 tx,
                 member,
                 &body.mode,
                 Some(area_id),
                 body.operation_id,
-                &["verify_whereabouts", "assess_needs"],
+                allowed_caps,
             )
             .await?;
             if !can_observe {
