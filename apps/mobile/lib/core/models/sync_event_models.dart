@@ -293,6 +293,24 @@ class ContingencyObservationCommand {
   final AppMode mode;
 }
 
+class VisitorObservationCommand {
+  const VisitorObservationCommand({
+    required this.visitorId,
+    required this.siteId,
+    required this.observationCode,
+    this.operationId,
+    this.journalId,
+    this.mode = AppMode.operational,
+  });
+
+  final String visitorId;
+  final String siteId;
+  final String observationCode;
+  final String? operationId;
+  final String? journalId;
+  final AppMode mode;
+}
+
 class AdminCommand {
   const AdminCommand({
     required this.action,

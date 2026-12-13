@@ -29,6 +29,7 @@ export 'network/reporting_api.dart';
 export 'network/road_reports_api.dart';
 export 'network/sync_api.dart';
 export 'providers/core_providers.dart';
+export 'realtime/background_push_port.dart';
 export 'realtime/realtime_controller.dart';
 export 'realtime/realtime_hint.dart';
 export 'realtime/realtime_notifier.dart';

@@ -3029,6 +3029,72 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// WBS 3.12: Records a minimal unidentified shelter visitor observation
+  /// offline into the signed outbox tied to an active operation or journal.
+  Future<EventLocalReceipt?> recordVisitorObservation({
+    required String siteId,
+    required String observationCode,
+    String? visitorId,
+    String? operationId,
+    String? journalId,
+  }) async {
+    if (!canRecordContingencyObservation) {
+      _lastError = 'Peran ini tidak dapat mencatat pengunjung posko sementara.';
+      _lastFailureCode = 'FORBIDDEN';
+      notifyListeners();
+      return null;
+    }
+    final cleanCode = observationCode.trim();
+    if (cleanCode.isEmpty ||
+        cleanCode.length > 32 ||
+        siteId.trim().isEmpty ||
+        ((operationId == null || operationId.trim().isEmpty) &&
+            (journalId == null || journalId.trim().isEmpty))) {
+      _lastError = 'Lengkapi posko, rujukan operasi/jurnal, dan kode catatan.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.enqueueVisitorObservation(
+        VisitorObservationCommand(
+          visitorId: (visitorId != null && visitorId.trim().isNotEmpty)
+              ? visitorId.trim()
+              : _roadUuid.v4(),
+          siteId: siteId.trim(),
+          observationCode: cleanCode,
+          operationId: operationId?.trim(),
+          journalId: journalId?.trim(),
+          mode: activeAppMode,
+        ),
+      );
+      switch (result) {
+        case AppSuccess<EventLocalReceipt>(data: final receipt):
+          _upsertRecentReceipt(receipt);
+          return receipt;
+        case AppError<EventLocalReceipt>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Gagal menyimpan catatan pengunjung ke perangkat.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   /// WBS 3.13 (`UI44`): Records a provisional contingency observation offline
   /// into the local outbox without activating a formal operation automatically.
   Future<EventLocalReceipt?> recordContingencyObservation({

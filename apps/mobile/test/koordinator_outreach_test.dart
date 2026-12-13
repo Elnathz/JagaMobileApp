@@ -116,6 +116,11 @@ class _RecordingRepo implements JagaRepository {
   ) => inner.enqueueContingencyObservation(command);
 
   @override
+  Future<AppResult<EventLocalReceipt>> enqueueVisitorObservation(
+    VisitorObservationCommand command,
+  ) => inner.enqueueVisitorObservation(command);
+
+  @override
   Future<AppResult<EventLocalReceipt>> enqueueHelpRequest(
     HelpRequestCommand command,
   ) => inner.enqueueHelpRequest(command);
