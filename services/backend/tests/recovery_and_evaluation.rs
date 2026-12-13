@@ -2078,7 +2078,7 @@ async fn carryover_handles_op_bound_unbound_other_op_and_concurrent_create_idemp
     for (hid, bound_op, bound_cycle, cat) in [
         (hr_op1, Some(op1_id), None, "mobility"),
         (hr_unbound, None, Some(cycle_id), "escort"),
-        (hr_op2, Some(op2_id), None, "medical"),
+        (hr_op2, Some(op2_id), None, "other"),
     ] {
         sqlx::query("INSERT INTO help_requests (id, community_id, mode, subject_kind, household_id, resident_id, cycle_id, operation_id, category, status, created_by, created_event_id) VALUES ($1, $2, 'operational', 'resident', $3, $4, $5, $6, $7, 'OPEN', $8, $9)")
             .bind(hid)
