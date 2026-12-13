@@ -184,6 +184,6 @@ jobs:
             sh -c '
               apk add --no-cache bash >/dev/null
               # Seed minimal synthetic data in jaga_fixture to verify row-level restore integrity
-              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO communities (id, name, active) VALUES (gen_random_uuid(), \$\$CI Restore Check\$\$, TRUE);"
+              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO communities (id, label, active) VALUES (gen_random_uuid(), \$\$CI Restore Check\$\$, TRUE);"
               /scripts/backup_restore_verify.sh
             '

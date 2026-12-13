@@ -3327,14 +3327,13 @@ pub async fn create_paper_transcription(
             .bind(&req.mode)
             .bind(area_id)
             .bind(req.operation_id)
-            .bind(&["transcribe_paper", "verify_whereabouts"][..])
+            .bind(&["transcribe_paper"][..])
             .fetch_one(&mut *tx)
             .await?;
             if !allowed {
                 return Err(AppError::Forbidden(
                     "FORBIDDEN",
-                    "Memerlukan grant transcribe_paper/assess_needs yang aktif dan sesuai scope."
-                        .to_string(),
+                    "Memerlukan grant transcribe_paper yang aktif dan sesuai scope.".to_string(),
                 ));
             }
         }
