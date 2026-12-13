@@ -28,6 +28,8 @@ part 'jaga_database.g.dart';
     SyncMetas,
     ScopedSyncSnapshots,
     InboxItems,
+    PublicRoadGraphs,
+    RoadReportDrafts,
   ],
   daos: [OutboxDao],
 )
@@ -36,7 +38,7 @@ class JagaDatabase extends _$JagaDatabase {
     : super(executor ?? _openDefaultConnection());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -58,6 +60,10 @@ class JagaDatabase extends _$JagaDatabase {
       if (from < 4) {
         await m.addColumn(outboxEvents, outboxEvents.originDataMode);
         await m.addColumn(outboxEvents, outboxEvents.originScopeEpoch);
+      }
+      if (from < 5) {
+        await m.createTable(publicRoadGraphs);
+        await m.createTable(roadReportDrafts);
       }
     },
     beforeOpen: (details) async {

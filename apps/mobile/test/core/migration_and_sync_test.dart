@@ -126,7 +126,7 @@ void main() {
         expect(event.originDataMode, isNull);
         expect(event.originScopeEpoch, isNull);
         expect(await upgraded.select(upgraded.eventReceipts).get(), isEmpty);
-        expect(upgraded.schemaVersion, 4);
+        expect(upgraded.schemaVersion, 5);
       },
     );
   });
