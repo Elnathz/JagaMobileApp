@@ -142,6 +142,24 @@ class RoadSegmentView {
   );
 }
 
+class RoadDestinationView {
+  const RoadDestinationView({
+    required this.siteId,
+    required this.nodeId,
+    required this.label,
+    required this.kind,
+    required this.state,
+    required this.eligible,
+  });
+
+  final String siteId;
+  final String nodeId;
+  final String label;
+  final String kind;
+  final String state;
+  final bool eligible;
+}
+
 class RoadGraphSnapshotView {
   const RoadGraphSnapshotView({
     required this.graphVersion,
@@ -152,6 +170,7 @@ class RoadGraphSnapshotView {
     required this.dataMode,
     required this.nodes,
     required this.segments,
+    this.destinations = const <RoadDestinationView>[],
   });
 
   final int graphVersion;
@@ -162,11 +181,13 @@ class RoadGraphSnapshotView {
   final DataMode dataMode;
   final List<RoadNodeView> nodes;
   final List<RoadSegmentView> segments;
+  final List<RoadDestinationView> destinations;
 
   RoadGraphSnapshotView copyWith({
     int? routingRevision,
     DateTime? asOfUtc,
     List<RoadSegmentView>? segments,
+    List<RoadDestinationView>? destinations,
   }) => RoadGraphSnapshotView(
     graphVersion: graphVersion,
     routingRevision: routingRevision ?? this.routingRevision,
@@ -176,6 +197,7 @@ class RoadGraphSnapshotView {
     dataMode: dataMode,
     nodes: nodes,
     segments: segments ?? this.segments,
+    destinations: destinations ?? this.destinations,
   );
 }
 
@@ -289,4 +311,73 @@ class VerifyRoadReportResult {
   final DateTime? reviewDueUtc;
   final String? reason;
   final String? sourceRef;
+}
+
+enum CorridorRouteStatus {
+  available('Rute koridor tersedia'),
+  noRoute('Tidak ada rute tersedia'),
+  outsideCoverage('Titik awal di luar cakupan koridor'),
+  staleGraph('Data koridor perlu diperbarui'),
+  destinationUnavailable('Posko tujuan tidak tersedia'),
+  reviewRequired('Perlu tinjauan petugas');
+
+  const CorridorRouteStatus(this.label);
+  final String label;
+}
+
+class CorridorRouteView {
+  CorridorRouteView({
+    required this.status,
+    required this.startNodeId,
+    required this.destinationSiteId,
+    required this.profile,
+    required this.edgeIds,
+    required this.geometry,
+    required this.graphVersion,
+    required this.routingRevision,
+    required this.computedAtUtc,
+    required this.serverTimeUtc,
+    required this.sourceRef,
+    required this.mode,
+    required this.dataMode,
+    this.reason,
+    this.distanceMeters,
+    this.validUntilUtc,
+    bool Function(RoadGraphSnapshotView currentSnapshot)? canDisplayCheck,
+  }) : _canDisplayCheck = canDisplayCheck;
+
+  final CorridorRouteStatus status;
+  final String startNodeId;
+  final String destinationSiteId;
+  final RoadTravelProfile profile;
+  final String? reason;
+  final List<String> edgeIds;
+  final List<RoadPointView> geometry;
+  final int? distanceMeters;
+  final int graphVersion;
+  final int routingRevision;
+  final DateTime computedAtUtc;
+  final DateTime serverTimeUtc;
+  final DateTime? validUntilUtc;
+  final String sourceRef;
+  final AppMode mode;
+  final DataMode dataMode;
+  final bool Function(RoadGraphSnapshotView currentSnapshot)? _canDisplayCheck;
+
+  bool get isSafetyGuarantee => false;
+
+  bool canDisplayPolylineFor(RoadGraphSnapshotView currentSnapshot) {
+    if (status != CorridorRouteStatus.available ||
+        edgeIds.isEmpty ||
+        geometry.length < 2 ||
+        graphVersion != currentSnapshot.graphVersion ||
+        routingRevision != currentSnapshot.routingRevision ||
+        mode != currentSnapshot.mode ||
+        dataMode != currentSnapshot.dataMode) {
+      return false;
+    }
+    final check = _canDisplayCheck;
+    if (check != null) return check(currentSnapshot);
+    return true;
+  }
 }

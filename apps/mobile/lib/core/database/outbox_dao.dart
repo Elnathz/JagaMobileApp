@@ -558,7 +558,10 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
           (t) =>
               t.eventId.equals(event.eventId) &
               t.bodySha256Hex.equals(event.bodySha256Hex) &
-              t.status.equals(OutboxStatus.pending.name),
+              t.status.isIn([
+                OutboxStatus.pending.name,
+                OutboxStatus.relayed.name,
+              ]),
         ))
         .write(
           OutboxEventsCompanion(
@@ -569,6 +572,61 @@ class OutboxDao extends DatabaseAccessor<JagaDatabase> with _$OutboxDaoMixin {
           ),
         );
   }
+
+  Future<void> replaceTrustRoster({
+    required String accountId,
+    required String communityId,
+    required int rosterVersion,
+    required List<
+      ({
+        String deviceId,
+        String keyId,
+        String accountId,
+        String role,
+        String publicKeyB64,
+        DateTime leaseExpiresAtUtc,
+      })
+    >
+    devices,
+  }) {
+    return transaction(() async {
+      await (delete(
+        trustRosters,
+      )..where((t) => t.accountId.equals(accountId))).go();
+      for (final d in devices) {
+        await into(trustRosters).insertOnConflictUpdate(
+          TrustRostersCompanion.insert(
+            accountId: accountId,
+            keyId: d.keyId,
+            communityId: communityId,
+            deviceId: d.deviceId,
+            actorId: d.accountId,
+            role: d.role,
+            publicKeyB64: d.publicKeyB64,
+            leaseExpiresAtUtc: d.leaseExpiresAtUtc,
+            rosterVersion: rosterVersion,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<TrustRoster?> findTrustedDevice({
+    required String accountId,
+    required String communityId,
+    required String deviceId,
+    required String keyId,
+    required String actorId,
+  }) =>
+      (select(trustRosters)..where(
+            (t) =>
+                t.accountId.equals(accountId) &
+                t.communityId.equals(communityId) &
+                t.deviceId.equals(deviceId) &
+                t.keyId.equals(keyId) &
+                t.actorId.equals(actorId),
+          ))
+          .getSingleOrNull();
 
   /// Lists all pending or relayed events for [accountId] within explicit [mode]
   /// ordered by creation time.
