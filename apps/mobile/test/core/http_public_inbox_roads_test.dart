@@ -51,6 +51,71 @@ ResponseBody _jsonResponse(
   );
 }
 
+Map<String, Object?> _emptyBootstrap({
+  required String accountId,
+  required String membershipId,
+  required String communityId,
+  required String role,
+  String? areaId,
+  required int scopeEpoch,
+}) => {
+  'mode': 'operational',
+  'data_mode': 'fixture',
+  'epoch': 1,
+  'last_seq': 1,
+  'cursor': 'cursor-boot-1',
+  'server_time_utc': '2026-12-13T07:00:00Z',
+  'active_cycle_id': null,
+  'active_operation_id': null,
+  'session': {
+    'account_id': accountId,
+    'membership_id': membershipId,
+    'community_id': communityId,
+    'role': role,
+    'area_id': areaId,
+    'household_id': null,
+    'scope_epoch': scopeEpoch,
+  },
+  'counts': {
+    'open_help_requests': 0,
+    'unread_inbox_items': 0,
+    'open_reviews': 0,
+  },
+  'snapshot': {
+    for (final key in [
+      'areas',
+      'households',
+      'cycles',
+      'acknowledgements',
+      'operations',
+      'operation_targets',
+      'sites',
+      'residents',
+      'priority_assessments',
+      'person_operation_state',
+      'visitors',
+      'help_requests',
+      'tasks',
+      'stays',
+      'recovery_cases',
+      'contingency_journals',
+      'review_cases',
+      'inbox_items',
+    ])
+      key: const <Object?>[],
+  },
+};
+
+Map<String, Object?> _emptyPull(int scopeEpoch) => {
+  'mode': 'operational',
+  'epoch': 1,
+  'scope_epoch': scopeEpoch,
+  'last_seq': 1,
+  'next_cursor': 'cursor-boot-1',
+  'has_more': false,
+  'items': const <Object?>[],
+};
+
 StoredSession _storedSession({
   String role = 'coordinator',
   String? areaId,
@@ -478,6 +543,22 @@ void main() {
               },
             }, scopeEpoch: 2);
           }
+          if (path == '/api/v1/bootstrap') {
+            return _jsonResponse(
+              200,
+              _emptyBootstrap(
+                accountId: '10000000-0000-4000-8000-000000000071',
+                membershipId: '10000000-0000-4000-8000-000000000081',
+                communityId: communityId,
+                role: 'coordinator',
+                scopeEpoch: 2,
+              ),
+              scopeEpoch: 2,
+            );
+          }
+          if (path == '/api/v1/sync/pull') {
+            return _jsonResponse(200, _emptyPull(2), scopeEpoch: 2);
+          }
           throw StateError('Unhandled ${req.method} $path');
         });
 
@@ -487,10 +568,12 @@ void main() {
           store: store,
           deviceKeys: DeviceKeyManager(InMemorySecretStore()),
         );
+        final projectionSecrets = InMemorySecretStore();
         final repo = HttpJagaRepository(
           client: client,
           database: db,
           sessionClient: sessionClient,
+          projectionSecrets: projectionSecrets,
           publicCommunity: communityId,
         );
         addTearDown(repo.dispose);
@@ -702,6 +785,23 @@ void main() {
               },
             });
           }
+          if (path == '/api/v1/bootstrap') {
+            return _jsonResponse(
+              200,
+              _emptyBootstrap(
+                accountId: '10000000-0000-4000-8000-000000000073',
+                membershipId: '10000000-0000-4000-8000-000000000083',
+                communityId: communityId,
+                role: 'resident',
+                areaId: '10000000-0000-4000-8000-000000000011',
+                scopeEpoch: 1,
+              ),
+              scopeEpoch: 1,
+            );
+          }
+          if (path == '/api/v1/sync/pull') {
+            return _jsonResponse(200, _emptyPull(1), scopeEpoch: 1);
+          }
           throw StateError('Unhandled ${req.method} $path');
         });
 
@@ -715,6 +815,7 @@ void main() {
           client: client,
           database: db,
           sessionClient: sessionClient,
+          projectionSecrets: InMemorySecretStore(),
         );
         addTearDown(repo.dispose);
 

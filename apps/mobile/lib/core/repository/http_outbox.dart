@@ -1,0 +1,292 @@
+import 'dart:math';
+
+import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
+
+import '../crypto/jaga2_codec.dart';
+import '../crypto/jcs_canonicalizer.dart';
+import '../database/jaga_database.dart';
+import '../errors/app_failure.dart';
+import '../models/models.dart';
+import '../network/auth_session_client.dart';
+import '../network/sync_api.dart';
+
+class HttpOutbox {
+  HttpOutbox(this._db);
+
+  static const _uuid = Uuid();
+  static final _uuidShape = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+
+  final JagaDatabase _db;
+  final _jitter = Random();
+
+  Future<EventLocalReceipt> enqueue({
+    required SessionState session,
+    required AuthSessionClient auth,
+    required void Function() assertCurrent,
+    required Jaga2EventType type,
+    required SubjectKind subjectKind,
+    required String subjectId,
+    required Map<String, Object?> payload,
+    String? cycleId,
+    String? reportVersionId,
+    String? operationId,
+    int? expectedVersion,
+  }) async {
+    assertCurrent();
+    final identity = await auth.signingIdentity(session);
+    final eventId = _uuid.v4();
+    final ids = [
+      session.accountId!,
+      session.communityId!,
+      subjectId,
+      identity.deviceId,
+      identity.keyId,
+      identity.leaseId,
+      ?cycleId,
+      ?reportVersionId,
+      ?operationId,
+      if (payload['task_id'] case final String taskId) taskId,
+    ];
+    if (ids.any((id) => !_uuidShape.hasMatch(id))) {
+      throw AppFailure.validation(
+        code: 'INVALID_EVENT_CONTEXT',
+        userMessage: 'Identitas untuk mencatat tindakan belum lengkap.',
+      );
+    }
+
+    final body = Uint8List.fromList(
+      JcsCanonicalizer.canonicalizeToBytes({
+        'schema_version': 2,
+        'event_id': eventId,
+        'type': type.wireName,
+        'community_id': session.communityId!,
+        'mode': session.appMode.wireName,
+        'cycle_id': ?cycleId,
+        'report_version_id': ?reportVersionId,
+        'operation_id': ?operationId,
+        'subject_kind': subjectKind.wireName,
+        'subject_id': subjectId,
+        'actor_id': session.accountId!,
+        'device_id': identity.deviceId,
+        'key_id': identity.keyId,
+        'lease_id': identity.leaseId,
+        'occurred_at': identity.occurredAtUtc.toIso8601String(),
+        'expected_version': ?expectedVersion,
+        'payload': payload,
+      }),
+    );
+    final signature = await Jaga2Codec.signEventBytes(
+      keyPair: identity.key.keyPair,
+      canonicalBodyBytes: body,
+    );
+    final hash = Jaga2Codec.sha256Hex(body);
+    final now = identity.occurredAtUtc;
+    await _db.transaction(() async {
+      assertCurrent();
+      await _db.outboxDao.enqueueEventAtomic(
+        event: OutboxEventsCompanion.insert(
+          eventId: eventId,
+          accountId: session.accountId!,
+          communityId: session.communityId!,
+          mode: session.appMode.wireName,
+          type: type.wireName,
+          subjectKind: subjectKind.wireName,
+          subjectId: subjectId,
+          actorId: session.accountId!,
+          deviceId: identity.deviceId,
+          keyId: identity.keyId,
+          leaseId: identity.leaseId,
+          origin: 'direct',
+          originDataMode: Value(session.dataMode.wireName),
+          originScopeEpoch: Value(session.scopeEpoch),
+          canonicalBodyBytes: body,
+          signatureBytes: signature,
+          bodySha256Hex: hash,
+          status: OutboxStatus.pending.name,
+          localCreatedAtUtc: now,
+        ),
+        overlay: LocalOverlaysCompanion.insert(
+          eventId: eventId,
+          accountId: session.accountId!,
+          mode: session.appMode.wireName,
+          entityKind: subjectKind.wireName,
+          entityId: subjectId,
+          projectedStatus: 'PENDING',
+          createdAtUtc: now,
+        ),
+      );
+      assertCurrent();
+    });
+    return EventLocalReceipt(
+      eventId: eventId,
+      type: type,
+      status: OutboxStatus.pending,
+      savedAtUtc: now,
+      bodySha256Hex: hash,
+    );
+  }
+
+  Future<Map<String, int>> counts(SessionState session) async {
+    if (session.accountId == null || session.communityId == null) return {};
+    final table = _db.outboxEvents;
+    final total = countAll();
+    final query = _db.selectOnly(table)
+      ..addColumns([table.status, total])
+      ..where(_scope(table, session))
+      ..groupBy([table.status]);
+    return {
+      for (final row in await query.get())
+        row.read(table.status)!: row.read(total)!,
+    };
+  }
+
+  Future<({int accepted, int duplicate, int conflict, int rejected})> push({
+    required SessionState session,
+    required AuthSessionClient auth,
+    required SyncApi api,
+    required void Function() assertCurrent,
+  }) async {
+    var accepted = 0;
+    var duplicate = 0;
+    var conflict = 0;
+    var rejected = 0;
+    for (var attempt = 0; attempt < 8; attempt++) {
+      assertCurrent();
+      final table = _db.outboxEvents;
+      final queue =
+          await (_db.select(table)
+                ..where(
+                  (t) =>
+                      _scope(t, session) &
+                      t.originScopeEpoch.equals(session.scopeEpoch) &
+                      t.origin.equals('direct') &
+                      t.actorId.equals(session.accountId!) &
+                      t.status.equals(OutboxStatus.pending.name),
+                )
+                // Drift stores DateTime at second precision. SQLite's rowid keeps
+                // committed enqueue order for actions recorded in the same second.
+                ..orderBy([
+                  (t) => OrderingTerm.asc(const CustomExpression<int>('rowid')),
+                ]))
+              .get();
+      if (queue.isEmpty) break;
+
+      var batch = <OutboxEvent>[];
+      SyncSubmissionResult? result;
+      try {
+        result = await auth.scopedRequest(session, (identity) async {
+          if (identity.deviceId == null || identity.keyId == null) return null;
+          final now = DateTime.now().toUtc();
+          final tasks = <String>{};
+          batch = [];
+          for (final event in queue) {
+            if (event.deviceId != identity.deviceId ||
+                event.keyId != identity.keyId) {
+              continue;
+            }
+            if (event.nextRetryAtUtc?.isAfter(now) ?? false) break;
+            if (event.subjectKind == SubjectKind.task.wireName &&
+                !tasks.add(event.subjectId)) {
+              break;
+            }
+            batch.add(event);
+            if (batch.length == 25) break;
+          }
+          if (batch.isEmpty) return null;
+          assertCurrent();
+          return api.submitEvents(
+            events: batch
+                .map(
+                  (row) => SignedEventEnvelope(
+                    eventId: row.eventId,
+                    bodySha256Hex: row.bodySha256Hex,
+                    canonicalBodyBytes: row.canonicalBodyBytes,
+                    signatureBytes: row.signatureBytes,
+                  ),
+                )
+                .toList(growable: false),
+            accessToken: identity.accessToken,
+            expectedDataMode: session.dataMode,
+            expectedScopeEpoch: session.scopeEpoch,
+          );
+        });
+      } on AppFailure catch (failure) {
+        if (failure.isRetryable && batch.isNotEmpty) {
+          await _db.transaction(() async {
+            assertCurrent();
+            for (final event in batch) {
+              await _db.outboxDao.deferHttpRetry(
+                event,
+                errorCode: failure.code,
+                nextRetryAtUtc: _retryAt(event.retryCount, failure.retryAfter),
+              );
+            }
+            assertCurrent();
+          });
+        }
+        rethrow;
+      }
+      if (result == null) break;
+      final receipts = result.receipts;
+      await _db.transaction(() async {
+        assertCurrent();
+        for (var i = 0; i < receipts.length; i++) {
+          final receipt = receipts[i];
+          await _db.outboxDao.applyServerReceiptAtomic(
+            receipt: EventReceiptsCompanion.insert(
+              eventId: receipt.eventId,
+              bodySha256Hex: receipt.bodySha256Hex,
+              result: receipt.result,
+              applied: receipt.applied,
+              code: receipt.code,
+              serverReceivedAtUtc: receipt.serverReceivedAtUtc,
+              changeSeq: Value(receipt.changeSeq),
+              resourceVersion: Value(receipt.resourceVersion),
+            ),
+            errorCode: receipt.result == 'accepted' ? null : receipt.code,
+            nextRetryAtUtc: receipt.result == 'retryable'
+                ? _retryAt(batch[i].retryCount, null)
+                : null,
+          );
+        }
+        assertCurrent();
+      });
+
+      for (final receipt in receipts) {
+        if (receipt.duplicate) duplicate++;
+        switch (receipt.result) {
+          case 'accepted':
+            if (!receipt.duplicate) accepted++;
+          case 'conflict':
+            conflict++;
+          case 'rejected':
+            rejected++;
+        }
+      }
+      if (receipts.any((receipt) => receipt.result == 'retryable')) break;
+    }
+    return (
+      accepted: accepted,
+      duplicate: duplicate,
+      conflict: conflict,
+      rejected: rejected,
+    );
+  }
+
+  Expression<bool> _scope($OutboxEventsTable table, SessionState session) =>
+      table.accountId.equals(session.accountId!) &
+      table.communityId.equals(session.communityId!) &
+      table.mode.equals(session.appMode.wireName) &
+      table.originDataMode.equals(session.dataMode.wireName);
+
+  DateTime _retryAt(int priorAttempts, Duration? retryAfter) {
+    final milliseconds = 1000 * (1 << priorAttempts.clamp(0, 6));
+    final delay = Duration(milliseconds: milliseconds + _jitter.nextInt(500));
+    return DateTime.now().toUtc().add(
+      retryAfter != null && retryAfter > delay ? retryAfter : delay,
+    );
+  }
+}

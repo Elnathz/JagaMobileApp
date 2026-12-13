@@ -45,11 +45,24 @@ ResponseBody _json(Object? data) => ResponseBody.fromString(
   },
 );
 
-/// Turns a freshly created v2 database into a realistic v1 one by dropping the
-/// column the migration is supposed to add back.
+/// Reverses the additive schema changes to exercise the full v1 upgrade.
 void _downgradeToV1(File dbFile) {
   final raw = sqlite.sqlite3.open(dbFile.path);
   raw.execute('ALTER TABLE public_reports DROP COLUMN is_current');
+  raw.execute('DROP TABLE scoped_sync_snapshots');
+  raw.execute('ALTER TABLE outbox_events DROP COLUMN origin_data_mode');
+  raw.execute('ALTER TABLE outbox_events DROP COLUMN origin_scope_epoch');
+  raw.execute('''
+    INSERT INTO outbox_events (
+      event_id, account_id, community_id, mode, type, subject_kind, subject_id,
+      actor_id, device_id, key_id, lease_id, origin, canonical_body_bytes,
+      signature_bytes, body_sha256_hex, status, local_created_at_utc
+    ) VALUES (
+      'legacy-event', 'account', 'community', 'operational', 'ACK_RECEIVED',
+      'household', 'subject', 'actor', 'device', 'key', 'lease', 'direct',
+      x'010203', x'040506', 'fixture-hash', 'pending', 1797163200
+    )
+  ''');
   raw.execute('''
     INSERT INTO public_reports (
       id, volcano_id, volcano_name, version_seq, source_label,
@@ -62,7 +75,7 @@ void _downgradeToV1(File dbFile) {
 }
 
 void main() {
-  group('WBS 2.07 schema v1 -> v2 migration', () {
+  group('WBS 2.07 legacy schema migration', () {
     late Directory tempDir;
     late File dbFile;
 
@@ -72,9 +85,9 @@ void main() {
 
       // Create the full schema first, then strip it down to v1. The query forces
       // the lazy connection open so `createAll` actually runs before close.
-      final v2 = JagaDatabase(NativeDatabase(dbFile));
-      await v2.select(v2.publicReports).get();
-      await v2.close();
+      final current = JagaDatabase(NativeDatabase(dbFile));
+      await current.select(current.publicReports).get();
+      await current.close();
       _downgradeToV1(dbFile);
     });
 
@@ -99,14 +112,23 @@ void main() {
       },
     );
 
-    test('outbox and receipts tables survive the upgrade', () async {
-      final upgraded = JagaDatabase(NativeDatabase(dbFile));
-      addTearDown(upgraded.close);
+    test(
+      'legacy outbox bytes survive without inventing source provenance',
+      () async {
+        final upgraded = JagaDatabase(NativeDatabase(dbFile));
+        addTearDown(upgraded.close);
 
-      expect(await upgraded.select(upgraded.outboxEvents).get(), isEmpty);
-      expect(await upgraded.select(upgraded.eventReceipts).get(), isEmpty);
-      expect(upgraded.schemaVersion, 2);
-    });
+        final event = await upgraded.select(upgraded.outboxEvents).getSingle();
+        expect(event.eventId, 'legacy-event');
+        expect(event.canonicalBodyBytes, [1, 2, 3]);
+        expect(event.signatureBytes, [4, 5, 6]);
+        expect(event.status, 'pending');
+        expect(event.originDataMode, isNull);
+        expect(event.originScopeEpoch, isNull);
+        expect(await upgraded.select(upgraded.eventReceipts).get(), isEmpty);
+        expect(upgraded.schemaVersion, 4);
+      },
+    );
   });
 
   group('WBS 2.07 syncNow single-flight', () {
@@ -135,6 +157,9 @@ void main() {
               'mode': 'fixture',
             },
           ]);
+        }
+        if (path == '/api/v1/public/guides' || path == '/api/v1/public/sites') {
+          return _json(const <Object?>[]);
         }
         return _json([
           {

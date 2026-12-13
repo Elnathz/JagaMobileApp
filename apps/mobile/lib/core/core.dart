@@ -19,6 +19,7 @@ export 'network/auth_session_client.dart';
 export 'network/inbox_api.dart';
 export 'network/public_api.dart';
 export 'network/road_reports_api.dart';
+export 'network/sync_api.dart';
 export 'providers/core_providers.dart';
 export 'repository/fake_jaga_repository.dart';
 export 'repository/http_jaga_repository.dart';

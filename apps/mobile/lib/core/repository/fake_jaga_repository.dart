@@ -1293,18 +1293,19 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
-  Future<AppResult<BootstrapSnapshot>> bootstrap() => guardIo(() async {
-    if (simulateOffline) throw AppFailure.offline();
-    final now = DateTime.now().toUtc();
-    _lastServerContactUtc = now;
-    _emitAll();
-    return BootstrapSnapshot(
-      session: _session,
-      cursor: 'fixture-cursor-1',
-      serverTimeUtc: now,
-      dataMode: DataMode.fixture,
-    );
-  });
+  Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode}) =>
+      guardIo(() async {
+        if (simulateOffline) throw AppFailure.offline();
+        final now = DateTime.now().toUtc();
+        _lastServerContactUtc = now;
+        _emitAll();
+        return BootstrapSnapshot(
+          session: _session,
+          cursor: 'fixture-cursor-1',
+          serverTimeUtc: now,
+          dataMode: DataMode.fixture,
+        );
+      });
 
   /// Builds a schema-aligned 18-field JAGA2 body (matching `contracts/events.schema.json`)
   /// and queues it under the current account's isolated outbox.
@@ -2972,7 +2973,9 @@ class FakeJagaRepository implements JagaRepository {
   };
 
   @override
-  Future<AppResult<SyncRunResult>> syncNow() => guardIo(() async {
+  Future<AppResult<SyncRunResult>> syncNow({
+    AppMode? mode,
+  }) => guardIo(() async {
     _assertCanMutateLocally();
     if (simulateOffline) throw AppFailure.offline();
 
@@ -2984,6 +2987,7 @@ class FakeJagaRepository implements JagaRepository {
     var pulledChanges = 0;
 
     for (final entry in _currentAccountOutbox) {
+      if (mode != null && entry.mode != mode) continue;
       if (entry.receipt.status != OutboxStatus.pending &&
           entry.receipt.status != OutboxStatus.relayed) {
         continue;

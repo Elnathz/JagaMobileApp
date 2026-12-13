@@ -7,6 +7,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, Postgres, QueryBuilder};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -125,8 +126,295 @@ where
     Ok(None)
 }
 
+#[derive(Clone, Copy)]
+enum SyncProjection {
+    OperationTarget,
+    Stay,
+    InboxItem,
+}
+
+fn scoped_projection_query<'a>(
+    projection: SyncProjection,
+    member: &'a ActiveMember,
+    mode: &'a str,
+    effective_area_id: Option<Uuid>,
+) -> QueryBuilder<'a, Postgres> {
+    let sql = match projection {
+        SyncProjection::OperationTarget => {
+            r#"
+            SELECT ot.resident_id AS entity_id, ot.operation_id AS operation_id,
+                   jsonb_build_object(
+                'community_id', ot.community_id,
+                'operation_id', ot.operation_id,
+                'resident_id', ot.resident_id,
+                'household_id_snapshot', ot.household_id_snapshot,
+                'area_id_snapshot', ot.area_id_snapshot,
+                'in_initial_snapshot', ot.in_initial_snapshot,
+                'excluded_at', ot.excluded_at
+            ) AS entity
+            FROM operation_targets ot
+            JOIN operations o ON o.community_id = ot.community_id AND o.id = ot.operation_id
+            CROSS JOIN member_scope m
+            WHERE ot.community_id = m.community_id
+              AND o.mode = m.mode
+              AND (
+                  m.is_desa::BOOL
+                  OR (m.rt_area_id::UUID IS NOT NULL AND ot.area_id_snapshot = m.rt_area_id)
+                  OR (
+                      m.is_volunteer::BOOL
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM staff_grants g
+                              WHERE g.community_id = ot.community_id
+                                AND g.membership_id = m.membership_id
+                                AND g.mode = o.mode
+                                AND g.revoked_at IS NULL
+                                AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                                AND g.capability IN ('verify_whereabouts', 'manage_operation')
+                                AND (m.member_area_id::UUID IS NULL OR g.area_id IS NULL OR ot.area_id_snapshot = m.member_area_id)
+                                AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
+                                AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
+                                AND (
+                                    g.site_id IS NULL
+                                    OR EXISTS (
+                                        SELECT 1 FROM shelter_stays ss
+                                        WHERE ss.community_id = ot.community_id
+                                          AND ss.operation_id = ot.operation_id
+                                          AND ss.resident_id = ot.resident_id
+                                          AND ss.site_id = g.site_id
+                                    )
+                                )
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = ot.community_id
+                                AND t.operation_id = ot.operation_id
+                                AND t.assignee_membership_id = m.membership_id
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                AND (t.resident_id = ot.resident_id OR t.household_id = ot.household_id_snapshot)
+                          )
+                      )
+                  )
+                  OR (
+                      NOT m.is_desa::BOOL AND m.rt_area_id::UUID IS NULL AND NOT m.is_volunteer::BOOL
+                      AND (
+                          ot.household_id_snapshot = m.household_id
+                          OR EXISTS (
+                              SELECT 1 FROM account_subjects asub
+                              WHERE asub.community_id = ot.community_id
+                                AND asub.membership_id = m.membership_id
+                                AND asub.revoked_at IS NULL
+                                AND (asub.household_id = ot.household_id_snapshot OR asub.resident_id = ot.resident_id)
+                          )
+                      )
+                  )
+              )
+        "#
+        }
+        SyncProjection::Stay => {
+            r#"
+            SELECT ss.id AS entity_id, ss.operation_id AS operation_id, ss.opened_at AS sort_time,
+                   jsonb_build_object(
+                'id', ss.id,
+                'operation_id', ss.operation_id,
+                'resident_id', ss.resident_id,
+                'site_id', ss.site_id,
+                'arrival_observation_id', ss.arrival_observation_id,
+                'checkout_observation_id', ss.checkout_observation_id,
+                'opened_at', ss.opened_at,
+                'checked_out_at', ss.checked_out_at,
+                'conflict', COALESCE(pos.conflict, FALSE)
+            ) AS entity
+            FROM shelter_stays ss
+            JOIN operations o ON o.community_id = ss.community_id AND o.id = ss.operation_id
+            JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
+            JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
+            LEFT JOIN person_operation_state pos
+              ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
+            CROSS JOIN member_scope m
+            WHERE ss.community_id = m.community_id
+              AND o.mode = m.mode
+              AND (
+                  m.is_desa::BOOL
+                  OR (m.rt_area_id::UUID IS NOT NULL AND h.area_id = m.rt_area_id)
+                  OR (
+                      m.is_volunteer::BOOL
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM staff_grants g
+                              WHERE g.community_id = ss.community_id
+                                AND g.membership_id = m.membership_id
+                                AND g.mode = o.mode
+                                AND g.revoked_at IS NULL
+                                AND (g.expires_at IS NULL OR g.expires_at > NOW())
+                                AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
+                                AND g.capability IN ('verify_whereabouts', 'manage_operation')
+                                AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
+                                AND (g.site_id IS NULL OR g.site_id = ss.site_id)
+                                AND (g.area_id IS NULL OR g.area_id = h.area_id)
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM tasks t
+                              WHERE t.community_id = ss.community_id
+                                AND t.operation_id = ss.operation_id
+                                AND t.assignee_membership_id = m.membership_id
+                                AND t.status NOT IN ('CANCELLED', 'REVIEWED')
+                                AND (t.resident_id = ss.resident_id OR t.household_id = r.household_id)
+                          )
+                      )
+                  )
+                  OR (
+                      NOT m.is_desa::BOOL AND m.rt_area_id::UUID IS NULL AND NOT m.is_volunteer::BOOL
+                      AND (
+                          r.household_id = m.household_id
+                          OR EXISTS (
+                              SELECT 1 FROM account_subjects asub
+                              WHERE asub.community_id = ss.community_id
+                                AND asub.membership_id = m.membership_id
+                                AND asub.revoked_at IS NULL
+                                AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
+                          )
+                      )
+                  )
+              )
+        "#
+        }
+        SyncProjection::InboxItem => {
+            r#"
+            SELECT ii.id AS entity_id, NULL::UUID AS operation_id, ii.created_at AS sort_time,
+                   jsonb_build_object(
+                'id', ii.id,
+                'mode', ii.mode,
+                'kind', ii.kind,
+                'audience_role', ii.audience_role,
+                'audience_area_id', ii.audience_area_id,
+                'ref_entity_kind', ii.ref_entity_kind,
+                'ref_entity_id', ii.ref_entity_id,
+                'change_seq', ii.change_seq,
+                'created_at', ii.created_at,
+                'read_at', rs.read_at
+            ) AS entity
+            FROM inbox_items ii
+            CROSS JOIN member_scope m
+            LEFT JOIN read_state rs
+              ON rs.inbox_item_id = ii.id
+             AND m.device_id::UUID IS NOT NULL
+             AND rs.device_id = m.device_id
+            WHERE ii.community_id = m.community_id
+              AND ii.mode = m.mode
+              AND (ii.audience_role IS NULL OR ii.audience_role = m.role)
+              AND (
+                  ii.audience_membership_id = m.membership_id
+                  OR (
+                      ii.audience_membership_id IS NULL
+                      AND (
+                          m.is_desa
+                          OR ii.audience_area_id IS NULL
+                          OR (m.effective_area_id::UUID IS NOT NULL AND ii.audience_area_id = m.effective_area_id)
+                      )
+                  )
+              )
+        "#
+        }
+    };
+
+    let mut query = QueryBuilder::new("WITH member_scope AS (SELECT ");
+    query
+        .push_bind(member.community_id)
+        .push("::uuid AS community_id, ")
+        .push_bind(mode)
+        .push("::text AS mode, ")
+        .push_bind(member.is_desa_coordinator())
+        .push("::bool AS is_desa, ")
+        .push_bind(member.area_id.filter(|_| member.is_rt_coordinator()))
+        .push("::uuid AS rt_area_id, ")
+        .push_bind(member.role == "volunteer")
+        .push("::bool AS is_volunteer, ")
+        .push_bind(member.area_id)
+        .push("::uuid AS member_area_id, ")
+        .push_bind(member.membership_id)
+        .push("::uuid AS membership_id, ")
+        .push_bind(member.household_id)
+        .push("::uuid AS household_id, ")
+        .push_bind(&member.role)
+        .push("::text AS role, ")
+        .push_bind(effective_area_id)
+        .push("::uuid AS effective_area_id, ")
+        .push_bind(member.device_id)
+        .push("::uuid AS device_id), projection AS (")
+        .push(sql)
+        .push(") ");
+    query
+}
+
+async fn load_bootstrap_projection(
+    conn: &mut PgConnection,
+    projection: SyncProjection,
+    member: &ActiveMember,
+    mode: &str,
+    effective_area_id: Option<Uuid>,
+) -> Result<Vec<serde_json::Value>, AppError> {
+    let mut query = scoped_projection_query(projection, member, mode, effective_area_id);
+    query
+        .push("SELECT entity FROM projection ORDER BY ")
+        .push(match projection {
+            SyncProjection::OperationTarget => "operation_id ASC, entity_id ASC",
+            SyncProjection::Stay | SyncProjection::InboxItem => "sort_time DESC, entity_id DESC",
+        });
+    Ok(query.build_query_scalar().fetch_all(conn).await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct ScopedProjectionChange {
+    #[sqlx(flatten)]
+    change: ChangeRow,
+    entity: serde_json::Value,
+}
+
+async fn load_projection_changes(
+    conn: &mut PgConnection,
+    member: &ActiveMember,
+    mode: &str,
+    since: i64,
+    limit: i64,
+) -> Result<Vec<ScopedProjectionChange>, AppError> {
+    let effective_area_id = resolve_effective_area_id(&mut *conn, member).await?;
+    let mut changes = Vec::new();
+    for (projection, kind) in [
+        (SyncProjection::OperationTarget, "operation_target"),
+        (SyncProjection::Stay, "stay"),
+        (SyncProjection::InboxItem, "inbox_item"),
+    ] {
+        let mut query = scoped_projection_query(projection, member, mode, effective_area_id);
+        query
+            .push(
+                r#"
+                SELECT c.seq, c.entity_kind, c.entity_id, c.op, c.entity_version,
+                       c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at,
+                       p.entity
+                FROM changes c
+                JOIN projection p
+                  ON p.entity_id = c.entity_id
+                 AND (p.operation_id IS NULL OR p.operation_id = c.scope_operation_id)
+                CROSS JOIN member_scope m
+                WHERE c.community_id = m.community_id AND c.mode = m.mode
+                  AND (c.scope_device_id IS NULL OR c.scope_device_id = m.device_id)
+                  AND c.entity_kind =
+                "#,
+            )
+            .push_bind(kind)
+            .push(" AND c.seq > ")
+            .push_bind(since)
+            .push(" ORDER BY c.seq ASC LIMIT ")
+            .push_bind(limit);
+        changes.extend(query.build_query_as().fetch_all(&mut *conn).await?);
+    }
+    Ok(changes)
+}
+
 async fn hydrate_projection(
-    state: &AppState,
+    conn: &mut PgConnection,
     member: &ActiveMember,
     mode: &str,
     entity_kind: &str,
@@ -157,7 +445,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "help_request" => {
@@ -184,7 +472,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "task" => {
@@ -213,7 +501,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "acknowledgement" => {
@@ -236,7 +524,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "area" => {
@@ -258,7 +546,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "household" => {
@@ -280,7 +568,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "resident" => {
@@ -419,7 +707,7 @@ async fn hydrate_projection(
             .bind(is_volunteer)
             .bind(member.membership_id)
             .bind(mode)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "priority_assessment" => {
@@ -445,7 +733,7 @@ async fn hydrate_projection(
             .bind(community_id)
             .bind(entity_id)
             .bind(include_override_reason)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "site" => {
@@ -468,7 +756,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "operation" => {
@@ -491,7 +779,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "person_operation_state" => {
@@ -519,7 +807,7 @@ async fn hydrate_projection(
                     .bind(community_id)
                     .bind(entity_id)
                     .bind(op_id)
-                    .fetch_optional(&state.db)
+                    .fetch_optional(&mut *conn)
                     .await?
                 }
                 None => None,
@@ -543,7 +831,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "recovery_case" => {
@@ -570,7 +858,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "contingency_journal" => {
@@ -593,7 +881,7 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "review_case" => {
@@ -618,11 +906,11 @@ async fn hydrate_projection(
             )
             .bind(community_id)
             .bind(entity_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *conn)
             .await?
         }
         "handover" => {
-            super::governance::handover_sync_projection(&state.db, member, mode, entity_id).await?
+            super::governance::handover_sync_projection(&mut *conn, member, mode, entity_id).await?
         }
         _ => None,
     };
@@ -658,11 +946,16 @@ pub async fn pull_sync_projections(
         }
     };
 
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
     let current_epoch: i64 =
         sqlx::query_scalar("SELECT epoch FROM community_seq WHERE community_id = $1 AND mode = $2")
             .bind(member.community_id)
             .bind(&mode)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?
             .unwrap_or(1);
 
@@ -696,6 +989,7 @@ pub async fn pull_sync_projections(
                    scope_area_id, scope_operation_id, scope_site_id, created_at
             FROM changes
             WHERE community_id = $1 AND mode = $2 AND seq > $3
+              AND entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
             ORDER BY seq ASC
             LIMIT $4
             "#,
@@ -704,7 +998,7 @@ pub async fn pull_sync_projections(
         .bind(&mode)
         .bind(since)
         .bind(limit + 1)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?
     } else if member.is_rt_coordinator() {
         let candidates = sqlx::query_as::<_, ChangeRow>(
@@ -713,6 +1007,7 @@ pub async fn pull_sync_projections(
                    scope_area_id, scope_operation_id, scope_site_id, created_at
             FROM changes
             WHERE community_id = $1
+              AND entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND mode = $2
               AND seq > $3
               AND (scope_area_id IS NULL OR scope_area_id = $4 OR entity_kind = 'handover')
@@ -723,7 +1018,7 @@ pub async fn pull_sync_projections(
         .bind(&mode)
         .bind(since)
         .bind(member.area_id)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?;
         let mut filtered = Vec::with_capacity((limit + 1) as usize);
         for row in candidates {
@@ -732,7 +1027,7 @@ pub async fn pull_sync_projections(
                     rt_handover_projections.entry(row.entity_id)
                 {
                     let Some(projection) = super::governance::handover_sync_projection(
-                        &state.db,
+                        &mut tx,
                         &member,
                         &mode,
                         row.entity_id,
@@ -749,17 +1044,15 @@ pub async fn pull_sync_projections(
             } else {
                 match row.entity_kind.as_str() {
                     "operation" => {
-                        can_read_operation(&state.db, &member, &mode, row.entity_id).await?
+                        can_read_operation(&mut *tx, &member, &mode, row.entity_id).await?
                     }
-                    "site" => {
-                        can_read_site(&state.db, &member, &mode, row.entity_id, false).await?
-                    }
-                    "visitor" => can_read_visitor(&state.db, &member, &mode, row.entity_id).await?,
+                    "site" => can_read_site(&mut *tx, &member, &mode, row.entity_id, false).await?,
+                    "visitor" => can_read_visitor(&mut *tx, &member, &mode, row.entity_id).await?,
                     _ => {
                         if let Some(op_id) = row.scope_operation_id {
-                            can_read_operation(&state.db, &member, &mode, op_id).await?
+                            can_read_operation(&mut *tx, &member, &mode, op_id).await?
                         } else if let Some(site_id) = row.scope_site_id {
-                            can_read_site(&state.db, &member, &mode, site_id, false).await?
+                            can_read_site(&mut *tx, &member, &mode, site_id, false).await?
                         } else {
                             false
                         }
@@ -781,6 +1074,7 @@ pub async fn pull_sync_projections(
                    c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
             FROM changes c
             WHERE c.community_id = $1
+              AND c.entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND c.mode = $2
               AND c.seq > $3
               AND (
@@ -886,7 +1180,7 @@ pub async fn pull_sync_projections(
         .bind(member.membership_id)
         .bind(limit + 1)
         .bind(member.account_id)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?
     } else {
         // Resident: only cycles + own/granted household & resident projections
@@ -896,6 +1190,7 @@ pub async fn pull_sync_projections(
                    c.scope_area_id, c.scope_operation_id, c.scope_site_id, c.created_at
             FROM changes c
             WHERE c.community_id = $1
+              AND c.entity_kind NOT IN ('operation_target', 'stay', 'inbox_item')
               AND c.mode = $2
               AND c.seq > $3
               AND (
@@ -983,9 +1278,16 @@ pub async fn pull_sync_projections(
         .bind(member.household_id)
         .bind(member.membership_id)
         .bind(limit + 1)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await?
     };
+
+    let mut projection_entities = HashMap::new();
+    for row in load_projection_changes(&mut tx, &member, &mode, since, limit + 1).await? {
+        projection_entities.insert(row.change.seq, row.entity);
+        rows.push(row.change);
+    }
+    rows.sort_unstable_by_key(|row| row.seq);
 
     let has_more = rows.len() > limit as usize;
     if has_more {
@@ -997,11 +1299,13 @@ pub async fn pull_sync_projections(
     for row in rows {
         let entity = if row.op == "delete" {
             None
+        } else if let Some(entity) = projection_entities.remove(&row.seq) {
+            Some(entity)
         } else if row.entity_kind == "handover" && member.is_rt_coordinator() {
             rt_handover_projections.get(&row.entity_id).cloned()
         } else {
             hydrate_projection(
-                &state,
+                &mut tx,
                 &member,
                 &mode,
                 &row.entity_kind,
@@ -1024,6 +1328,8 @@ pub async fn pull_sync_projections(
             entity,
         });
     }
+
+    tx.commit().await?;
 
     let next_cursor = encode_cursor(&mode, current_epoch, member.scope_epoch, last_seq);
 
@@ -1319,41 +1625,6 @@ pub async fn get_bootstrap(
         .fetch_one(&mut *tx)
         .await?
     };
-
-    let unread_inbox_items: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)::bigint
-        FROM inbox_items ii
-        LEFT JOIN read_state rs
-          ON rs.inbox_item_id = ii.id
-         AND $7::uuid IS NOT NULL
-         AND rs.device_id = $7
-        WHERE ii.community_id = $1
-          AND ii.mode = $2
-          AND rs.read_at IS NULL
-          AND (
-              ii.audience_membership_id = $3
-              OR (
-                  ii.audience_membership_id IS NULL
-                  AND (ii.audience_role IS NULL OR ii.audience_role = $4)
-                  AND (
-                      $6::bool = TRUE
-                      OR ii.audience_area_id IS NULL
-                      OR ($5::uuid IS NOT NULL AND ii.audience_area_id = $5)
-                  )
-              )
-          )
-        "#,
-    )
-    .bind(member.community_id)
-    .bind(&mode)
-    .bind(member.membership_id)
-    .bind(&member.role)
-    .bind(effective_area_id)
-    .bind(is_desa_coord)
-    .bind(member.device_id)
-    .fetch_one(&mut *tx)
-    .await?;
 
     let open_reviews: i64 = if member.is_desa_coordinator() {
         sqlx::query_scalar(
@@ -1944,128 +2215,28 @@ pub async fn get_bootstrap(
         Vec::new()
     };
 
-    let stays: Vec<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'id', ss.id,
-            'operation_id', ss.operation_id,
-            'resident_id', ss.resident_id,
-            'site_id', ss.site_id,
-            'arrival_observation_id', ss.arrival_observation_id,
-            'checkout_observation_id', ss.checkout_observation_id,
-            'opened_at', ss.opened_at,
-            'checked_out_at', ss.checked_out_at,
-            'conflict', COALESCE(pos.conflict, FALSE)
-        )
-        FROM shelter_stays ss
-        JOIN operations o ON o.community_id = ss.community_id AND o.id = ss.operation_id
-        JOIN residents r ON r.community_id = ss.community_id AND r.id = ss.resident_id
-        JOIN households h ON h.community_id = r.community_id AND h.id = r.household_id
-        LEFT JOIN person_operation_state pos
-          ON pos.operation_id = ss.operation_id AND pos.resident_id = ss.resident_id
-        WHERE ss.community_id = $1
-          AND o.mode = $2
-          AND (
-              $3::BOOL
-              OR ($4::UUID IS NOT NULL AND h.area_id = $4)
-              OR (
-                  $5::BOOL
-                  AND (
-                      EXISTS (
-                          SELECT 1 FROM staff_grants g
-                          WHERE g.community_id = ss.community_id
-                            AND g.membership_id = $6
-                            AND g.mode = o.mode
-                            AND g.revoked_at IS NULL
-                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
-                            AND g.capability IN ('verify_whereabouts', 'manage_operation')
-                            AND (g.operation_id IS NULL OR g.operation_id = ss.operation_id)
-                            AND (g.site_id IS NULL OR g.site_id = ss.site_id)
-                            AND (g.area_id IS NULL OR g.area_id = h.area_id)
-                      )
-                      OR EXISTS (
-                          SELECT 1 FROM tasks t
-                          WHERE t.community_id = ss.community_id
-                            AND t.operation_id = ss.operation_id
-                            AND t.assignee_membership_id = $6
-                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
-                            AND (t.resident_id = ss.resident_id OR t.household_id = r.household_id)
-                      )
-                  )
-              )
-              OR (
-                  NOT $3::BOOL AND $4::UUID IS NULL AND NOT $5::BOOL
-                  AND (
-                      r.household_id = $7
-                      OR EXISTS (
-                          SELECT 1 FROM account_subjects asub
-                          WHERE asub.community_id = ss.community_id
-                            AND asub.membership_id = $6
-                            AND asub.revoked_at IS NULL
-                            AND (asub.household_id = r.household_id OR asub.resident_id = r.id)
-                      )
-                  )
-              )
-          )
-        ORDER BY ss.opened_at DESC, ss.id DESC
-        "#,
+    let stays = load_bootstrap_projection(
+        &mut tx,
+        SyncProjection::Stay,
+        &member,
+        &mode,
+        effective_area_id,
     )
-    .bind(member.community_id)
-    .bind(&mode)
-    .bind(is_desa_coord)
-    .bind(rt_area_id)
-    .bind(is_volunteer)
-    .bind(member.membership_id)
-    .bind(member.household_id)
-    .fetch_all(&mut *tx)
     .await?;
 
-    let inbox_items: Vec<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'id', ii.id,
-            'mode', ii.mode,
-            'kind', ii.kind,
-            'audience_role', ii.audience_role,
-            'audience_area_id', ii.audience_area_id,
-            'ref_entity_kind', ii.ref_entity_kind,
-            'ref_entity_id', ii.ref_entity_id,
-            'change_seq', ii.change_seq,
-            'created_at', ii.created_at,
-            'read_at', rs.read_at
-        )
-        FROM inbox_items ii
-        LEFT JOIN read_state rs
-          ON rs.inbox_item_id = ii.id
-         AND $7::uuid IS NOT NULL
-         AND rs.device_id = $7
-        WHERE ii.community_id = $1
-          AND ii.mode = $2
-          AND (
-              ii.audience_membership_id = $3
-              OR (
-                  ii.audience_membership_id IS NULL
-                  AND (ii.audience_role IS NULL OR ii.audience_role = $4)
-                  AND (
-                      $6::bool = TRUE
-                      OR ii.audience_area_id IS NULL
-                      OR ($5::uuid IS NOT NULL AND ii.audience_area_id = $5)
-                  )
-              )
-          )
-        ORDER BY ii.created_at DESC, ii.id DESC
-        "#,
+    let inbox_items = load_bootstrap_projection(
+        &mut tx,
+        SyncProjection::InboxItem,
+        &member,
+        &mode,
+        effective_area_id,
     )
-    .bind(member.community_id)
-    .bind(&mode)
-    .bind(member.membership_id)
-    .bind(&member.role)
-    .bind(effective_area_id)
-    .bind(is_desa_coord)
-    .bind(member.device_id)
-    .fetch_all(&mut *tx)
     .await?;
+
+    let unread_inbox_items = inbox_items
+        .iter()
+        .filter(|item| item["read_at"].is_null())
+        .count() as i64;
 
     let is_resident = member.role == "resident";
     let areas: Vec<serde_json::Value> = sqlx::query_scalar(
@@ -2646,86 +2817,13 @@ pub async fn get_bootstrap(
         Vec::new()
     };
 
-    let operation_targets: Vec<serde_json::Value> = sqlx::query_scalar(
-        r#"
-        SELECT jsonb_build_object(
-            'community_id', ot.community_id,
-            'operation_id', ot.operation_id,
-            'resident_id', ot.resident_id,
-            'household_id_snapshot', ot.household_id_snapshot,
-            'area_id_snapshot', ot.area_id_snapshot,
-            'in_initial_snapshot', ot.in_initial_snapshot,
-            'excluded_at', ot.excluded_at
-        )
-        FROM operation_targets ot
-        JOIN operations o ON o.community_id = ot.community_id AND o.id = ot.operation_id
-        WHERE ot.community_id = $1
-          AND o.mode = $2
-          AND (
-              $3::BOOL
-              OR ($4::UUID IS NOT NULL AND ot.area_id_snapshot = $4)
-              OR (
-                  $5::BOOL
-                  AND (
-                      EXISTS (
-                          SELECT 1 FROM staff_grants g
-                          WHERE g.community_id = ot.community_id
-                            AND g.membership_id = $7
-                            AND g.mode = o.mode
-                            AND g.revoked_at IS NULL
-                            AND (g.expires_at IS NULL OR g.expires_at > NOW())
-                            AND (g.area_id IS NOT NULL OR g.site_id IS NOT NULL OR g.operation_id IS NOT NULL)
-                            AND g.capability IN ('verify_whereabouts', 'manage_operation')
-                            AND ($6::UUID IS NULL OR g.area_id IS NULL OR ot.area_id_snapshot = $6)
-                            AND (g.area_id IS NULL OR g.area_id = ot.area_id_snapshot)
-                            AND (g.operation_id IS NULL OR g.operation_id = ot.operation_id)
-                            AND (
-                                g.site_id IS NULL
-                                OR EXISTS (
-                                    SELECT 1 FROM shelter_stays ss
-                                    WHERE ss.community_id = ot.community_id
-                                      AND ss.operation_id = ot.operation_id
-                                      AND ss.resident_id = ot.resident_id
-                                      AND ss.site_id = g.site_id
-                                )
-                            )
-                      )
-                      OR EXISTS (
-                          SELECT 1 FROM tasks t
-                          WHERE t.community_id = ot.community_id
-                            AND t.operation_id = ot.operation_id
-                            AND t.assignee_membership_id = $7
-                            AND t.status NOT IN ('CANCELLED', 'REVIEWED')
-                            AND (t.resident_id = ot.resident_id OR t.household_id = ot.household_id_snapshot)
-                      )
-                  )
-              )
-              OR (
-                  NOT $3::BOOL AND $4::UUID IS NULL AND NOT $5::BOOL
-                  AND (
-                      ot.household_id_snapshot = $8
-                      OR EXISTS (
-                          SELECT 1 FROM account_subjects asub
-                          WHERE asub.community_id = ot.community_id
-                            AND asub.membership_id = $7
-                            AND asub.revoked_at IS NULL
-                            AND (asub.household_id = ot.household_id_snapshot OR asub.resident_id = ot.resident_id)
-                      )
-                  )
-              )
-          )
-        ORDER BY ot.operation_id ASC, ot.resident_id ASC
-        "#,
+    let operation_targets = load_bootstrap_projection(
+        &mut tx,
+        SyncProjection::OperationTarget,
+        &member,
+        &mode,
+        effective_area_id,
     )
-    .bind(member.community_id)
-    .bind(&mode)
-    .bind(is_desa_coord)
-    .bind(rt_area_id)
-    .bind(is_volunteer)
-    .bind(member.area_id)
-    .bind(member.membership_id)
-    .bind(member.household_id)
-    .fetch_all(&mut *tx)
     .await?;
 
     let priority_assessments: Vec<serde_json::Value> = sqlx::query_scalar(
