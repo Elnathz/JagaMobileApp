@@ -110,6 +110,8 @@ class InboxItemView {
     required this.body,
     required this.createdAtUtc,
     required this.isRead,
+    this.refEntityKind,
+    this.refEntityId,
   });
 
   final String id;
@@ -120,6 +122,8 @@ class InboxItemView {
 
   /// Local read flag only; never implies household acknowledgement.
   final bool isRead;
+  final String? refEntityKind;
+  final String? refEntityId;
 }
 
 class QrPreview {

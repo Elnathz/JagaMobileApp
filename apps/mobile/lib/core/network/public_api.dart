@@ -1,4 +1,5 @@
 import '../errors/app_failure.dart';
+import '../maps/geo_math.dart';
 import '../models/models.dart';
 import 'api_client.dart';
 
@@ -67,14 +68,24 @@ class PublicApi {
   }) {
     final mode = _toDataMode(_requiredString(row, 'mode'));
     if (mode != expectedMode) throw AppFailure.malformedPayload();
+    final coordsVerified = _requiredBool(row, 'coords_verified');
+    final latitude = _optionalDouble(row, 'latitude');
+    final longitude = _optionalDouble(row, 'longitude');
+    if (!isValidOptionalWgs84(
+      coordsVerified: coordsVerified,
+      latitude: latitude,
+      longitude: longitude,
+    )) {
+      throw AppFailure.malformedPayload();
+    }
     return VolcanoView(
       id: _requiredString(row, 'id'),
       sourceKey: _requiredString(row, 'source_key'),
       name: _requiredString(row, 'name'),
       dataMode: mode,
-      coordsVerified: _requiredBool(row, 'coords_verified'),
-      latitude: _optionalDouble(row, 'latitude'),
-      longitude: _optionalDouble(row, 'longitude'),
+      coordsVerified: coordsVerified,
+      latitude: latitude,
+      longitude: longitude,
       // The volcano endpoint carries no activity level; it is never inferred here.
       latestLevelRaw: null,
     );

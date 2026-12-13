@@ -40,6 +40,12 @@
 
 Critical demonstration: T04/05/06 → T08/09/23 → T12/13/14/18/19 → T26/27 → T32/33. Other P0 remain target, record unmet acceptance. Measure cold start target <=3s, PSS <=120MB idle, APK per ABI <=25MB, core response <=50KB/page, map storage separately; these are targets, not results. Test actual Android device, conditional iOS only if Mac/SDK verified. On shared host use only approved resource test and stop if Pulih impact. No user data or upstream secrets in evidence.
 
+### Coordinator admin retry (WBS 2.11 / FR04, T34)
+
+`apps/mobile/test/jaga_app_test.dart` covers close-cycle requests with the same normalized reason versus different reasons. A test-only repository models a committed close followed by a lost response: retry with the same key returns the first result without a second effect. This validates the Flutter caller, not HTTP replay. The current backend close handler guards status and expected version but does not replay a receipt by idempotency key, and `HttpJagaRepository.executeAdmin` is not wired.
+
+Admin retry keys live only in the current controller and sign-in. No automatic replay or duplicate-prevention guarantee crosses restart or sign-out. Before enabling live admin retries, reconcile an uncertain result with the current authoritative cycle, operation, or roster state; only submit a new command when that state confirms it is still needed. Persistent pending commands or server-side receipt replay are not accepted as implemented by this fixture test.
+
 ## v0.6 regression and acceptance (new tests, not executed)
 | ID | Scenario | Required result | Owner |
 |---|---|---|---|

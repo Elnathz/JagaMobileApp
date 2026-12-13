@@ -176,40 +176,25 @@ enum TravelProfile {
   final String wireName;
 }
 
-enum RoadDirection {
-  oneWay('ONE_WAY'),
-  twoWay('TWO_WAY');
-
-  const RoadDirection(this.wireName);
-  final String wireName;
-
-  static RoadDirection _parse(String value, String? requestId) =>
-      switch (value) {
-        'ONE_WAY' => RoadDirection.oneWay,
-        'TWO_WAY' => RoadDirection.twoWay,
-        _ => throw AppFailure.malformedPayload(requestId: requestId),
-      };
-}
-
-enum RoadRestrictionStatus {
-  closed('CLOSED'),
-  limited('LIMITED'),
-  unknown('UNKNOWN'),
-  openReviewed('OPEN_REVIEWED');
-
-  const RoadRestrictionStatus(this.wireName);
-  final String wireName;
-
-  static RoadRestrictionStatus? _parse(Object? value, String? requestId) {
-    if (value == null) return null;
-    return switch (value) {
-      'CLOSED' => RoadRestrictionStatus.closed,
-      'LIMITED' => RoadRestrictionStatus.limited,
-      'UNKNOWN' => RoadRestrictionStatus.unknown,
-      'OPEN_REVIEWED' => RoadRestrictionStatus.openReviewed,
+RoadDirection _parseRoadDirection(String value, String? requestId) =>
+    switch (value) {
+      'ONE_WAY' => RoadDirection.oneWay,
+      'TWO_WAY' => RoadDirection.twoWay,
       _ => throw AppFailure.malformedPayload(requestId: requestId),
     };
-  }
+
+RoadRestrictionStatus? _parseRoadRestrictionStatus(
+  Object? value,
+  String? requestId,
+) {
+  if (value == null) return null;
+  return switch (value) {
+    'CLOSED' => RoadRestrictionStatus.closed,
+    'LIMITED' => RoadRestrictionStatus.limited,
+    'UNKNOWN' => RoadRestrictionStatus.unknown,
+    'OPEN_REVIEWED' => RoadRestrictionStatus.openReviewed,
+    _ => throw AppFailure.malformedPayload(requestId: requestId),
+  };
 }
 
 enum RouteStatus {
@@ -422,12 +407,12 @@ class RoadSegment {
       toNodeId: _requiredString(json, 'to_node_id', requestId),
       geometry: geometry,
       lengthMeters: _positiveInt(json, 'length_m', requestId),
-      direction: RoadDirection._parse(
+      direction: _parseRoadDirection(
         _requiredString(json, 'direction', requestId),
         requestId,
       ),
       travelProfiles: profiles,
-      status: RoadRestrictionStatus._parse(json['status'], requestId),
+      status: _parseRoadRestrictionStatus(json['status'], requestId),
       reviewDueUtc: _optionalDate(json, 'review_due', requestId),
       sourceRef: _requiredString(json, 'source_ref', requestId),
     );

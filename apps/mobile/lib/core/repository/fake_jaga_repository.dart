@@ -33,6 +33,42 @@ class _QueuedFakeEvent {
   final Map<String, dynamic> payload;
 }
 
+class _StoredRoadReport {
+  _StoredRoadReport({
+    required this.reportId,
+    required this.graphVersion,
+    required this.segmentId,
+    required this.segmentLabel,
+    required this.category,
+    required this.observedAtUtc,
+    required this.receivedAtUtc,
+    required this.state,
+    required this.version,
+    required this.mode,
+    required this.reporterAccountId,
+    this.direction,
+    this.profile,
+    this.note,
+  });
+
+  final String reportId;
+  final int graphVersion;
+  final String segmentId;
+  final String segmentLabel;
+  final RoadReportCategory category;
+  final RoadDirection? direction;
+  final RoadTravelProfile? profile;
+  final DateTime observedAtUtc;
+  final DateTime receivedAtUtc;
+  RoadReportState state;
+  int version;
+  final String? note;
+  final AppMode mode;
+  final String reporterAccountId;
+  String? verifyReason;
+  RoadVerifyDecision? verifyDecision;
+}
+
 /// Deterministic, in-memory SIMULASI fixture repository for WBS 1.05.
 ///
 /// NOTE: In-memory only (not restart-durable; Drift SQLite durability is WBS 1.07).
@@ -56,6 +92,13 @@ class FakeJagaRepository implements JagaRepository {
   static const _relawanAssignedHouseholdId =
       '10000000-0000-4000-8000-000000000508';
   static const _poskoGrantedSiteId = '10000000-0000-4000-8000-000000000301';
+  static const _rt1VolunteerMembershipId =
+      '10000000-0000-4000-8000-000000000016';
+  static const _relawanMembershipId = '10000000-0000-4000-8000-000000000014';
+
+  static final RegExp _uuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
 
   /// Strict unpadded base64url pattern matching `contracts/qr.schema.json`.
   static final RegExp _strictB64UrlNoPad = RegExp(r'^[A-Za-z0-9_-]+$');
@@ -70,13 +113,17 @@ class FakeJagaRepository implements JagaRepository {
   final _sitesCtrl = StreamController<List<SiteView>>.broadcast();
   final _cycleCtrl = StreamController<CycleView?>.broadcast();
   final _opCtrl = StreamController<OperationView?>.broadcast();
+  final _areasCtrl = StreamController<List<AreaView>>.broadcast();
   final _householdsCtrl = StreamController<List<HouseholdView>>.broadcast();
   final _residentsCtrl = StreamController<List<ResidentView>>.broadcast();
+  final _accountsCtrl = StreamController<List<ManagedAccountView>>.broadcast();
   final _tasksCtrl = StreamController<List<TaskView>>.broadcast();
   final _requestsCtrl = StreamController<List<HelpRequestView>>.broadcast();
   final _dashboardCtrl = StreamController<DashboardView>.broadcast();
   final _syncCtrl = StreamController<SyncView>.broadcast();
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
+  final _roadChangesCtrl = StreamController<void>.broadcast();
+  final _handoverChangesCtrl = StreamController<void>.broadcast();
 
   late List<VolcanoView> _volcanoes;
   ReportVersionView? _latestReport;
@@ -84,15 +131,31 @@ class FakeJagaRepository implements JagaRepository {
   late List<SiteView> _sites;
   CycleView? _activeCycle;
   OperationView? _activeOperation;
+  late List<AreaView> _areas;
   late List<HouseholdView> _households;
   late List<ResidentView> _residents;
+  late List<ManagedAccountView> _managedAccounts;
   late Set<String> _operationTargetResidentIds;
   late List<TaskView> _tasks;
   late List<HelpRequestView> _helpRequests;
   late List<InboxItemView> _inbox;
 
+  final List<HandoverRecordView> _handovers = <HandoverRecordView>[];
+  final Map<String, ({String payloadHash, HandoverRecordView data})>
+  _handoverReceipts =
+      <String, ({String payloadHash, HandoverRecordView data})>{};
   final List<_QueuedFakeEvent> _outbox = <_QueuedFakeEvent>[];
   final Map<String, String> _qrEnvelopes = <String, String>{};
+  final Map<AppMode, RoadGraphSnapshotView> _roadGraphs =
+      <AppMode, RoadGraphSnapshotView>{};
+  final Map<AppMode, List<_StoredRoadReport>> _roadReports =
+      <AppMode, List<_StoredRoadReport>>{};
+  final Map<String, ({String payloadHash, RoadReportView data})>
+  _roadCreateReceipts = <String, ({String payloadHash, RoadReportView data})>{};
+  final Map<String, ({String payloadHash, VerifyRoadReportResult data})>
+  _roadVerifyReceipts =
+      <String, ({String payloadHash, VerifyRoadReportResult data})>{};
+  final Map<String, AdminResult> _adminReceiptCache = <String, AdminResult>{};
   DateTime? _lastServerContactUtc;
 
   /// Test helper to simulate expired/revoked/clock-uncertain offline lease lock.
@@ -254,6 +317,20 @@ class FakeJagaRepository implements JagaRepository {
       issuedAtUtc: now,
     );
 
+    // 2 synthetic RT areas in Desa Tanjungreka
+    _areas = <AreaView>[
+      const AreaView(
+        id: _rt1AreaId,
+        name: 'RT 01, $_fixtureVillage',
+        code: 'RT01',
+      ),
+      const AreaView(
+        id: _rt2AreaId,
+        name: 'RT 02, $_fixtureVillage',
+        code: 'RT02',
+      ),
+    ];
+
     // 12 synthetic households across 2 RTs (6 per RT)
     _households = List<HouseholdView>.generate(12, (i) {
       final isRt1 = i < 6;
@@ -269,6 +346,8 @@ class FakeJagaRepository implements JagaRepository {
         acknowledgedCurrentCycle: i < 7,
         hasPendingLocalAck: false,
         version: 1,
+        rosterSource: 'Data latihan komunitas',
+        rosterVerifiedAtUtc: now,
       );
     });
 
@@ -299,9 +378,74 @@ class FakeJagaRepository implements JagaRepository {
             : WhereaboutsStatus.unknown,
         verifiedSiteId: i < 8 ? '10000000-0000-4000-8000-000000000301' : null,
         version: 1,
+        assessedSource: band == PriorityBand.unassessed
+            ? null
+            : 'Pendataan koordinator RT',
+        assessedAtUtc: band == PriorityBand.unassessed ? null : now,
+        hasLinkedAccount: i == 14,
       );
     });
     _operationTargetResidentIds = _residents.take(16).map((r) => r.id).toSet();
+
+    _managedAccounts = <ManagedAccountView>[
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000011',
+        membershipId: '10000000-0000-4000-8000-000000000011',
+        username: 'koor_desa',
+        role: UserRole.koordinatorDesa,
+        areaLabel: 'Desa Tanjungreka (Seluruh RT)',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000012',
+        membershipId: '10000000-0000-4000-8000-000000000012',
+        username: 'koor_rt',
+        role: UserRole.koordinatorRt,
+        areaId: _rt1AreaId,
+        areaLabel: 'RT 01, $_fixtureVillage',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000013',
+        membershipId: '10000000-0000-4000-8000-000000000013',
+        username: 'posko',
+        role: UserRole.petugasPosko,
+        areaLabel: 'Posko Balai Desa Tanjungreka',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000014',
+        membershipId: '10000000-0000-4000-8000-000000000014',
+        username: 'relawan',
+        role: UserRole.relawan,
+        areaId: _rt2AreaId,
+        areaLabel: 'RT 02, $_fixtureVillage',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000015',
+        membershipId: '10000000-0000-4000-8000-000000000015',
+        username: 'warga',
+        role: UserRole.warga,
+        areaId: _rt2AreaId,
+        areaLabel: 'RT 02, $_fixtureVillage',
+        householdId: _wargaOwnHouseholdId,
+        householdCode: 'RT02-HH08',
+        residentId: '10000000-0000-4000-8000-000000000615',
+        residentName: 'Teguh',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+    ];
 
     // Task 91 is in RT 02 (assigned to relawan); Task 92 is in RT 01 (not assigned to relawan).
     _tasks = <TaskView>[
@@ -355,12 +499,201 @@ class FakeJagaRepository implements JagaRepository {
       InboxItemView(
         id: 'report:10000000-0000-4000-8000-000000000031',
         kind: 'report_version',
-        title: 'Versi Laporan Simulasi #1',
-        body: 'Data simulasi tersedia. Membaca inbox bukan konfirmasi warga.',
+        title: 'Pembaruan laporan aktivitas gunung api',
+        body:
+            'Pembaruan catatan latihan tersedia. Membaca pesan bukan konfirmasi penerimaan informasi.',
         createdAtUtc: now,
         isRead: false,
+        refEntityKind: 'report_version',
+        refEntityId: '10000000-0000-4000-8000-000000000031',
       ),
     ];
+
+    _seedRoadGraphs(now);
+    // Operational shift handover sample; drill namespace starts isolated/empty.
+    _handovers
+      ..clear()
+      ..add(
+        HandoverRecordView(
+          id: '10000000-0000-4000-8000-000000000901',
+          mode: AppMode.operational,
+          kind: HandoverKind.shiftChange,
+          outgoingAccountId: '10000000-0000-4000-8000-000000000014',
+          outgoingActorLabel: 'Relawan Jaga Sebelumnya',
+          incomingRoleLabel: 'Petugas Posko / Koordinator',
+          siteOrAreaLabel: 'Posko Balai Desa Tanjungreka',
+          outgoingPendingCount: 1,
+          unresolvedCaseCount: 2,
+          requiresDeviceRevoke: false,
+          note:
+              'Lanjutkan pantauan antrean mobilitas RT 01 dan cek kedatangan.',
+          createdAtUtc: now.subtract(const Duration(minutes: 25)),
+          status: HandoverStatus.waitingAck,
+        ),
+      );
+  }
+
+  void _seedRoadGraphs(DateTime now) {
+    RoadGraphSnapshotView buildGraph(AppMode mode) {
+      final isDrill = mode == AppMode.drill;
+      final nPrefix = isDrill
+          ? '20000000-0000-4000-8000-0000000006'
+          : '10000000-0000-4000-8000-0000000006';
+      final sPrefix = isDrill
+          ? '20000000-0000-4000-8000-0000000007'
+          : '10000000-0000-4000-8000-0000000007';
+      const pA = RoadPointView(latitude: -7.5850, longitude: 110.4380);
+      const pB = RoadPointView(latitude: -7.5970, longitude: 110.4365);
+      const pC = RoadPointView(latitude: -7.5980, longitude: 110.4310);
+      const pD = RoadPointView(latitude: -7.6100, longitude: 110.4300);
+
+      final nodes = <RoadNodeView>[
+        RoadNodeView(
+          nodeId: '${nPrefix}01',
+          label: 'Titik Kumpul Lapangan Tanjungreka',
+          kind: 'ASSEMBLY',
+          latitude: pA.latitude,
+          longitude: pA.longitude,
+          siteId: '10000000-0000-4000-8000-000000000302',
+        ),
+        RoadNodeView(
+          nodeId: '${nPrefix}02',
+          label: 'Simpang Timur Kali Kuning',
+          kind: 'CORRIDOR_JUNCTION',
+          latitude: pB.latitude,
+          longitude: pB.longitude,
+        ),
+        RoadNodeView(
+          nodeId: '${nPrefix}03',
+          label: 'Jalur Barat Dusun Krajan',
+          kind: 'CORRIDOR_JUNCTION',
+          latitude: pC.latitude,
+          longitude: pC.longitude,
+        ),
+        RoadNodeView(
+          nodeId: '${nPrefix}04',
+          label: 'Posko Balai Desa Tanjungreka',
+          kind: 'SHELTER',
+          latitude: pD.latitude,
+          longitude: pD.longitude,
+          siteId: _poskoGrantedSiteId,
+          manualStartAllowed: false,
+        ),
+      ];
+
+      final segments = <RoadSegmentView>[
+        RoadSegmentView(
+          segmentId: '${sPrefix}01',
+          fromNodeId: nodes[0].nodeId,
+          toNodeId: nodes[1].nodeId,
+          label: 'Lapangan Tanjungreka - Simpang Kali Kuning',
+          geometry: const <RoadPointView>[pA, pB],
+          lengthM: 200,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.wheelchair,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+        RoadSegmentView(
+          segmentId: '${sPrefix}02',
+          fromNodeId: nodes[1].nodeId,
+          toNodeId: nodes[3].nodeId,
+          label: 'Simpang Kali Kuning - Posko Balai Desa',
+          geometry: const <RoadPointView>[pB, pD],
+          lengthM: 300,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.wheelchair,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+        RoadSegmentView(
+          segmentId: '${sPrefix}03',
+          fromNodeId: nodes[0].nodeId,
+          toNodeId: nodes[2].nodeId,
+          label: 'Lapangan Tanjungreka - Jalur Barat Krajan',
+          geometry: const <RoadPointView>[pA, pC],
+          lengthM: 400,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+        RoadSegmentView(
+          segmentId: '${sPrefix}04',
+          fromNodeId: nodes[2].nodeId,
+          toNodeId: nodes[3].nodeId,
+          label: 'Jalur Barat Krajan - Posko Balai Desa',
+          geometry: const <RoadPointView>[pC, pD],
+          lengthM: 400,
+          direction: RoadDirection.oneWay,
+          travelProfiles: const <RoadTravelProfile>[
+            RoadTravelProfile.walk,
+            RoadTravelProfile.motorcycle,
+            RoadTravelProfile.car,
+            RoadTravelProfile.evacVehicle,
+          ],
+          sourceRef: isDrill
+              ? 'SIMULASI LATIHAN · Koridor contoh'
+              : 'SIMULASI · Koridor contoh',
+        ),
+      ];
+
+      return RoadGraphSnapshotView(
+        graphVersion: 1,
+        routingRevision: 1,
+        asOfUtc: now,
+        sourceRef: isDrill
+            ? 'SIMULASI LATIHAN · Graf koridor contoh'
+            : 'SIMULASI · Graf koridor contoh',
+        mode: mode,
+        dataMode: DataMode.fixture,
+        nodes: nodes,
+        segments: segments,
+      );
+    }
+
+    _roadGraphs[AppMode.operational] = buildGraph(AppMode.operational);
+    _roadGraphs[AppMode.drill] = buildGraph(AppMode.drill);
+
+    _roadReports[AppMode.operational] = <_StoredRoadReport>[
+      _StoredRoadReport(
+        reportId: '10000000-0000-4000-8000-000000000801',
+        graphVersion: 1,
+        segmentId: '10000000-0000-4000-8000-000000000702',
+        segmentLabel: 'Simpang Kali Kuning - Posko Balai Desa',
+        category: RoadReportCategory.partial,
+        direction: RoadDirection.oneWay,
+        profile: RoadTravelProfile.evacVehicle,
+        observedAtUtc: now.subtract(const Duration(minutes: 12)),
+        receivedAtUtc: now.subtract(const Duration(minutes: 10)),
+        state: RoadReportState.pending,
+        version: 1,
+        note: 'Bahu jalan dekat jembatan menyempit karena material abu.',
+        mode: AppMode.operational,
+        reporterAccountId: '10000000-0000-4000-8000-000000000014',
+      ),
+    ];
+    _roadReports[AppMode.drill] = <_StoredRoadReport>[];
   }
 
   String? _areaIdForSubject(String subjectKind, String subjectId) {
@@ -377,6 +710,34 @@ class FakeJagaRepository implements JagaRepository {
           .firstOrNull;
     }
     return null;
+  }
+
+  List<AreaView> _scopedAreas() {
+    if (!_canReadPrivateScope) return const <AreaView>[];
+    return switch (_session.role) {
+      UserRole.koordinatorDesa => List<AreaView>.unmodifiable(_areas),
+      UserRole.koordinatorRt =>
+        _areas.where((a) => a.id == _session.areaId).toList(growable: false),
+      _ => const <AreaView>[],
+    };
+  }
+
+  List<ManagedAccountView> _scopedManagedAccounts() {
+    if (!_canReadPrivateScope) return const <ManagedAccountView>[];
+    return switch (_session.role) {
+      UserRole.koordinatorDesa => List<ManagedAccountView>.unmodifiable(
+        _managedAccounts,
+      ),
+      UserRole.koordinatorRt =>
+        _managedAccounts
+            .where(
+              (a) =>
+                  a.areaId == _session.areaId &&
+                  a.role != UserRole.koordinatorDesa,
+            )
+            .toList(growable: false),
+      _ => const <ManagedAccountView>[],
+    };
   }
 
   List<HouseholdView> _scopedHouseholds() {
@@ -516,7 +877,12 @@ class FakeJagaRepository implements JagaRepository {
           ? (_activeCycle?.confirmedHouseholdCount ?? 0)
           : scopedHh.where((h) => h.acknowledgedCurrentCycle).length,
       openHelpRequests: _scopedHelpRequests()
-          .where((r) => !r.isLocalPending && r.status != 'RESOLVED')
+          .where(
+            (r) =>
+                !r.isLocalPending &&
+                r.status != 'RESOLVED' &&
+                r.status != 'CANCELLED',
+          )
           .length,
       activeTasks: _scopedTasks(const TaskFilter(onlyAssignedToMe: false))
           .where((t) => t.status == 'ASSIGNED' || t.status == 'IN_PROGRESS')
@@ -574,13 +940,11 @@ class FakeJagaRepository implements JagaRepository {
     _sitesCtrl.add(List<SiteView>.unmodifiable(_sites));
     _cycleCtrl.add(_canReadPrivateScope ? _activeCycle : null);
     _opCtrl.add(_canReadPrivateScope ? _activeOperation : null);
+    _areasCtrl.add(_scopedAreas());
     _householdsCtrl.add(_scopedHouseholds());
     _residentsCtrl.add(_scopedResidents());
-    _tasksCtrl.add(
-      _canReadPrivateScope
-          ? List<TaskView>.unmodifiable(_tasks)
-          : const <TaskView>[],
-    );
+    _accountsCtrl.add(_scopedManagedAccounts());
+    _tasksCtrl.add(_scopedTasks(const TaskFilter(onlyAssignedToMe: false)));
     _requestsCtrl.add(_scopedHelpRequests());
     _dashboardCtrl.add(_buildDashboard());
     _syncCtrl.add(_buildSyncView());
@@ -589,6 +953,65 @@ class FakeJagaRepository implements JagaRepository {
           ? List<InboxItemView>.unmodifiable(_inbox)
           : const <InboxItemView>[],
     );
+    _roadChangesCtrl.add(null);
+    _handoverChangesCtrl.add(null);
+  }
+
+  RoadGraphSnapshotView? _visibleRoadGraph(AppMode mode) {
+    if (mode == AppMode.drill && !_canReadPrivateScope) {
+      return null;
+    }
+    return _roadGraphs[mode];
+  }
+
+  List<RoadReportView> _visibleRoadReports(AppMode mode) {
+    if (!_canReadPrivateScope) return const <RoadReportView>[];
+    final items = _roadReports[mode] ?? const <_StoredRoadReport>[];
+    final canSeeAllQueue =
+        _session.role == UserRole.koordinatorDesa ||
+        _session.role == UserRole.koordinatorRt ||
+        _session.capabilities.contains('verify_road_report');
+    final filtered = canSeeAllQueue
+        ? items
+        : items.where((r) => r.reporterAccountId == _session.accountId);
+    return filtered.map(_toRoadReportView).toList(growable: false);
+  }
+
+  RoadReportView _toRoadReportView(_StoredRoadReport r) => RoadReportView(
+    reportId: r.reportId,
+    graphVersion: r.graphVersion,
+    segmentId: r.segmentId,
+    segmentLabel: r.segmentLabel,
+    category: r.category,
+    direction: r.direction,
+    profile: r.profile,
+    observedAtUtc: r.observedAtUtc,
+    receivedAtUtc: r.receivedAtUtc,
+    state: r.state,
+    version: r.version,
+    note: r.note,
+    mode: r.mode,
+    isOwnReport:
+        _session.accountId != null && r.reporterAccountId == _session.accountId,
+    verifyReason: r.verifyReason,
+    verifyDecision: r.verifyDecision,
+  );
+
+  /// Test helper to simulate graph publication version drift for CAS testing (T38/T40).
+  void setRoadGraphVersionForTesting(AppMode mode, int graphVersion) {
+    final current = _roadGraphs[mode];
+    if (current == null) return;
+    _roadGraphs[mode] = RoadGraphSnapshotView(
+      graphVersion: graphVersion,
+      routingRevision: current.routingRevision + 1,
+      asOfUtc: DateTime.now().toUtc(),
+      sourceRef: current.sourceRef,
+      mode: current.mode,
+      dataMode: current.dataMode,
+      nodes: current.nodes,
+      segments: current.segments,
+    );
+    _emitAll();
   }
 
   void _assertCanMutateLocally({
@@ -683,12 +1106,20 @@ class FakeJagaRepository implements JagaRepository {
   );
 
   @override
+  Stream<List<AreaView>> watchAreas() =>
+      _seeded(_scopedAreas, _areasCtrl.stream);
+
+  @override
   Stream<List<HouseholdView>> watchHouseholds() =>
       _seeded(_scopedHouseholds, _householdsCtrl.stream);
 
   @override
   Stream<List<ResidentView>> watchResidents() =>
       _seeded(_scopedResidents, _residentsCtrl.stream);
+
+  @override
+  Stream<List<ManagedAccountView>> watchManagedAccounts() =>
+      _seeded(_scopedManagedAccounts, _accountsCtrl.stream);
 
   @override
   Stream<List<TaskView>> watchTasks(TaskFilter filter) => _seeded(
@@ -703,6 +1134,9 @@ class FakeJagaRepository implements JagaRepository {
   @override
   Stream<DashboardView> watchDashboard() =>
       _seeded(_buildDashboard, _dashboardCtrl.stream);
+
+  @override
+  bool get supportsInbox => true;
 
   @override
   Stream<SyncView> watchSync() => _seeded(_buildSyncView, _syncCtrl.stream);
@@ -1196,37 +1630,1337 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
-  Future<AppResult<AdminResult>> executeAdmin(
-    AdminCommand command,
-  ) => guardIo(() async {
-    final requiredCapability = switch (command.action) {
-      'OPEN_CYCLE' ||
-      'CLOSE_CYCLE' ||
-      'SUPERSEDE_CYCLE' ||
-      'OPEN_OPERATION' ||
-      'CLOSE_OPERATION' ||
-      'AMEND_TARGETS' => 'manage_operation',
-      'MANAGE_ROSTER' || 'ASSIGN_TASK' || 'RESOLVE_REQUEST' => 'manage_roster',
-      _ => null,
-    };
-    if (requiredCapability == null) {
+  bool get supportsOnlineAdmin => true;
+
+  @override
+  bool get supportsTaskReassignment => true;
+
+  @override
+  List<VolunteerCandidateView> volunteerCandidates() {
+    if (!_session.isAuthenticated ||
+        _session.isPrivateScopeLocked ||
+        !_session.capabilities.contains('manage_roster')) {
+      return const <VolunteerCandidateView>[];
+    }
+    return <VolunteerCandidateView>[
+      if (_session.areaId == null || _session.areaId == _rt1AreaId)
+        const VolunteerCandidateView(
+          membershipId: _rt1VolunteerMembershipId,
+          displayLabel: 'Relawan Lapangan RT 01',
+          areaLabel: 'RT 01, Desa Tanjungreka',
+          areaId: _rt1AreaId,
+        ),
+      if (_session.areaId == null || _session.areaId == _rt2AreaId)
+        const VolunteerCandidateView(
+          membershipId: _relawanMembershipId,
+          displayLabel: 'Relawan Lapangan RT 02',
+          areaLabel: 'RT 02, Desa Tanjungreka',
+          areaId: _rt2AreaId,
+        ),
+    ];
+  }
+
+  @override
+  bool get supportsRosterAccountAdmin => true;
+
+  @override
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) => guardIo(
+    () async {
+      final requiredCapability = switch (command.action) {
+        'OPEN_CYCLE' ||
+        'CLOSE_CYCLE' ||
+        'SUPERSEDE_CYCLE' ||
+        'OPEN_OPERATION' ||
+        'CLOSE_OPERATION' ||
+        'AMEND_TARGETS' => 'manage_operation',
+        'MANAGE_ROSTER' ||
+        'ASSIGN_TASK' ||
+        'REASSIGN_TASK' ||
+        'RESOLVE_REQUEST' ||
+        'REVIEW_TASK' ||
+        'CREATE_AREA' ||
+        'CREATE_HOUSEHOLD' ||
+        'DEACTIVATE_HOUSEHOLD' ||
+        'CREATE_RESIDENT' ||
+        'DEACTIVATE_RESIDENT' ||
+        'CREATE_ACCOUNT' ||
+        'RESET_ACCOUNT_PASSWORD' ||
+        'DISABLE_ACCOUNT' => 'manage_roster',
+        'ISSUE_GRANT' || 'REVOKE_GRANT' => 'issue_grants',
+        _ => null,
+      };
+      if (requiredCapability == null) {
+        throw AppFailure.validation(
+          code: 'UNSUPPORTED_ADMIN_ACTION',
+          userMessage: 'Aksi administratif belum didukung pada mode simulasi.',
+        );
+      }
+      _assertCanMutateLocally(capability: requiredCapability);
+      if (simulateOffline) {
+        throw AppFailure.offline(
+          message: 'Tindakan administratif hanya dapat dilakukan saat online.',
+        );
+      }
+
+      final cacheKey = '${command.action}:${command.idempotencyKey}';
+      final cached = _adminReceiptCache[cacheKey];
+      if (cached != null) return cached;
+
+      late final AdminResult result;
+      switch (command.action) {
+        case 'ASSIGN_TASK':
+          result = _handleAssignTaskAdmin(command);
+        case 'REASSIGN_TASK':
+          result = _handleReassignTaskAdmin(command);
+        case 'RESOLVE_REQUEST':
+          result = _handleResolveRequestAdmin(command);
+        case 'REVIEW_TASK':
+          result = _handleReviewTaskAdmin(command);
+        case 'CREATE_AREA':
+          result = _handleCreateAreaAdmin(command);
+        case 'CREATE_HOUSEHOLD':
+          result = _handleCreateHouseholdAdmin(command);
+        case 'DEACTIVATE_HOUSEHOLD':
+          result = _handleDeactivateHouseholdAdmin(command);
+        case 'CREATE_RESIDENT':
+          result = _handleCreateResidentAdmin(command);
+        case 'DEACTIVATE_RESIDENT':
+          result = _handleDeactivateResidentAdmin(command);
+        case 'CREATE_ACCOUNT':
+          result = _handleCreateAccountAdmin(command);
+        case 'RESET_ACCOUNT_PASSWORD':
+          result = _handleResetAccountPasswordAdmin(command);
+        case 'DISABLE_ACCOUNT':
+          result = _handleDisableAccountAdmin(command);
+        case 'ISSUE_GRANT':
+          result = _handleIssueGrantAdmin(command);
+        case 'REVOKE_GRANT':
+          result = _handleRevokeGrantAdmin(command);
+        default:
+          result = AdminResult(
+            resourceId: _uuid.v4(),
+            version: (command.expectedVersion ?? 0) + 1,
+            requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+          );
+      }
+      _adminReceiptCache[cacheKey] = result;
+      _emitAll();
+      return result;
+    },
+  );
+
+  AdminResult _handleAssignTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    if (p.containsKey('subject_id') ||
+        p.containsKey('subject_label') ||
+        p.containsKey('task_id') ||
+        p.containsKey('reason')) {
       throw AppFailure.validation(
-        code: 'UNSUPPORTED_ADMIN_ACTION',
-        userMessage: 'Aksi administratif belum didukung pada mode simulasi.',
+        code: 'INVALID_TASK_CONTRACT',
+        userMessage:
+            'Payload penugasan harus mengikuti kontrak CreateTaskRequest.',
       );
     }
-    _assertCanMutateLocally(capability: requiredCapability);
-    if (simulateOffline) {
-      throw AppFailure.offline(
-        message: 'Tindakan administratif hanya dapat dilakukan saat online.',
+    final kind = (p['kind'] as String? ?? '').trim().toUpperCase();
+    if (!const {'ASSISTANCE', 'OUTREACH', 'EVAC_SUPPORT'}.contains(kind)) {
+      throw AppFailure.validation(
+        code: 'INVALID_TASK_KIND',
+        userMessage:
+            'Jenis tugas harus pendampingan, kunjungan, atau dukungan evakuasi.',
       );
     }
+    final requestId = (p['request_id'] as String?)?.trim();
+    if (kind == 'ASSISTANCE' && (requestId == null || requestId.isEmpty)) {
+      throw AppFailure.validation(
+        code: 'REQUEST_ID_REQUIRED',
+        userMessage: 'Penugasan bantuan wajib terhubung ke permintaan bantuan.',
+      );
+    }
+    if (kind != 'ASSISTANCE' && requestId != null && requestId.isNotEmpty) {
+      throw AppFailure.validation(
+        code: 'UNEXPECTED_REQUEST_ID',
+        userMessage:
+            'Penugasan kunjungan proaktif tidak memakai permintaan bantuan.',
+      );
+    }
+    final assigneeId = (p['assignee_membership_id'] as String?)?.trim() ?? '';
+    if (assigneeId.isEmpty || !_uuidRegex.hasMatch(assigneeId)) {
+      throw AppFailure.validation(
+        code: 'ASSIGNEE_UUID_REQUIRED',
+        userMessage: 'ID keanggotaan relawan harus berupa UUID yang sah.',
+      );
+    }
+    final subjectKind = (p['subject_kind'] as String? ?? '')
+        .trim()
+        .toLowerCase();
+    final householdId = (p['household_id'] as String?)?.trim();
+    final residentId = (p['resident_id'] as String?)?.trim();
+    late final String subjectId;
+    late final String subjectLabel;
+    if (subjectKind == 'household') {
+      if (householdId == null ||
+          householdId.isEmpty ||
+          (residentId != null && residentId.isNotEmpty)) {
+        throw AppFailure.validation(
+          code: 'INVALID_SUBJECT',
+          userMessage: 'Subjek keluarga wajib menyertakan household_id saja.',
+        );
+      }
+      final hh = _scopedHouseholds()
+          .where((h) => h.id == householdId)
+          .firstOrNull;
+      if (hh == null) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Keluarga tujuan tidak ditemukan dalam cakupan.',
+        );
+      }
+      subjectId = hh.id;
+      subjectLabel = hh.localCode;
+    } else if (subjectKind == 'resident') {
+      if (residentId == null ||
+          residentId.isEmpty ||
+          (householdId != null && householdId.isNotEmpty)) {
+        throw AppFailure.validation(
+          code: 'INVALID_SUBJECT',
+          userMessage: 'Subjek individu wajib menyertakan resident_id saja.',
+        );
+      }
+      final res = _scopedResidents()
+          .where((r) => r.id == residentId)
+          .firstOrNull;
+      if (res == null) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Warga tujuan tidak ditemukan dalam cakupan.',
+        );
+      }
+      subjectId = res.id;
+      subjectLabel = res.displayName;
+    } else {
+      throw AppFailure.validation(
+        code: 'INVALID_SUBJECT',
+        userMessage: 'Subjek penugasan tidak valid.',
+      );
+    }
+
+    if (requestId != null && requestId.isNotEmpty) {
+      final rIdx = _helpRequests.indexWhere((r) => r.id == requestId);
+      if (rIdx == -1) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Permintaan bantuan tidak ditemukan.',
+        );
+      }
+      final req = _helpRequests[rIdx];
+      if (_session.role == UserRole.koordinatorRt &&
+          _areaIdForSubject(req.subjectKind, req.subjectId) !=
+              _session.areaId) {
+        throw AppFailure.forbidden(
+          code: 'OUT_OF_SCOPE',
+          userMessage:
+              'Tidak berwenang menugaskan permintaan bantuan dari wilayah RT lain.',
+        );
+      }
+      if (req.subjectKind != subjectKind || req.subjectId != subjectId) {
+        throw AppFailure.validation(
+          code: 'SUBJECT_MISMATCH',
+          userMessage:
+              'Target penugasan harus sama dengan subjek permintaan bantuan terkait.',
+        );
+      }
+      if (command.expectedVersion != null &&
+          req.version != command.expectedVersion) {
+        throw const AppFailure(
+          kind: AppFailureKind.conflict,
+          code: 'VERSION_CONFLICT',
+          userMessage: 'Status permintaan telah berubah.',
+        );
+      }
+      if (req.status == 'RESOLVED' || req.status == 'CANCELLED') {
+        throw AppFailure.validation(
+          code: 'REQUEST_CLOSED',
+          userMessage: 'Permintaan bantuan sudah ditutup.',
+        );
+      }
+      _helpRequests[rIdx] = HelpRequestView(
+        id: req.id,
+        subjectKind: req.subjectKind,
+        subjectId: req.subjectId,
+        subjectLabel: req.subjectLabel,
+        category: req.category,
+        status: 'ASSIGNED',
+        version: req.version + 1,
+        isLocalPending: false,
+      );
+    }
+
+    final newId = _uuid.v4();
+    _tasks.insert(
+      0,
+      TaskView(
+        id: newId,
+        kind: kind,
+        subjectKind: subjectKind,
+        subjectId: subjectId,
+        subjectLabel: subjectLabel,
+        status: 'ASSIGNED',
+        version: 1,
+        requestId: requestId?.isNotEmpty == true ? requestId : null,
+        assignedToMe: assigneeId == _relawanMembershipId,
+      ),
+    );
     return AdminResult(
-      resourceId: _uuid.v4(),
-      version: (command.expectedVersion ?? 0) + 1,
+      resourceId: newId,
+      version: 1,
       requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
     );
-  });
+  }
+
+  AdminResult _handleCreateAreaAdmin(AdminCommand command) {
+    if (_session.role != UserRole.koordinatorDesa || _session.areaId != null) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya Koordinator Desa yang dapat menambahkan wilayah RT baru.',
+      );
+    }
+    final p = command.payload;
+    final name = (p['name'] as String? ?? '').trim();
+    final code = (p['code'] as String? ?? '').trim().toUpperCase();
+    if (name.isEmpty || code.isEmpty || code.length > 24) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Nama wilayah dan kode RT (1-24 karakter) wajib diisi.',
+      );
+    }
+    if (_areas.any((a) => a.code.toUpperCase() == code)) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'AREA_CODE_TAKEN',
+        userMessage: 'Kode RT sudah terdaftar di komunitas ini.',
+      );
+    }
+    final areaId = _uuid.v4();
+    _areas.add(AreaView(id: areaId, name: name, code: code));
+    return AdminResult(
+      resourceId: areaId,
+      version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleReassignTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    final taskId = (p['task_id'] as String?)?.trim() ?? '';
+    final assigneeId = (p['assignee_membership_id'] as String?)?.trim() ?? '';
+    if (taskId.isEmpty) {
+      throw AppFailure.validation(
+        code: 'TASK_ID_REQUIRED',
+        userMessage: 'Tugas tujuan tidak ditemukan.',
+      );
+    }
+    if (assigneeId.isEmpty || !_uuidRegex.hasMatch(assigneeId)) {
+      throw AppFailure.validation(
+        code: 'ASSIGNEE_UUID_REQUIRED',
+        userMessage: 'ID keanggotaan relawan harus berupa UUID yang sah.',
+      );
+    }
+    final tIdx = _tasks.indexWhere((t) => t.id == taskId);
+    if (tIdx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Tugas tidak ditemukan.',
+      );
+    }
+    final current = _tasks[tIdx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(current.subjectKind, current.subjectId) !=
+            _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang mengubah petugas tugas di wilayah RT lain.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        current.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage:
+            'Versi tugas berubah. Muat ulang sebelum menugaskan ulang.',
+      );
+    }
+    final nextVer = current.version + 1;
+    _tasks[tIdx] = TaskView(
+      id: current.id,
+      kind: current.kind,
+      subjectKind: current.subjectKind,
+      subjectId: current.subjectId,
+      subjectLabel: current.subjectLabel,
+      status: current.status,
+      version: nextVer,
+      requestId: current.requestId,
+      assignedToMe: assigneeId == _relawanMembershipId,
+      hasPendingLocalUpdate: current.hasPendingLocalUpdate,
+    );
+    return AdminResult(
+      resourceId: current.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleCreateHouseholdAdmin(AdminCommand command) {
+    final p = command.payload;
+    final areaId = (p['area_id'] as String? ?? '').trim();
+    final localCode = (p['local_code'] as String? ?? '').trim().toUpperCase();
+    final rosterSource = (p['roster_source'] as String?)?.trim();
+    if (areaId.isEmpty || localCode.isEmpty || localCode.length > 60) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Wilayah RT dan nomor rumah tangga wajib diisi.',
+      );
+    }
+    if (_session.role == UserRole.koordinatorRt && _session.areaId != areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Koordinator RT hanya dapat menambah keluarga di wilayah RT sendiri.',
+      );
+    }
+    final area = _areas.where((a) => a.id == areaId && a.active).firstOrNull;
+    if (area == null) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Wilayah RT tidak ditemukan atau sudah tidak aktif.',
+      );
+    }
+    if (_households.any((h) => h.localCode.toUpperCase() == localCode)) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'HOUSEHOLD_DUPLICATE',
+        userMessage: 'Kode rumah tangga tersebut sudah terdaftar.',
+      );
+    }
+    final hhId = _uuid.v4();
+    _households.add(
+      HouseholdView(
+        id: hhId,
+        areaId: area.id,
+        areaLabel: area.name,
+        localCode: localCode,
+        memberCount: 0,
+        acknowledgedCurrentCycle: false,
+        hasPendingLocalAck: false,
+        version: 1,
+        rosterSource: rosterSource?.isNotEmpty == true
+            ? rosterSource
+            : 'Pendataan koordinator',
+        rosterVerifiedAtUtc: DateTime.now().toUtc(),
+      ),
+    );
+    return AdminResult(
+      resourceId: hhId,
+      version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleResolveRequestAdmin(AdminCommand command) {
+    final p = command.payload;
+    final requestId = (p['request_id'] as String?)?.trim() ?? '';
+    final status = (p['status'] as String?)?.trim().toUpperCase() ?? '';
+    final reason = (p['reason'] as String?)?.trim() ?? '';
+    if (!const {'RESOLVED', 'CANCELLED'}.contains(status)) {
+      throw AppFailure.validation(
+        code: 'INVALID_STATUS',
+        userMessage: 'Status akhir harus selesai atau dibatalkan.',
+      );
+    }
+    if (reason.isEmpty || reason.length > 240) {
+      throw AppFailure.validation(
+        code: 'REASON_REQUIRED',
+        userMessage:
+            'Alasan penyelesaian atau pembatalan wajib diisi (1-240 karakter).',
+      );
+    }
+    final idx = _helpRequests.indexWhere((r) => r.id == requestId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Permintaan bantuan tidak ditemukan.',
+      );
+    }
+    final req = _helpRequests[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(req.subjectKind, req.subjectId) != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage:
+            'Tidak berwenang menutup permintaan bantuan dari wilayah RT lain.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        req.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi permintaan telah berubah.',
+      );
+    }
+    final nextVer = req.version + 1;
+    _helpRequests[idx] = HelpRequestView(
+      id: req.id,
+      subjectKind: req.subjectKind,
+      subjectId: req.subjectId,
+      subjectLabel: req.subjectLabel,
+      category: req.category,
+      status: status,
+      version: nextVer,
+      isLocalPending: false,
+    );
+    return AdminResult(
+      resourceId: req.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleDeactivateHouseholdAdmin(AdminCommand command) {
+    final p = command.payload;
+    final hhId = (p['household_id'] as String? ?? '').trim();
+    final reason = (p['reason'] as String? ?? '').trim();
+    if (reason.isEmpty) {
+      throw AppFailure.validation(
+        code: 'REASON_REQUIRED',
+        userMessage: 'Alasan penonaktifan keluarga wajib diisi.',
+      );
+    }
+    final idx = _households.indexWhere((h) => h.id == hhId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Rumah tangga tidak ditemukan.',
+      );
+    }
+    final hh = _households[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        hh.areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Tidak berwenang mengubah keluarga di wilayah RT lain.',
+      );
+    }
+    if (_activeCycle?.status == 'OPEN' &&
+        _households
+            .take(_activeCycle!.snapshotHouseholdCount)
+            .any((h) => h.id == hh.id)) {
+      throw AppFailure.validation(
+        code: 'SNAPSHOT_PROTECTED',
+        userMessage:
+            'Keluarga yang tercatat pada snapshot siklus aktif tidak boleh dihapus dari riwayat siklus.',
+      );
+    }
+    if (_residents.any((r) => r.householdId == hh.id && r.active)) {
+      throw AppFailure.validation(
+        code: 'ACTIVE_MEMBERS_EXIST',
+        userMessage:
+            'Nonaktifkan seluruh anggota aktif di keluarga ini terlebih dahulu.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        hh.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi rumah tangga berubah. Muat ulang sebelum mengubah.',
+      );
+    }
+    final nextVer = hh.version + 1;
+    _households[idx] = HouseholdView(
+      id: hh.id,
+      areaId: hh.areaId,
+      areaLabel: hh.areaLabel,
+      localCode: hh.localCode,
+      memberCount: hh.memberCount,
+      acknowledgedCurrentCycle: hh.acknowledgedCurrentCycle,
+      hasPendingLocalAck: hh.hasPendingLocalAck,
+      version: nextVer,
+      active: false,
+      rosterSource: hh.rosterSource,
+      rosterVerifiedAtUtc: hh.rosterVerifiedAtUtc,
+    );
+    return AdminResult(
+      resourceId: hh.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleReviewTaskAdmin(AdminCommand command) {
+    final p = command.payload;
+    final taskId = (p['task_id'] as String?)?.trim() ?? '';
+    final resolveRequest = p['resolve_request'] == true;
+    final idx = _tasks.indexWhere((t) => t.id == taskId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Tugas tidak ditemukan.',
+      );
+    }
+    final task = _tasks[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        _areaIdForSubject(task.subjectKind, task.subjectId) !=
+            _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Tidak berwenang meninjau tugas di wilayah RT lain.',
+      );
+    }
+    if (task.status != 'OUTCOME_RECORDED') {
+      throw AppFailure.validation(
+        code: 'TASK_NOT_READY_FOR_REVIEW',
+        userMessage: 'Hanya tugas dengan hasil tercatat yang dapat ditinjau.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        task.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi tugas berubah. Muat ulang sebelum meninjau.',
+      );
+    }
+    final nextVer = task.version + 1;
+    _tasks[idx] = TaskView(
+      id: task.id,
+      kind: task.kind,
+      subjectKind: task.subjectKind,
+      subjectId: task.subjectId,
+      subjectLabel: task.subjectLabel,
+      status: 'REVIEWED',
+      version: nextVer,
+      requestId: task.requestId,
+      assignedToMe: task.assignedToMe,
+      hasPendingLocalUpdate: false,
+    );
+    if (resolveRequest && task.requestId != null) {
+      final rIdx = _helpRequests.indexWhere((r) => r.id == task.requestId);
+      if (rIdx != -1) {
+        final req = _helpRequests[rIdx];
+        _helpRequests[rIdx] = HelpRequestView(
+          id: req.id,
+          subjectKind: req.subjectKind,
+          subjectId: req.subjectId,
+          subjectLabel: req.subjectLabel,
+          category: req.category,
+          status: 'RESOLVED',
+          version: req.version + 1,
+          isLocalPending: false,
+        );
+      }
+    }
+    return AdminResult(
+      resourceId: task.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleCreateResidentAdmin(AdminCommand command) {
+    final p = command.payload;
+    final householdId = (p['household_id'] as String? ?? '').trim();
+    final displayName = (p['display_name'] as String? ?? '').trim();
+    final ageBand = (p['age_band'] as String?)?.trim();
+    final assessedSource = (p['assessed_source'] as String?)?.trim();
+    final markAssessed = p['mark_assessed'] == true;
+    final needCodes = (p['need_codes'] as List<dynamic>? ?? const <dynamic>[])
+        .map((e) => e.toString())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    if (displayName.isEmpty || displayName.length > 120) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Nama warga wajib diisi (1-120 karakter).',
+      );
+    }
+    const validAgeBands = <String>{
+      'INFANT',
+      'CHILD',
+      'ADULT',
+      'ELDERLY',
+      '0-17',
+      '18-59',
+      '60+',
+    };
+    if (ageBand != null &&
+        ageBand.isNotEmpty &&
+        !validAgeBands.contains(ageBand)) {
+      throw AppFailure.validation(
+        code: 'INVALID_AGE_BAND',
+        userMessage: 'Kelompok usia harus memakai kategori kelompok resmi.',
+      );
+    }
+    final hhIdx = _households.indexWhere(
+      (h) => h.id == householdId && h.active,
+    );
+    if (hhIdx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Rumah tangga tujuan tidak ditemukan atau tidak aktif.',
+      );
+    }
+    final hh = _households[hhIdx];
+    if (_session.role == UserRole.koordinatorRt &&
+        hh.areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Tidak berwenang menambah warga di luar wilayah RT Anda.',
+      );
+    }
+
+    final band = !markAssessed
+        ? PriorityBand.unassessed
+        : needCodes.isNotEmpty
+        ? PriorityBand.assistancePriority
+        : PriorityBand.routine;
+    final resId = _uuid.v4();
+    final now = DateTime.now().toUtc();
+    _residents.insert(
+      0,
+      ResidentView(
+        id: resId,
+        householdId: hh.id,
+        areaId: hh.areaId,
+        areaLabel: hh.areaLabel,
+        displayName: displayName,
+        ageBand: ageBand?.isNotEmpty == true ? ageBand : null,
+        priorityBand: band,
+        needCodes: needCodes,
+        whereabouts: WhereaboutsStatus.unknown,
+        version: 1,
+        assessedSource: assessedSource?.isNotEmpty == true
+            ? assessedSource
+            : 'Pendataan koordinator',
+        assessedAtUtc: markAssessed ? now : null,
+        hasLinkedAccount: false,
+      ),
+    );
+    _households[hhIdx] = HouseholdView(
+      id: hh.id,
+      areaId: hh.areaId,
+      areaLabel: hh.areaLabel,
+      localCode: hh.localCode,
+      memberCount: hh.memberCount + 1,
+      acknowledgedCurrentCycle: hh.acknowledgedCurrentCycle,
+      hasPendingLocalAck: hh.hasPendingLocalAck,
+      version: hh.version + 1,
+      active: hh.active,
+      rosterSource: hh.rosterSource,
+      rosterVerifiedAtUtc: hh.rosterVerifiedAtUtc,
+    );
+    return AdminResult(
+      resourceId: resId,
+      version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleDeactivateResidentAdmin(AdminCommand command) {
+    final p = command.payload;
+    final residentId = (p['resident_id'] as String? ?? '').trim();
+    final reason = (p['reason'] as String? ?? '').trim();
+    if (reason.isEmpty) {
+      throw AppFailure.validation(
+        code: 'REASON_REQUIRED',
+        userMessage: 'Alasan penonaktifan warga wajib diisi.',
+      );
+    }
+    final idx = _residents.indexWhere((r) => r.id == residentId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Warga tidak ditemukan.',
+      );
+    }
+    final res = _residents[idx];
+    if (_session.role == UserRole.koordinatorRt &&
+        res.areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Tidak berwenang mengubah warga di wilayah RT lain.',
+      );
+    }
+    if (_activeOperation?.status == 'OPEN' &&
+        _operationTargetResidentIds.contains(res.id)) {
+      throw AppFailure.validation(
+        code: 'ACTIVE_OPERATION_TARGET',
+        userMessage:
+            'Warga tercatat pada sasaran operasi aktif. Gunakan amandemen operasi sebelum mengarsipkan.',
+      );
+    }
+    if (command.expectedVersion != null &&
+        res.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi profil warga berubah. Muat ulang sebelum mengubah.',
+      );
+    }
+    final nextVer = res.version + 1;
+    _residents[idx] = ResidentView(
+      id: res.id,
+      householdId: res.householdId,
+      areaId: res.areaId,
+      areaLabel: res.areaLabel,
+      displayName: res.displayName,
+      ageBand: res.ageBand,
+      priorityBand: res.priorityBand,
+      needCodes: res.needCodes,
+      whereabouts: res.whereabouts,
+      verifiedSiteId: res.verifiedSiteId,
+      hasConflict: res.hasConflict,
+      hasPendingLocalEvent: res.hasPendingLocalEvent,
+      version: nextVer,
+      active: false,
+      assessedSource: res.assessedSource,
+      assessedAtUtc: res.assessedAtUtc,
+      hasLinkedAccount: res.hasLinkedAccount,
+    );
+    return AdminResult(
+      resourceId: res.id,
+      version: nextVer,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleCreateAccountAdmin(AdminCommand command) {
+    final p = command.payload;
+    final username = (p['username'] as String? ?? '').trim().toLowerCase();
+    final initialPassword = p['initial_password'] as String? ?? '';
+    final roleWire = (p['role'] as String? ?? '').trim().toLowerCase();
+    final requestedAreaId = (p['area_id'] as String?)?.trim();
+    final householdId = (p['household_id'] as String?)?.trim();
+    final residentId = (p['resident_id'] as String?)?.trim();
+
+    if (username.length < 3) {
+      throw AppFailure.validation(
+        code: 'INVALID_USERNAME',
+        userMessage: 'Nama pengguna akun minimal 3 karakter.',
+      );
+    }
+    if (initialPassword.length < 12) {
+      throw AppFailure.validation(
+        code: 'PASSWORD_POLICY_FAILED',
+        userMessage: 'Sandi sementara wajib minimal 12 karakter.',
+      );
+    }
+    if (_managedAccounts.any((a) => a.username.toLowerCase() == username)) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'USERNAME_TAKEN',
+        userMessage: 'Nama pengguna sudah digunakan akun lain.',
+      );
+    }
+
+    final parsedRole = switch (roleWire) {
+      'resident' => UserRole.warga,
+      'volunteer' => UserRole.relawan,
+      'coordinator' => UserRole.koordinatorRt,
+      _ => null,
+    };
+    if (parsedRole == null) {
+      throw AppFailure.validation(
+        code: 'INVALID_ROLE',
+        userMessage: 'Peran akun tidak valid.',
+      );
+    }
+    if (parsedRole == UserRole.koordinatorRt) {
+      if (_session.role != UserRole.koordinatorDesa ||
+          _session.areaId != null) {
+        throw AppFailure.forbidden(
+          code: 'FORBIDDEN',
+          userMessage:
+              'Hanya Koordinator Desa yang dapat membuat akun Koordinator RT.',
+        );
+      }
+      if (requestedAreaId == null || requestedAreaId.isEmpty) {
+        throw AppFailure.validation(
+          code: 'AREA_REQUIRED',
+          userMessage: 'Akun Koordinator RT wajib terikat ke wilayah RT.',
+        );
+      }
+    }
+
+    final effectiveAreaId = _session.role == UserRole.koordinatorRt
+        ? _session.areaId
+        : (requestedAreaId?.isNotEmpty == true ? requestedAreaId : null);
+    if (_session.role == UserRole.koordinatorRt &&
+        requestedAreaId != null &&
+        requestedAreaId.isNotEmpty &&
+        requestedAreaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Koordinator RT tidak dapat membuat akun untuk wilayah RT lain.',
+      );
+    }
+
+    HouseholdView? linkedHh;
+    ResidentView? linkedRes;
+    var resolvedAreaId = effectiveAreaId;
+    if (parsedRole == UserRole.warga) {
+      if (householdId == null || householdId.isEmpty) {
+        throw AppFailure.validation(
+          code: 'HOUSEHOLD_REQUIRED',
+          userMessage: 'Akun warga wajib terhubung ke satu rumah tangga.',
+        );
+      }
+      linkedHh = _households
+          .where((h) => h.id == householdId && h.active)
+          .firstOrNull;
+      if (linkedHh == null) {
+        throw AppFailure.validation(
+          code: 'NOT_FOUND',
+          userMessage: 'Rumah tangga tidak ditemukan atau tidak aktif.',
+        );
+      }
+      if (resolvedAreaId != null && resolvedAreaId != linkedHh.areaId) {
+        throw AppFailure.forbidden(
+          code: 'FORBIDDEN',
+          userMessage: 'Rumah tangga berada di luar cakupan RT akun.',
+        );
+      }
+      resolvedAreaId ??= linkedHh.areaId;
+      if (residentId != null && residentId.isNotEmpty) {
+        final rIdx = _residents.indexWhere(
+          (r) =>
+              r.id == residentId && r.householdId == linkedHh!.id && r.active,
+        );
+        if (rIdx == -1) {
+          throw AppFailure.validation(
+            code: 'INVALID_SUBJECT',
+            userMessage: 'Warga terpilih tidak cocok dengan rumah tangga ini.',
+          );
+        }
+        linkedRes = _residents[rIdx];
+        if (linkedRes.hasLinkedAccount ||
+            _managedAccounts.any(
+              (a) => !a.disabled && a.residentId == linkedRes!.id,
+            )) {
+          throw const AppFailure(
+            kind: AppFailureKind.conflict,
+            code: 'RESIDENT_ALREADY_LINKED',
+            userMessage: 'Warga ini sudah terhubung ke akun aktif lain.',
+          );
+        }
+        _residents[rIdx] = ResidentView(
+          id: linkedRes.id,
+          householdId: linkedRes.householdId,
+          areaId: linkedRes.areaId,
+          areaLabel: linkedRes.areaLabel,
+          displayName: linkedRes.displayName,
+          ageBand: linkedRes.ageBand,
+          priorityBand: linkedRes.priorityBand,
+          needCodes: linkedRes.needCodes,
+          whereabouts: linkedRes.whereabouts,
+          verifiedSiteId: linkedRes.verifiedSiteId,
+          hasConflict: linkedRes.hasConflict,
+          hasPendingLocalEvent: linkedRes.hasPendingLocalEvent,
+          version: linkedRes.version,
+          active: linkedRes.active,
+          assessedSource: linkedRes.assessedSource,
+          assessedAtUtc: linkedRes.assessedAtUtc,
+          hasLinkedAccount: true,
+        );
+      }
+    } else if (householdId != null && householdId.isNotEmpty) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Penautan rumah tangga hanya berlaku untuk akun warga.',
+      );
+    }
+
+    final areaLabel = resolvedAreaId == null
+        ? null
+        : _areas.where((a) => a.id == resolvedAreaId).firstOrNull?.name;
+    final accountId = _uuid.v4();
+    final membershipId = _uuid.v4();
+    // Password is NEVER persisted on ManagedAccountView.
+    _managedAccounts.insert(
+      0,
+      ManagedAccountView(
+        accountId: accountId,
+        membershipId: membershipId,
+        username: username,
+        role: parsedRole,
+        areaId: resolvedAreaId,
+        areaLabel: areaLabel ?? linkedHh?.areaLabel,
+        householdId: linkedHh?.id,
+        householdCode: linkedHh?.localCode,
+        residentId: linkedRes?.id,
+        residentName: linkedRes?.displayName,
+        disabled: false,
+        mustChangePassword: true,
+        scopeEpoch: 1,
+      ),
+    );
+    return AdminResult(
+      resourceId: accountId,
+      version: 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  int _authorizeTargetAccountIndex(String accountId) {
+    if (accountId == _session.accountId) {
+      throw AppFailure.validation(
+        code: 'SELF_TARGET_FORBIDDEN',
+        userMessage:
+            'Tidak dapat mereset atau menonaktifkan akun sendiri lewat panel admin.',
+      );
+    }
+    final idx = _managedAccounts.indexWhere((a) => a.accountId == accountId);
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Akun tidak ditemukan.',
+      );
+    }
+    final target = _managedAccounts[idx];
+    if (target.role == UserRole.koordinatorDesa && target.areaId == null) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Akun Koordinator Desa hanya dapat direset lewat CLI terotorisasi.',
+      );
+    }
+    if (_session.role == UserRole.koordinatorRt &&
+        (target.role == UserRole.koordinatorRt ||
+            target.role == UserRole.koordinatorDesa ||
+            target.areaId != _session.areaId)) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Koordinator RT hanya dapat mengelola akun warga/relawan di RT sendiri.',
+      );
+    }
+    return idx;
+  }
+
+  AdminResult _handleResetAccountPasswordAdmin(AdminCommand command) {
+    final p = command.payload;
+    final accountId = (p['account_id'] as String? ?? '').trim();
+    final tempPassword = p['temporary_password'] as String? ?? '';
+    if (tempPassword.length < 12) {
+      throw AppFailure.validation(
+        code: 'PASSWORD_POLICY_FAILED',
+        userMessage: 'Sandi sementara baru wajib minimal 12 karakter.',
+      );
+    }
+    final idx = _authorizeTargetAccountIndex(accountId);
+    final target = _managedAccounts[idx];
+    final nextEpoch = target.scopeEpoch + 1;
+    // Password is NEVER persisted; existing sessions/devices are revoked by epoch bump.
+    _managedAccounts[idx] = ManagedAccountView(
+      accountId: target.accountId,
+      membershipId: target.membershipId,
+      username: target.username,
+      role: target.role,
+      areaId: target.areaId,
+      areaLabel: target.areaLabel,
+      householdId: target.householdId,
+      householdCode: target.householdCode,
+      residentId: target.residentId,
+      residentName: target.residentName,
+      disabled: target.disabled,
+      mustChangePassword: true,
+      scopeEpoch: nextEpoch,
+      activeGrants: target.activeGrants,
+    );
+    return AdminResult(
+      resourceId: target.accountId,
+      version: nextEpoch,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleDisableAccountAdmin(AdminCommand command) {
+    final p = command.payload;
+    final accountId = (p['account_id'] as String? ?? '').trim();
+    final reason = (p['reason'] as String? ?? '').trim();
+    if (reason.isEmpty) {
+      throw AppFailure.validation(
+        code: 'REASON_REQUIRED',
+        userMessage: 'Alasan penonaktifan akun wajib dicantumkan.',
+      );
+    }
+    final idx = _authorizeTargetAccountIndex(accountId);
+    final target = _managedAccounts[idx];
+    final nextEpoch = target.scopeEpoch + 1;
+    _managedAccounts[idx] = ManagedAccountView(
+      accountId: target.accountId,
+      membershipId: target.membershipId,
+      username: target.username,
+      role: target.role,
+      areaId: target.areaId,
+      areaLabel: target.areaLabel,
+      householdId: target.householdId,
+      householdCode: target.householdCode,
+      residentId: target.residentId,
+      residentName: target.residentName,
+      disabled: true,
+      mustChangePassword: target.mustChangePassword,
+      scopeEpoch: nextEpoch,
+      activeGrants: const <StaffGrantView>[],
+    );
+    if (target.residentId != null) {
+      final rIdx = _residents.indexWhere((r) => r.id == target.residentId);
+      if (rIdx != -1) {
+        final res = _residents[rIdx];
+        _residents[rIdx] = ResidentView(
+          id: res.id,
+          householdId: res.householdId,
+          areaId: res.areaId,
+          areaLabel: res.areaLabel,
+          displayName: res.displayName,
+          ageBand: res.ageBand,
+          priorityBand: res.priorityBand,
+          needCodes: res.needCodes,
+          whereabouts: res.whereabouts,
+          verifiedSiteId: res.verifiedSiteId,
+          hasConflict: res.hasConflict,
+          hasPendingLocalEvent: res.hasPendingLocalEvent,
+          version: res.version,
+          active: res.active,
+          assessedSource: res.assessedSource,
+          assessedAtUtc: res.assessedAtUtc,
+          hasLinkedAccount: _managedAccounts.any(
+            (a) => !a.disabled && a.residentId == res.id,
+          ),
+        );
+      }
+    }
+    return AdminResult(
+      resourceId: target.accountId,
+      version: nextEpoch,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  /// Test helper to force an issued staff grant into an expired timestamp.
+  void expireGrantForTesting(String grantId) {
+    final past = DateTime.now().toUtc().subtract(const Duration(minutes: 5));
+    for (var i = 0; i < _managedAccounts.length; i++) {
+      final acc = _managedAccounts[i];
+      if (!acc.activeGrants.any((g) => g.id == grantId)) continue;
+      _managedAccounts[i] = ManagedAccountView(
+        accountId: acc.accountId,
+        membershipId: acc.membershipId,
+        username: acc.username,
+        role: acc.role,
+        areaId: acc.areaId,
+        areaLabel: acc.areaLabel,
+        householdId: acc.householdId,
+        householdCode: acc.householdCode,
+        residentId: acc.residentId,
+        residentName: acc.residentName,
+        disabled: acc.disabled,
+        mustChangePassword: acc.mustChangePassword,
+        scopeEpoch: acc.scopeEpoch,
+        activeGrants: acc.activeGrants
+            .map(
+              (g) => g.id == grantId
+                  ? StaffGrantView(
+                      id: g.id,
+                      membershipId: g.membershipId,
+                      capability: g.capability,
+                      mode: g.mode,
+                      areaId: g.areaId,
+                      areaLabel: g.areaLabel,
+                      siteId: g.siteId,
+                      siteLabel: g.siteLabel,
+                      operationId: g.operationId,
+                      expiresAtUtc: past,
+                      revokedAtUtc: g.revokedAtUtc,
+                    )
+                  : g,
+            )
+            .toList(growable: false),
+      );
+      _emitAll();
+      return;
+    }
+  }
+
+  AdminResult _handleIssueGrantAdmin(AdminCommand command) {
+    final p = command.payload;
+    final membershipId = (p['membership_id'] as String? ?? '').trim();
+    final capability = (p['capability'] as String? ?? '').trim();
+    final modeWire = (p['mode'] as String? ?? 'operational')
+        .trim()
+        .toLowerCase();
+    final areaId = (p['area_id'] as String?)?.trim();
+    final siteId = (p['site_id'] as String?)?.trim();
+    final expiryHours = p['expiry_hours'] as int? ?? 24;
+
+    if (membershipId == _session.membershipId) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Tidak dapat menerbitkan izin delegasi untuk diri sendiri.',
+      );
+    }
+    const validCapabilities = <String>{
+      'verify_whereabouts',
+      'review_conflict',
+      'manage_sites',
+      'manage_operation',
+      'manage_roster',
+      'issue_grants',
+      'transcribe_paper',
+      'contingency_record',
+      'review_priority',
+    };
+    if (!validCapabilities.contains(capability)) {
+      throw AppFailure.validation(
+        code: 'INVALID_CAPABILITY',
+        userMessage: 'Jenis izin delegasi tidak valid.',
+      );
+    }
+    if (expiryHours <= 0 || expiryHours > 720) {
+      throw AppFailure.validation(
+        code: 'INVALID_EXPIRY',
+        userMessage: 'Masa berlaku izin harus antara 1 sampai 720 jam.',
+      );
+    }
+    final idx = _managedAccounts.indexWhere(
+      (a) => a.membershipId == membershipId && !a.disabled,
+    );
+    if (idx == -1) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Akun petugas target tidak ditemukan atau nonaktif.',
+      );
+    }
+    final target = _managedAccounts[idx];
+    if (target.role == UserRole.warga) {
+      throw AppFailure.validation(
+        code: 'RESIDENT_GRANT_FORBIDDEN',
+        userMessage: 'Izin delegasi staf tidak dapat diberikan ke akun warga.',
+      );
+    }
+    if (_session.role != UserRole.koordinatorDesa &&
+        (capability == 'issue_grants' ||
+            target.role == UserRole.koordinatorRt ||
+            target.role == UserRole.koordinatorDesa ||
+            target.areaId != _session.areaId ||
+            (areaId != null && areaId != _session.areaId))) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Tidak memiliki wewenang menerbitkan izin untuk cakupan ini.',
+      );
+    }
+
+    final grantId = _uuid.v4();
+    final mode = modeWire == 'drill' ? AppMode.drill : AppMode.operational;
+    final areaLabel = areaId == null || areaId.isEmpty
+        ? null
+        : _areas.where((a) => a.id == areaId).firstOrNull?.name;
+    final siteLabel = siteId == null || siteId.isEmpty
+        ? null
+        : _sites.where((s) => s.id == siteId).firstOrNull?.name;
+    final grant = StaffGrantView(
+      id: grantId,
+      membershipId: target.membershipId,
+      capability: capability,
+      mode: mode,
+      areaId: areaId?.isNotEmpty == true ? areaId : null,
+      areaLabel: areaLabel,
+      siteId: siteId?.isNotEmpty == true ? siteId : null,
+      siteLabel: siteLabel,
+      expiresAtUtc: DateTime.now().toUtc().add(Duration(hours: expiryHours)),
+    );
+    final nextEpoch = target.scopeEpoch + 1;
+    _managedAccounts[idx] = ManagedAccountView(
+      accountId: target.accountId,
+      membershipId: target.membershipId,
+      username: target.username,
+      role: target.role,
+      areaId: target.areaId,
+      areaLabel: target.areaLabel,
+      householdId: target.householdId,
+      householdCode: target.householdCode,
+      residentId: target.residentId,
+      residentName: target.residentName,
+      disabled: target.disabled,
+      mustChangePassword: target.mustChangePassword,
+      scopeEpoch: nextEpoch,
+      activeGrants: <StaffGrantView>[...target.activeGrants, grant],
+    );
+    return AdminResult(
+      resourceId: grantId,
+      version: nextEpoch,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
+
+  AdminResult _handleRevokeGrantAdmin(AdminCommand command) {
+    final p = command.payload;
+    final grantId = (p['grant_id'] as String? ?? '').trim();
+    for (var i = 0; i < _managedAccounts.length; i++) {
+      final target = _managedAccounts[i];
+      final hasGrant = target.activeGrants.any((g) => g.id == grantId);
+      if (!hasGrant) continue;
+      if (target.membershipId == _session.membershipId) {
+        throw AppFailure.forbidden(
+          code: 'FORBIDDEN',
+          userMessage: 'Tidak dapat mencabut izin milik sendiri.',
+        );
+      }
+      if (_session.role != UserRole.koordinatorDesa &&
+          (target.role == UserRole.koordinatorRt ||
+              target.role == UserRole.koordinatorDesa ||
+              target.areaId != _session.areaId)) {
+        throw AppFailure.forbidden(
+          code: 'FORBIDDEN',
+          userMessage: 'Tidak memiliki izin mencabut delegasi lintas wilayah.',
+        );
+      }
+      final nextEpoch = target.scopeEpoch + 1;
+      _managedAccounts[i] = ManagedAccountView(
+        accountId: target.accountId,
+        membershipId: target.membershipId,
+        username: target.username,
+        role: target.role,
+        areaId: target.areaId,
+        areaLabel: target.areaLabel,
+        householdId: target.householdId,
+        householdCode: target.householdCode,
+        residentId: target.residentId,
+        residentName: target.residentName,
+        disabled: target.disabled,
+        mustChangePassword: target.mustChangePassword,
+        scopeEpoch: nextEpoch,
+        activeGrants: target.activeGrants
+            .where((g) => g.id != grantId)
+            .toList(growable: false),
+      );
+      return AdminResult(
+        resourceId: grantId,
+        version: nextEpoch,
+        requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+      );
+    }
+    throw AppFailure.validation(
+      code: 'NOT_FOUND',
+      userMessage: 'Izin delegasi tidak ditemukan.',
+    );
+  }
 
   WhereaboutsStatus? _mapVerifiedKind(String? kind) => switch (kind) {
     'VERIFIED_SHELTER' => WhereaboutsStatus.verifiedShelter,
@@ -1559,11 +3293,364 @@ class FakeJagaRepository implements JagaRepository {
                   body: item.body,
                   createdAtUtc: item.createdAtUtc,
                   isRead: true,
+                  refEntityKind: item.refEntityKind,
+                  refEntityId: item.refEntityId,
                 )
               : item,
         )
         .toList();
     _emitAll();
+  });
+
+  @override
+  bool get supportsRoadReports => true;
+
+  @override
+  Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode) => _seeded(
+    () => _visibleRoadGraph(mode),
+    _roadChangesCtrl.stream.map((_) => _visibleRoadGraph(mode)),
+  );
+
+  @override
+  Stream<List<RoadReportView>> watchRoadReports(AppMode mode) => _seeded(
+    () => _visibleRoadReports(mode),
+    _roadChangesCtrl.stream.map((_) => _visibleRoadReports(mode)),
+  );
+
+  @override
+  Future<AppResult<RoadReportView>> submitRoadReport(
+    CreateRoadReportCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message:
+            'Koneksi terputus. Draf laporan tersimpan sementara dan dapat dikirim ulang dengan ID yang sama saat online.',
+      );
+    }
+    final idemClean = command.idempotencyKey.trim();
+    if (idemClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Idempotency-Key laporan wajib diisi.',
+      );
+    }
+    final noteClean = command.note?.trim();
+    if (noteClean != null && noteClean.length > 240) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Catatan laporan maksimal 240 karakter.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    if (command.observedAtUtc.isAfter(now.add(const Duration(minutes: 5)))) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Waktu pengamatan tidak boleh melampaui waktu sekarang.',
+      );
+    }
+
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'mode': command.mode.wireName,
+              'graph_version': command.graphVersion,
+              'segment_id': command.segmentId,
+              'category': command.category.wireName,
+              'direction': command.direction?.wireName,
+              'profile': command.profile?.wireName,
+              'observed_at': command.observedAtUtc.toIso8601String(),
+              'note': noteClean?.isEmpty == true ? null : noteClean,
+            }),
+          ),
+        )
+        .toString();
+
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:$idemClean';
+    final cached = _roadCreateReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) {
+        return cached.data;
+      }
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key laporan sudah dipakai dengan isi berbeda.',
+      );
+    }
+
+    final graph = _roadGraphs[command.mode];
+    if (graph == null) {
+      throw AppFailure.notFound();
+    }
+    if (graph.graphVersion != command.graphVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'GRAPH_VERSION_STALE',
+        userMessage:
+            'Versi peta koridor telah berubah. Muat ulang daftar ruas sebelum melapor.',
+      );
+    }
+    final segment = graph.segments
+        .where((s) => s.segmentId == command.segmentId)
+        .firstOrNull;
+    if (segment == null) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Ruas jalan tidak ditemukan pada versi graf aktif.',
+      );
+    }
+
+    final stored = _StoredRoadReport(
+      reportId: _uuid.v4(),
+      graphVersion: graph.graphVersion,
+      segmentId: segment.segmentId,
+      segmentLabel: segment.label,
+      category: command.category,
+      direction: command.direction,
+      profile: command.profile,
+      observedAtUtc: command.observedAtUtc.toUtc(),
+      receivedAtUtc: now,
+      state: RoadReportState.pending,
+      version: 1,
+      note: noteClean?.isEmpty == true ? null : noteClean,
+      mode: command.mode,
+      reporterAccountId: _session.accountId!,
+    );
+    _roadReports
+        .putIfAbsent(command.mode, () => <_StoredRoadReport>[])
+        .insert(0, stored);
+
+    final view = _toRoadReportView(stored);
+    _roadCreateReceipts[receiptKey] = (payloadHash: payloadHash, data: view);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return view;
+  });
+
+  bool _hasRoadVerifyAuthority() {
+    if (_session.role == UserRole.koordinatorDesa && _session.areaId == null) {
+      return true;
+    }
+    if (_session.capabilities.contains('verify_road_report') &&
+        _session.areaId == null) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
+    VerifyRoadReportCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Verifikasi akses jalan hanya dapat dilakukan saat online.',
+      );
+    }
+    final reasonClean = command.reason.trim();
+    if (reasonClean.isEmpty || reasonClean.length > 240) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Alasan verifikasi wajib diisi (1–240 karakter).',
+      );
+    }
+    final sourceRefClean = command.sourceRef?.trim();
+    if (sourceRefClean != null && sourceRefClean.length > 120) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Sumber verifikasi maksimal 120 karakter.',
+      );
+    }
+    if (command.decision == RoadVerifyDecision.openReviewed &&
+        command.reviewDueUtc == null) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Batas waktu tinjau ulang wajib diisi saat membuka kembali ruas jalan.',
+      );
+    }
+    if (!_hasRoadVerifyAuthority()) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Hanya koordinator desa atau petugas dengan izin verifikasi jalan desa yang berwenang.',
+      );
+    }
+
+    final list = _roadReports[command.mode];
+    final idx = list?.indexWhere((r) => r.reportId == command.reportId) ?? -1;
+    if (list == null || idx < 0) {
+      throw AppFailure.notFound();
+    }
+    final report = list[idx];
+    if (report.reporterAccountId == _session.accountId) {
+      throw AppFailure.forbidden(
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        userMessage:
+            'Pelapor tidak diizinkan memverifikasi atau menyetujui laporannya sendiri.',
+      );
+    }
+
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'report_id': command.reportId,
+              'decision': command.decision.wireName,
+              'expected_version': command.expectedVersion,
+              'expected_routing_revision': command.expectedRoutingRevision,
+              'reason': reasonClean,
+              'review_due': command.reviewDueUtc?.toUtc().toIso8601String(),
+              'source_ref': sourceRefClean?.isEmpty == true
+                  ? null
+                  : sourceRefClean,
+            }),
+          ),
+        )
+        .toString();
+    final idemClean = command.idempotencyKey.trim();
+    final verifyReceiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:${command.reportId}:$idemClean';
+    final cached = _roadVerifyReceipts[verifyReceiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) {
+        return cached.data;
+      }
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key verifikasi sudah dipakai dengan keputusan berbeda.',
+      );
+    }
+
+    final graph = _roadGraphs[command.mode];
+    if (graph == null) {
+      throw AppFailure.notFound();
+    }
+    if (report.version != command.expectedVersion ||
+        report.state != RoadReportState.pending) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Versi laporan jalan telah berubah atau sudah diproses.',
+      );
+    }
+    if (graph.routingRevision != command.expectedRoutingRevision) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'ROUTING_REVISION_STALE',
+        userMessage:
+            'Revisi kondisi jalan telah berubah. Muat ulang antrean sebelum memverifikasi.',
+      );
+    }
+    if (command.decision != RoadVerifyDecision.rejected &&
+        report.graphVersion != graph.graphVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'GRAPH_VERSION_STALE',
+        userMessage:
+            'Laporan berasal dari versi peta koridor lama. Muat ulang ruas terbaru.',
+      );
+    }
+
+    final now = DateTime.now().toUtc();
+    final newVersion = report.version + 1;
+    report.version = newVersion;
+    report.verifyReason = reasonClean;
+    report.verifyDecision = command.decision;
+
+    if (command.decision == RoadVerifyDecision.rejected) {
+      report.state = RoadReportState.rejected;
+      final out = VerifyRoadReportResult(
+        reportId: report.reportId,
+        reportState: RoadReportState.rejected,
+        reportVersion: newVersion,
+        routingRevision: graph.routingRevision,
+        reason: reasonClean,
+        sourceRef: sourceRefClean,
+      );
+      _roadVerifyReceipts[verifyReceiptKey] = (
+        payloadHash: payloadHash,
+        data: out,
+      );
+      _lastServerContactUtc = now;
+      _emitAll();
+      return out;
+    }
+
+    final restrictionState = switch (command.decision) {
+      RoadVerifyDecision.closed => RoadRestrictionStatus.closed,
+      RoadVerifyDecision.limited => RoadRestrictionStatus.limited,
+      RoadVerifyDecision.unknown => RoadRestrictionStatus.unknown,
+      RoadVerifyDecision.openReviewed => RoadRestrictionStatus.openReviewed,
+      RoadVerifyDecision.rejected => throw StateError('Unreachable'),
+    };
+
+    report.state = RoadReportState.verified;
+    final newRevision = graph.routingRevision + 1;
+    final effectiveSource = (sourceRefClean == null || sourceRefClean.isEmpty)
+        ? graph.sourceRef
+        : sourceRefClean;
+    final updatedSegments = graph.segments
+        .map(
+          (s) => s.segmentId == report.segmentId
+              ? s.copyWith(
+                  status: () => restrictionState,
+                  reviewDueUtc: () => command.reviewDueUtc?.toUtc(),
+                  restrictionReason: () => reasonClean,
+                  sourceRef: effectiveSource,
+                )
+              : s,
+        )
+        .toList(growable: false);
+    _roadGraphs[command.mode] = graph.copyWith(
+      routingRevision: newRevision,
+      asOfUtc: now,
+      segments: updatedSegments,
+    );
+
+    _inbox.insert(
+      0,
+      InboxItemView(
+        id: 'road-restriction:${report.segmentId}:$newRevision',
+        kind: 'road_restriction',
+        title: 'Status akses jalan diperbarui',
+        body: '${report.segmentLabel}: $reasonClean',
+        createdAtUtc: now,
+        isRead: false,
+      ),
+    );
+
+    final out = VerifyRoadReportResult(
+      reportId: report.reportId,
+      reportState: RoadReportState.verified,
+      reportVersion: newVersion,
+      routingRevision: newRevision,
+      restrictionStatus: restrictionState,
+      reviewDueUtc: command.reviewDueUtc?.toUtc(),
+      reason: reasonClean,
+      sourceRef: effectiveSource,
+    );
+    _roadVerifyReceipts[verifyReceiptKey] = (
+      payloadHash: payloadHash,
+      data: out,
+    );
+    _lastServerContactUtc = now;
+    _emitAll();
+    return out;
   });
 
   @override
@@ -1686,7 +3773,231 @@ class FakeJagaRepository implements JagaRepository {
   });
 
   @override
+  bool get supportsHandovers => true;
+
+  List<HandoverRecordView> _visibleHandovers(AppMode mode) {
+    if (!_canReadPrivateScope ||
+        _session.role == UserRole.guest ||
+        _session.role == UserRole.warga) {
+      return const <HandoverRecordView>[];
+    }
+    return _handovers
+        .where((item) => item.mode == mode)
+        .toList(growable: false);
+  }
+
+  @override
+  Stream<List<HandoverRecordView>> watchHandovers(AppMode mode) => _seeded(
+    () => _visibleHandovers(mode),
+    _handoverChangesCtrl.stream.map((_) => _visibleHandovers(mode)),
+  );
+
+  @override
+  Future<AppResult<HandoverRecordView>> createHandover(
+    CreateHandoverCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.relawan,
+        UserRole.petugasPosko,
+        UserRole.koordinatorRt,
+        UserRole.koordinatorDesa,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message:
+            'Koneksi terputus. Catatan lokal tetap aman di perangkat sampai serah terima dikirim online.',
+      );
+    }
+    final idemClean = command.idempotencyKey.trim();
+    if (idemClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Idempotency-Key serah terima wajib diisi.',
+      );
+    }
+    final siteClean = command.siteOrAreaLabel.trim();
+    final roleClean = command.incomingRoleLabel.trim();
+    final noteClean = command.note?.trim();
+    if (siteClean.isEmpty || roleClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Lokasi dan peran penerima serah terima wajib diisi.',
+      );
+    }
+    if (command.kind == HandoverKind.lostDevice &&
+        (noteClean == null || noteClean.length < 5)) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage:
+            'Isi keterangan ringkas perangkat hilang sebelum mencatat pencabutan akses.',
+      );
+    }
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'action': 'create_handover',
+              'mode': command.mode.wireName,
+              'kind': command.kind.name,
+              'incoming_role': roleClean,
+              'site': siteClean,
+              'note': noteClean?.isEmpty == true ? null : noteClean,
+              'revoke': command.requiresDeviceRevoke,
+            }),
+          ),
+        )
+        .toString();
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:create:$idemClean';
+    final cached = _handoverReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) return cached.data;
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key serah terima sudah dipakai dengan isi berbeda.',
+      );
+    }
+
+    final outgoingLabel = switch (_session.role) {
+      UserRole.koordinatorDesa => 'Koordinator Desa',
+      UserRole.koordinatorRt => 'Koordinator RT',
+      UserRole.petugasPosko => 'Petugas Posko',
+      UserRole.relawan => 'Relawan Lapangan',
+      _ => 'Petugas Jaga',
+    };
+    final now = DateTime.now().toUtc();
+    final created = HandoverRecordView(
+      id: _uuid.v4(),
+      mode: command.mode,
+      kind: command.kind,
+      outgoingAccountId: _session.accountId ?? '',
+      outgoingActorLabel: outgoingLabel,
+      incomingRoleLabel: roleClean,
+      siteOrAreaLabel: siteClean,
+      outgoingPendingCount: command.outgoingPendingCount,
+      unresolvedCaseCount: command.unresolvedCaseCount,
+      requiresDeviceRevoke: command.requiresDeviceRevoke,
+      createdAtUtc: now,
+      status: HandoverStatus.waitingAck,
+      note: noteClean?.isEmpty == true ? null : noteClean,
+    );
+    _handovers.insert(0, created);
+    _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: created);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return created;
+  });
+
+  @override
+  Future<AppResult<HandoverRecordView>> acknowledgeHandover(
+    AckHandoverCommand command,
+  ) => guardIo(() async {
+    _assertCanMutateLocally(
+      allowedRoles: const <UserRole>{
+        UserRole.petugasPosko,
+        UserRole.koordinatorRt,
+        UserRole.koordinatorDesa,
+      },
+    );
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Konfirmasi serah terima memerlukan koneksi internet.',
+      );
+    }
+    final idemClean = command.idempotencyKey.trim();
+    if (idemClean.isEmpty) {
+      throw const AppFailure(
+        kind: AppFailureKind.validation,
+        code: 'INVALID_INPUT',
+        userMessage: 'Idempotency-Key konfirmasi serah terima wajib diisi.',
+      );
+    }
+    final payloadHash = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'action': 'ack_handover',
+              'mode': command.mode.wireName,
+              'handover_id': command.handoverId,
+            }),
+          ),
+        )
+        .toString();
+    final receiptKey =
+        '${_session.accountId ?? ''}:${command.mode.wireName}:ack:$idemClean';
+    final cached = _handoverReceipts[receiptKey];
+    if (cached != null) {
+      if (cached.payloadHash == payloadHash) return cached.data;
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'IDEMPOTENCY_KEY_REUSE',
+        userMessage:
+            'Idempotency-Key konfirmasi serah terima sudah dipakai untuk catatan lain.',
+      );
+    }
+
+    final idx = _handovers.indexWhere(
+      (h) => h.id == command.handoverId && h.mode == command.mode,
+    );
+    if (idx == -1) {
+      throw AppFailure.notFound();
+    }
+    final current = _handovers[idx];
+    if (current.outgoingAccountId == _session.accountId) {
+      throw AppFailure.forbidden(
+        code: 'SELF_HANDOVER_ACK_FORBIDDEN',
+        userMessage:
+            'Penerima serah terima harus petugas atau koordinator lain.',
+      );
+    }
+    if (current.status == HandoverStatus.acknowledged) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'HANDOVER_ALREADY_ACKNOWLEDGED',
+        userMessage: 'Serah terima ini sudah diterima petugas sebelumnya.',
+      );
+    }
+    final now = DateTime.now().toUtc();
+    final ackLabel = switch (_session.role) {
+      UserRole.koordinatorDesa => 'Koordinator Desa',
+      UserRole.koordinatorRt => 'Koordinator RT',
+      UserRole.petugasPosko => 'Petugas Posko',
+      _ => 'Petugas Penerima',
+    };
+    final updated = HandoverRecordView(
+      id: current.id,
+      mode: current.mode,
+      kind: current.kind,
+      outgoingAccountId: current.outgoingAccountId,
+      outgoingActorLabel: current.outgoingActorLabel,
+      incomingRoleLabel: current.incomingRoleLabel,
+      siteOrAreaLabel: current.siteOrAreaLabel,
+      outgoingPendingCount: current.outgoingPendingCount,
+      unresolvedCaseCount: current.unresolvedCaseCount,
+      requiresDeviceRevoke: current.requiresDeviceRevoke,
+      createdAtUtc: current.createdAtUtc,
+      status: HandoverStatus.acknowledged,
+      note: current.note,
+      acknowledgedAtUtc: now,
+      acknowledgedByLabel: ackLabel,
+    );
+    _handovers[idx] = updated;
+    _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: updated);
+    _lastServerContactUtc = now;
+    _emitAll();
+    return updated;
+  });
+
+  @override
   void dispose() {
+    _handoverChangesCtrl.close();
     _sessionCtrl.close();
     _volcanoesCtrl.close();
     _reportCtrl.close();
@@ -1694,12 +4005,15 @@ class FakeJagaRepository implements JagaRepository {
     _sitesCtrl.close();
     _cycleCtrl.close();
     _opCtrl.close();
+    _areasCtrl.close();
     _householdsCtrl.close();
     _residentsCtrl.close();
+    _accountsCtrl.close();
     _tasksCtrl.close();
     _requestsCtrl.close();
     _dashboardCtrl.close();
     _syncCtrl.close();
     _inboxCtrl.close();
+    _roadChangesCtrl.close();
   }
 }

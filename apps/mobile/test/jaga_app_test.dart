@@ -6,11 +6,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
+import 'package:jaga_mobile/core/errors/app_failure.dart';
 import 'package:jaga_mobile/core/errors/app_result.dart';
 import 'package:jaga_mobile/core/maps/location_service.dart';
 import 'package:jaga_mobile/core/maps/position_source.dart';
 import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
+import 'package:jaga_mobile/core/security/device_key_store.dart';
+import 'package:jaga_mobile/core/security/road_report_draft_store.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:jaga_mobile/features/reports/report_detail_screen.dart';
 import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
@@ -29,6 +32,7 @@ Widget _wrapApp(
       locationService: locationService,
       passwordChangeHandler: passwordChangeHandler,
       shareTextHandler: shareTextHandler,
+      roadDraftStore: RoadReportDraftStore(InMemorySecretStore()),
       skipSplash: true,
       enableOnlineMapTiles: onlineTiles,
     ),
@@ -55,13 +59,16 @@ class _StubPositionSource implements PositionSource {
     latitude: -7.58,
     longitude: 110.44,
     accuracyMeters: 25,
-    capturedAtUtc: DateTime.utc(2026, 12, 11, 1, 0),
+    capturedAtUtc: DateTime.now().toUtc(),
   );
 }
 
 class _WireCapturingRepository extends FakeJagaRepository {
   final List<AckCommand> capturedAcks = <AckCommand>[];
   final List<TaskOutcomeCommand> capturedOutcomes = <TaskOutcomeCommand>[];
+  final List<AdminCommand> capturedAdminCommands = <AdminCommand>[];
+  final List<WhereaboutsVerifyCommand> capturedWhereabouts =
+      <WhereaboutsVerifyCommand>[];
 
   @override
   Future<AppResult<EventLocalReceipt>> enqueueAcknowledgement(
@@ -77,6 +84,48 @@ class _WireCapturingRepository extends FakeJagaRepository {
   ) {
     capturedOutcomes.add(command);
     return super.enqueueTaskOutcome(command);
+  }
+
+  @override
+  Future<AppResult<EventLocalReceipt>> enqueueWhereaboutsVerification(
+    WhereaboutsVerifyCommand command,
+  ) {
+    capturedWhereabouts.add(command);
+    return super.enqueueWhereaboutsVerification(command);
+  }
+
+  @override
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) {
+    capturedAdminCommands.add(command);
+    return super.executeAdmin(command);
+  }
+}
+
+// Test-only transport: an effect can be committed before the client sees a
+// timeout. Its ledger stands in for the server, not production HTTP support.
+class _LostAdminResponseRepository extends FakeJagaRepository {
+  final commands = <AdminCommand>[];
+  final committed = <String, AdminResult>{};
+
+  @override
+  Future<AppResult<AdminResult>> executeAdmin(AdminCommand command) async {
+    commands.add(command);
+    final prior = committed[command.idempotencyKey];
+    if (prior != null) return AppSuccess<AdminResult>(prior);
+    if (committed.isNotEmpty) {
+      return AppError<AdminResult>(
+        AppFailure.conflict(
+          code: 'CYCLE_CLOSED',
+          userMessage: 'Siklus informasi sudah ditutup.',
+        ),
+      );
+    }
+    committed[command.idempotencyKey] = AdminResult(
+      resourceId: command.payload['cycle_id'] as String,
+      version: command.expectedVersion! + 1,
+      requestId: 'applied-${committed.length + 1}',
+    );
+    return AppError<AdminResult>(AppFailure.timeout());
   }
 }
 
@@ -214,6 +263,72 @@ class _TwoHouseholdTasksRepository extends FakeJagaRepository {
 }
 
 void main() {
+  group('Retry admin tutup siklus', () {
+    const cycle = CycleView(
+      id: 'cycle-a',
+      communityId: 'community',
+      mode: AppMode.operational,
+      reportVersionId: 'report-a',
+      status: 'OPEN',
+      snapshotHouseholdCount: 2,
+      confirmedHouseholdCount: 1,
+      version: 4,
+    );
+    late _LostAdminResponseRepository repo;
+    late AppController controller;
+
+    setUp(() {
+      repo = _LostAdminResponseRepository();
+      controller = AppController(repository: repo);
+      addTearDown(repo.dispose);
+      addTearDown(controller.dispose);
+    });
+
+    test(
+      'respons hilang setelah diterapkan tidak menggandakan efek saat retry',
+      () async {
+        expect(
+          await controller.closeCycle(cycle: cycle, reason: '  Selesai  '),
+          isNull,
+        );
+        expect(repo.committed, hasLength(1));
+        final retry = await controller.closeCycle(
+          cycle: cycle,
+          reason: 'Selesai',
+        );
+        expect(retry, same(repo.committed.values.single));
+        expect(repo.commands, hasLength(2));
+        expect(
+          repo.commands.map((command) => command.idempotencyKey).toSet(),
+          hasLength(1),
+        );
+        expect(repo.commands.first.payload['reason'], 'Selesai');
+        expect(retry?.version, 5);
+      },
+    );
+
+    test(
+      'alasan berbeda tidak memutar ulang hasil perintah sebelumnya',
+      () async {
+        expect(
+          await controller.closeCycle(cycle: cycle, reason: 'Alasan awal'),
+          isNull,
+        );
+        expect(
+          await controller.closeCycle(cycle: cycle, reason: 'Alasan lain'),
+          isNull,
+        );
+        expect(repo.commands, hasLength(2));
+        expect(
+          repo.commands.last.idempotencyKey,
+          isNot(repo.commands.first.idempotencyKey),
+        );
+        expect(repo.commands.last.payload['reason'], 'Alasan lain');
+        expect(repo.committed, hasLength(1));
+        expect(controller.lastError, 'Siklus informasi sudah ditutup.');
+      },
+    );
+  });
   testWidgets('konfirmasi siap setelah siklus yang cocok selesai dimuat', (
     tester,
   ) async {
@@ -980,9 +1095,26 @@ void main() {
 
         expect(find.textContaining('SIMULASI'), findsNothing);
         expect(find.textContaining('OP-01'), findsNothing);
-        expect(find.text('Ringkasan'), findsWidgets);
-        expect(find.text('7/12'), findsOneWidget);
-        await tester.scrollUntilVisible(find.text('Operasi Evakuasi'), 200);
+        expect(find.text('Ringkasan desa'), findsOneWidget);
+        final help = find.text('Perlu ditangani');
+        final info = find.text('Penerimaan informasi');
+        expect(
+          tester.getTopLeft(help).dy,
+          lessThan(tester.getTopLeft(info).dy),
+        );
+        expect(find.textContaining('7 dari 12 keluarga'), findsOneWidget);
+        expect(find.text('RT 01, Desa Tanjungreka'), findsNothing);
+        await tester.tap(find.text('Lihat bantuan'));
+        await tester.pumpAndSettle();
+        expect(find.text('Permintaan bantuan'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        final operation = find.text('Rincian operasi');
+        await tester.scrollUntilVisible(operation, 200);
+        await tester.pumpAndSettle();
+        await tester.tap(operation);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(find.text('Operasi Evakuasi'), 180);
         expect(find.text('Operasi Evakuasi'), findsOneWidget);
         expect(
           find.text('Referensi otoritas belum diverifikasi'),
@@ -990,7 +1122,10 @@ void main() {
         );
         expect(find.textContaining('Pemerintah Desa'), findsNothing);
         expect(find.text('Belum diketahui'), findsOneWidget);
-        expect(find.text('Pengunjung luar daftar'), findsOneWidget);
+        expect(
+          find.text('Jumlah pengunjung luar daftar belum tersedia.'),
+          findsOneWidget,
+        );
         expect(find.text('Aman'), findsNothing);
       },
     );
@@ -1493,6 +1628,422 @@ void main() {
     );
 
     testWidgets(
+      'WBS 2.11: Koordinator dashboard shows RT coverage, cycle management fails closed offline, and retries reuse idempotencyKey',
+      (tester) async {
+        final repo = _WireCapturingRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'koor_desa',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        final rtDetails = find.text('Rincian per RT');
+        await tester.scrollUntilVisible(rtDetails, 150);
+        await tester.pumpAndSettle();
+        await tester.tap(rtDetails);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('RT 01, Desa Tanjungreka'), findsOneWidget);
+        expect(find.textContaining('RT 02, Desa Tanjungreka'), findsOneWidget);
+        const manageKey = ValueKey('coordinator-manage-cycle');
+        final manage = find.byKey(manageKey);
+        final closeBtn = find.byKey(const ValueKey('cycle-close-button'));
+        expect(closeBtn, findsNothing);
+        await tester.scrollUntilVisible(manage, 150);
+        await tester.pumpAndSettle();
+        await tester.tap(manage);
+        await tester.pumpAndSettle();
+
+        // Online supersede succeeds via executeAdmin
+        final supersedeBtn = find.byKey(
+          const ValueKey('cycle-supersede-button'),
+        );
+        await tester.ensureVisible(supersedeBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(supersedeBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('coordinator-cycle-receipt')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('pembaruan ke-2'), findsOneWidget);
+
+        // Offline close cycle must fail closed and retain its idempotencyKey
+        repo.simulateOffline = true;
+        Future<void> confirmClose() async {
+          await tester.ensureVisible(closeBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(closeBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('cycle-close-confirm')));
+          await tester.pumpAndSettle();
+        }
+
+        await confirmClose();
+
+        expect(
+          find.byKey(const ValueKey('coordinator-cycle-error')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('online'), findsWidgets);
+
+        // Retry same logical close command once online -> MUST reuse exact key
+        repo.simulateOffline = false;
+        await confirmClose();
+        expect(
+          find.byKey(const ValueKey('coordinator-cycle-receipt')),
+          findsOneWidget,
+        );
+
+        // A new close call after success must generate a fresh key.
+        await confirmClose();
+
+        final closeCommands = repo.capturedAdminCommands
+            .where((c) => c.action == 'CLOSE_CYCLE')
+            .toList();
+        expect(closeCommands, hasLength(3));
+        expect(
+          closeCommands[1].idempotencyKey,
+          closeCommands[0].idempotencyKey,
+        );
+        expect(
+          closeCommands[2].idempotencyKey,
+          isNot(closeCommands[1].idempotencyKey),
+        );
+      },
+    );
+
+    testWidgets(
+      'WBS 2.14: Koordinator roster preserves UNASSESSED filter and enforces priority override reason',
+      (tester) async {
+        final repo = FakeJagaRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'koor_desa',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Warga'));
+        await tester.pumpAndSettle();
+
+        // UNASSESSED stays distinct and filterable directly in horizontal pill row
+        expect(find.byKey(const ValueKey('roster-filter-row')), findsOneWidget);
+        final unassessedChip = find.byKey(
+          const ValueKey('roster-filter-unassessed'),
+        );
+        await tester.ensureVisible(unassessedChip);
+        await tester.pumpAndSettle();
+        await tester.tap(unassessedChip);
+        await tester.pumpAndSettle();
+        expect(tester.widget<ChoiceChip>(unassessedChip).selected, isTrue);
+        expect(find.text('Profil belum dinilai'), findsWidgets);
+
+        // Compact RT dropdown filters by area cleanly without a modal drawer
+        final areaDropdown = find.byKey(const ValueKey('roster-area-dropdown'));
+        expect(areaDropdown, findsOneWidget);
+        await tester.tap(areaDropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('RT 01, Desa Tanjungreka').last);
+        await tester.pumpAndSettle();
+        await tester.tap(areaDropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Semua RT').last);
+        await tester.pumpAndSettle();
+
+        final allChip = find.byKey(const ValueKey('roster-filter-all'));
+        await tester.ensureVisible(allChip);
+        await tester.pumpAndSettle();
+        await tester.tap(allChip);
+        await tester.pumpAndSettle();
+
+        final rosterScroll = find.byType(Scrollable).first;
+        final rosterSearch = find.byKey(const ValueKey('roster-search-field'));
+        await tester.scrollUntilVisible(
+          rosterSearch,
+          -200,
+          scrollable: rosterScroll,
+        );
+        await tester.ensureVisible(rosterSearch);
+        await tester.pumpAndSettle();
+        await tester.enterText(rosterSearch, 'Budi');
+        await tester.pumpAndSettle();
+
+        const budiId = '10000000-0000-4000-8000-000000000601';
+        final manageBtn = find.byKey(const ValueKey('roster-manage-$budiId'));
+        await tester.scrollUntilVisible(
+          manageBtn,
+          200,
+          scrollable: rosterScroll,
+        );
+        await tester.ensureVisible(manageBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(manageBtn);
+        await tester.pumpAndSettle();
+
+        // Override without reason must be blocked
+        final overrideSwitch = find.byKey(
+          const ValueKey('roster-override-switch'),
+        );
+        await tester.ensureVisible(overrideSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(overrideSwitch);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(const ValueKey('roster-manage-submit'));
+        await tester.ensureVisible(submitBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('roster-modal-error')),
+          findsOneWidget,
+        );
+
+        // Supply explicit reason and save online
+        final reasonField = find.byKey(
+          const ValueKey('roster-override-reason-field'),
+        );
+        await tester.ensureVisible(reasonField);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          reasonField,
+          'Keluarga melaporkan butuh kendaraan jemput segera',
+        );
+        await tester.ensureVisible(submitBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('coordinator-roster-receipt')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Budi'), findsWidgets);
+      },
+    );
+
+    testWidgets(
+      'WBS 2.15: Operation authority gate rejects empty ref and rapid check-in/checkout records per person',
+      (tester) async {
+        final repo = _WireCapturingRepository();
+        addTearDown(repo.dispose);
+
+        await tester.pumpWidget(_wrapApp(repo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Masuk'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('login-account-field')),
+          'koor_desa',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('login-password-field')),
+          'simulasi-jaga-2026',
+        );
+        await tester.tap(find.byKey(const ValueKey('login-submit-button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Operasi'));
+        await tester.pumpAndSettle();
+
+        // Fixture operation must never fabricate government authority claims
+        expect(
+          find.textContaining('Referensi otoritas belum diverifikasi'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Pemerintah Desa'), findsNothing);
+        expect(find.textContaining('OP-01'), findsNothing);
+
+        // Opening operation without authority_ref must fail closed
+        final openOpBtn = find.byKey(const ValueKey('operation-open-button'));
+        await tester.ensureVisible(openOpBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(openOpBtn);
+        await tester.pumpAndSettle();
+
+        final submitOpBtn = find.byKey(
+          const ValueKey('operation-authority-submit'),
+        );
+        await tester.ensureVisible(submitOpBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitOpBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('operation-modal-error')),
+          findsOneWidget,
+        );
+
+        // Provide authority ref and source, then submit
+        await tester.enterText(
+          find.byKey(const ValueKey('operation-authority-ref-field')),
+          'BPBD-SK-2026-04',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('operation-authority-source-field')),
+          'BPBD Sleman',
+        );
+        await tester.ensureVisible(submitOpBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitOpBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('coordinator-operation-receipt')),
+          findsOneWidget,
+        );
+
+        // Individual rapid check-in & checkout via JAGA2 outbox
+        final opScroll = find.byType(Scrollable).first;
+        final searchField = find.byKey(
+          const ValueKey('operation-checkin-search'),
+        );
+        await tester.scrollUntilVisible(searchField, 200, scrollable: opScroll);
+        await tester.ensureVisible(searchField);
+        await tester.pumpAndSettle();
+        await tester.enterText(searchField, 'Budi');
+        await tester.pumpAndSettle();
+
+        const budiId = '10000000-0000-4000-8000-000000000601';
+        final shelterBtn = find.byKey(
+          const ValueKey('op-verify-shelter-$budiId'),
+        );
+        final assemblyBtn = find.byKey(
+          const ValueKey('op-verify-assembly-$budiId'),
+        );
+        await tester.scrollUntilVisible(shelterBtn, 200, scrollable: opScroll);
+        await tester.ensureVisible(shelterBtn);
+        await tester.pumpAndSettle();
+
+        // Default selected site is shelter (Posko 301), so Titik kumpul is disabled
+        expect(tester.widget<OutlinedButton>(assemblyBtn).onPressed, isNull);
+        expect(tester.widget<OutlinedButton>(shelterBtn).onPressed, isNotNull);
+
+        await tester.tap(shelterBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('operation-checkin-receipt')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('operation-checkin-receipt')),
+            matching: find.textContaining('tersimpan di HP'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('SIMULASI'), findsNothing);
+        expect(repo.capturedWhereabouts.last.methodCode, 'officer_physical');
+        expect(repo.capturedWhereabouts.last.verifiedKind, 'VERIFIED_SHELTER');
+
+        final sync1 = await repo.syncNow();
+        await tester.pumpAndSettle();
+        expect(sync1.dataOrNull?.pushedRejected, 0);
+        expect(sync1.dataOrNull?.pushedAccepted, 1);
+
+        // Select assembly site (302) -> Titik kumpul enabled, Check-in Posko disabled
+        const assemblySiteId = '10000000-0000-4000-8000-000000000302';
+        final assemblyChip = find.byKey(
+          const ValueKey('op-site-$assemblySiteId'),
+        );
+        await tester.scrollUntilVisible(
+          assemblyChip,
+          -200,
+          scrollable: opScroll,
+        );
+        await tester.ensureVisible(assemblyChip);
+        await tester.pumpAndSettle();
+        await tester.tap(assemblyChip);
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(assemblyBtn, 200, scrollable: opScroll);
+        await tester.ensureVisible(assemblyBtn);
+        await tester.pumpAndSettle();
+        expect(tester.widget<OutlinedButton>(shelterBtn).onPressed, isNull);
+        expect(tester.widget<OutlinedButton>(assemblyBtn).onPressed, isNotNull);
+
+        await tester.tap(assemblyBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('operation-checkin-receipt')),
+            matching: find.textContaining('Titik kumpul'),
+          ),
+          findsOneWidget,
+        );
+        expect(repo.capturedWhereabouts.last.methodCode, 'officer_physical');
+        expect(repo.capturedWhereabouts.last.verifiedKind, 'VERIFIED_ASSEMBLY');
+        expect(repo.capturedWhereabouts.last.siteId, assemblySiteId);
+
+        final sync2 = await repo.syncNow();
+        await tester.pumpAndSettle();
+        expect(sync2.dataOrNull?.pushedRejected, 0);
+        expect(sync2.dataOrNull?.pushedAccepted, 1);
+
+        final checkoutBtn = find.byKey(
+          const ValueKey('op-verify-departed-$budiId'),
+        );
+        await tester.ensureVisible(checkoutBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(checkoutBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('operation-checkin-receipt')),
+            matching: find.textContaining('Checkout / Berangkat'),
+          ),
+          findsOneWidget,
+        );
+        expect(repo.capturedWhereabouts.last.methodCode, 'officer_physical');
+        expect(repo.capturedWhereabouts.last.verifiedKind, 'VERIFIED_DEPARTED');
+
+        final sync3 = await repo.syncNow();
+        expect(sync3.dataOrNull?.pushedRejected, 0);
+        expect(sync3.dataOrNull?.pushedAccepted, 1);
+
+        // Controller boundary rejects mismatched SiteKind before enqueueing
+        final controller = AppController(repository: repo);
+        addTearDown(controller.dispose);
+        await tester.pumpAndSettle();
+        final budi = controller.scopedResidents.firstWhere(
+          (r) => r.id == budiId,
+        );
+        final mismatchReceipt = await controller.verifyResidentWhereabouts(
+          resident: budi,
+          verifiedKind: 'VERIFIED_ASSEMBLY',
+          siteId: '10000000-0000-4000-8000-000000000301',
+        );
+        expect(mismatchReceipt, isNull);
+        expect(controller.lastError, isNotNull);
+        expect(repo.capturedWhereabouts.length, 3);
+      },
+    );
+
+    testWidgets(
       'Fixture provenance never claims government authority or verified field site',
       (tester) async {
         expect(
@@ -1529,6 +2080,9 @@ void main() {
         await tester.tap(find.text('Akses Publik'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+
+        await tester.dragFrom(const Offset(100, 120), const Offset(0, -300));
         await tester.pumpAndSettle();
 
         expect(
