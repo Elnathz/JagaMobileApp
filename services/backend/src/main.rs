@@ -19,6 +19,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer().json())
         .init();
 
+    let migrate_only = std::env::args().any(|a| a == "--migrate-only")
+        || matches!(
+            std::env::var("MIGRATE_ONLY").ok().as_deref(),
+            Some("1" | "true" | "TRUE")
+        );
+    let auto_migrate = !matches!(
+        std::env::var("AUTO_MIGRATE").ok().as_deref(),
+        Some("0" | "false" | "FALSE")
+    );
+
+    if migrate_only {
+        let migration_url = std::env::var("MIGRATION_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .map_err(|_| "MIGRATION_DATABASE_URL or DATABASE_URL must be set for --migrate-only")?;
+        let db = PgPoolOptions::new()
+            .max_connections(2)
+            .min_connections(0)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&migration_url)
+            .await?;
+        sqlx::migrate!("./migrations").run(&db).await?;
+        tracing::info!("database migrations applied (--migrate-only)");
+        return Ok(());
+    }
+
     let cfg = Config::from_env()?;
 
     let db = PgPoolOptions::new()
@@ -28,7 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&cfg.database_url)
         .await?;
 
-    sqlx::migrate!("./migrations").run(&db).await?;
+    if auto_migrate {
+        sqlx::migrate!("./migrations").run(&db).await?;
+    }
 
     let state = AppState::from_config(db.clone(), &cfg);
     state.ensure_server_trust_key().await?;
