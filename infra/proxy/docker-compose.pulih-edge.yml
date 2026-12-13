@@ -9,6 +9,8 @@
 
 services:
   api:
+    environment:
+      TRUSTED_PROXY_IP: ${JAGA_TRUSTED_PROXY_IP:?Set JAGA_TRUSTED_PROXY_IP to the current Pulih Caddy address}
     networks:
       jaga_internal: {}
       pulih_edge:

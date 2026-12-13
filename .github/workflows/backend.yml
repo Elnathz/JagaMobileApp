@@ -76,7 +76,9 @@ jobs:
 
       - name: Test deployment preflight
         working-directory: .
-        run: bash scripts/test_preflight.sh
+        run: |
+          bash scripts/test_preflight.sh
+          bash scripts/test_proxy_networks.sh
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

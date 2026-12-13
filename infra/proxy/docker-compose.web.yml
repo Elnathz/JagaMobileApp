@@ -1,0 +1,40 @@
+name: jaga-web
+services:
+  web:
+    image: nginx@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606
+    user: "101:101"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: "0.15"
+    mem_limit: 64m
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=8m"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    volumes:
+      - ../../web:/usr/share/nginx/html:ro
+      - ./web.nginx.conf:/etc/nginx/nginx.conf:ro
+      - type: bind
+        source: ../../downloads
+        target: /downloads
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      pulih_edge:
+        aliases: [jaga-web]
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+networks:
+  pulih_edge:
+    external: true
+    name: pulih_edge

@@ -72,6 +72,18 @@ jaga_load_release() {
         jaga_die "invalid fixture host port"
 
     compose=(docker compose --project-name jaga-fixture --env-file "$release" -f infra/docker-compose.prod.yml)
+    case "${JAGA_HTTPS_EXPOSURE:-0}" in
+        0) ;;
+        1)
+            JAGA_TRUSTED_PROXY_IP="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{if eq $name "pulih_edge"}}{{$config.IPAddress}}{{end}}{{end}}' pulih-caddy-1)" ||
+                jaga_die "cannot inspect Pulih Caddy proxy address"
+            [[ "$JAGA_TRUSTED_PROXY_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+                jaga_die "Pulih Caddy has no IPv4 address on pulih_edge"
+            export JAGA_TRUSTED_PROXY_IP
+            compose+=(-f infra/proxy/docker-compose.pulih-edge.yml)
+            ;;
+        *) jaga_die "JAGA_HTTPS_EXPOSURE must be 0 or 1" ;;
+    esac
     "${compose[@]}" config --quiet || jaga_die "private fixture Compose configuration is invalid"
 }
 
@@ -161,6 +173,41 @@ jaga_verify_db_settings() {
         jaga_die "fixture DB image or settings changed; use the separate database upgrade procedure"
 }
 
+jaga_check_api_networks() {
+    local mode="$1" networks="$2" name found_internal=0 found_edge=0
+    while IFS= read -r name; do
+        case "$name" in
+            jaga-fixture_jaga_internal) found_internal=1 ;;
+            jaga-fixture_jaga_egress) ;;
+            pulih_edge)
+                [[ "$mode" == public || "$mode" == public-ready ]] || jaga_die "fixture API is attached to the Pulih edge"
+                found_edge=1
+                ;;
+            '') ;;
+            *) jaga_die "fixture API is attached to an unexpected network" ;;
+        esac
+    done <<< "$networks"
+    (( found_internal )) || jaga_die "fixture API is missing its internal network"
+    if [[ "$mode" == public-ready ]]; then
+        (( found_edge )) || jaga_die "public fixture API is missing the Pulih edge"
+    fi
+}
+
+jaga_verify_public_edge() {
+    [[ "${JAGA_HTTPS_EXPOSURE:-0}" == 1 ]] || return 0
+    local api_id networks aliases proxy_ip
+    api_id="$("${compose[@]}" ps -q api)" || jaga_die "cannot resolve fixture API"
+    [[ -n "$api_id" ]] || jaga_die "public fixture API is not running"
+    networks="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$api_id")"
+    jaga_check_api_networks public-ready "$networks"
+    aliases="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{if eq $name "pulih_edge"}}{{range $config.Aliases}}{{println .}}{{end}}{{end}}{{end}}' "$api_id")" ||
+        jaga_die "cannot inspect fixture API aliases"
+    grep -Fxq jaga-api <<< "$aliases" || jaga_die "fixture API is missing its proxy alias"
+    proxy_ip="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{if eq $name "pulih_edge"}}{{$config.IPAddress}}{{end}}{{end}}' pulih-caddy-1)" ||
+        jaga_die "cannot recheck Pulih Caddy proxy address"
+    [[ "$proxy_ip" == "$JAGA_TRUSTED_PROXY_IP" ]] || jaga_die "Pulih Caddy address changed during deployment"
+}
+
 jaga_verify_resources() {
     local db_id api_id listeners bindings name owner networks volumes resources resource
     db_id="$("${compose[@]}" ps -a -q db)" || jaga_die "cannot resolve fixture database"
@@ -172,6 +219,8 @@ jaga_verify_resources() {
             --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$db_id")"
         [[ "$name" == jaga-fixture_postgres_data ]] ||
             jaga_die "existing fixture database mount differs from the approved volume"
+        networks="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$db_id")"
+        [[ "$networks" == jaga-fixture_jaga_internal ]] || jaga_die "fixture DB must use only its internal network"
     fi
     api_id="$("${compose[@]}" ps -q api)" || jaga_die "cannot resolve fixture API"
     listeners="$(ss -H -ltn "sport = :$JAGA_HOST_PORT")" || jaga_die "could not check fixture port"
@@ -181,7 +230,11 @@ jaga_verify_resources() {
         [[ "$bindings" == "127.0.0.1:$JAGA_HOST_PORT" ]] ||
             jaga_die "existing fixture API binding differs from the release"
         networks="$(docker inspect --type container --format '{{range $name, $config := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$api_id")"
-        [[ "$networks" != *pulih_edge* ]] || jaga_die "fixture API is attached to the Pulih edge"
+        if [[ "${JAGA_HTTPS_EXPOSURE:-0}" == 1 ]]; then
+            jaga_check_api_networks public "$networks"
+        else
+            jaga_check_api_networks private "$networks"
+        fi
     fi
     if [[ -n "$listeners" ]]; then
         [[ -n "$api_id" ]] || jaga_die "fixture host port is already in use"
