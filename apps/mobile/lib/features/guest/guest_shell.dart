@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
@@ -90,13 +91,90 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
   int _filter = 0;
   static const _filters = ['Terdekat', 'Relevan', 'Terbaru'];
 
+  static int _alertRank(String? raw) {
+    final lower = (raw ?? '').toLowerCase();
+    if (lower.contains('awas') || lower.contains('level iv')) return 4;
+    if (lower.contains('siaga') || lower.contains('level iii')) return 3;
+    if (lower.contains('waspada') || lower.contains('level ii')) return 2;
+    if (lower.contains('normal') || lower.contains('level i')) return 1;
+    return 0;
+  }
+
+  (VolcanoView?, ReportVersionView?) _pickForFilter(
+    List<VolcanoView> volcanoes,
+    List<ReportVersionView> reports,
+    ReportVersionView? fallbackReport,
+  ) {
+    ReportVersionView? reportForVolcano(VolcanoView v) {
+      for (final r in reports) {
+        if (r.volcanoId == v.id) return r;
+      }
+      return null;
+    }
+
+    if (_filter == 0 && volcanoes.isNotEmpty) {
+      final sorted = List<VolcanoView>.of(volcanoes)
+        ..sort((a, b) {
+          if (a.distanceKm != null && b.distanceKm != null) {
+            return a.distanceKm!.compareTo(b.distanceKm!);
+          }
+          if (a.distanceKm != null) return -1;
+          if (b.distanceKm != null) return 1;
+          return a.name.compareTo(b.name);
+        });
+      final nearest = sorted.first;
+      return (nearest, reportForVolcano(nearest) ?? fallbackReport);
+    }
+
+    if (_filter == 1 && (reports.isNotEmpty || volcanoes.isNotEmpty)) {
+      if (reports.isNotEmpty) {
+        final sortedReports = List<ReportVersionView>.of(reports)
+          ..sort(
+            (a, b) => _alertRank(b.levelRaw).compareTo(_alertRank(a.levelRaw)),
+          );
+        final top = sortedReports.first;
+        final match = volcanoes.where((v) => v.id == top.volcanoId).firstOrNull;
+        return (match, top);
+      }
+      final sorted = List<VolcanoView>.of(volcanoes)
+        ..sort(
+          (a, b) => _alertRank(
+            b.latestLevelRaw,
+          ).compareTo(_alertRank(a.latestLevelRaw)),
+        );
+      return (sorted.first, fallbackReport);
+    }
+
+    if (_filter == 2 && reports.isNotEmpty) {
+      final sortedReports = List<ReportVersionView>.of(reports)
+        ..sort((a, b) {
+          final aTime = a.fetchedAtUtc;
+          final bTime = b.fetchedAtUtc;
+          if (aTime != null && bTime != null) return bTime.compareTo(aTime);
+          if (bTime != null) return 1;
+          if (aTime != null) return -1;
+          return b.versionSeq.compareTo(a.versionSeq);
+        });
+      final newest = sortedReports.first;
+      final match = volcanoes
+          .where((v) => v.id == newest.volcanoId)
+          .firstOrNull;
+      return (match, newest);
+    }
+
+    return (volcanoes.isNotEmpty ? volcanoes.first : null, fallbackReport);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final report = widget.controller.latestReport;
     final volcanoes = widget.controller.publicVolcanoes;
-    final primaryVolcano = volcanoes.isNotEmpty ? volcanoes.first : null;
+    final (primaryVolcano, report) = _pickForFilter(
+      volcanoes,
+      widget.controller.currentReports,
+      widget.controller.latestReport,
+    );
 
     return SafeArea(
       bottom: false,

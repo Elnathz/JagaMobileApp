@@ -1194,7 +1194,7 @@ class _CoordinatorRosterTabState extends State<_CoordinatorRosterTab> {
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            person.ageBand ?? 'Usia belum dicatat',
+                            displayAgeBandLabel(person.ageBand),
                             style: tt.bodySmall,
                           ),
                         ],

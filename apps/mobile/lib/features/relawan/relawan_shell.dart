@@ -722,7 +722,7 @@ class _ShelterRapidCheckInTabState extends State<_ShelterRapidCheckInTab> {
                                               style: tt.titleMedium,
                                             ),
                                             Text(
-                                              '${person.ageBand ?? "Usia belum dicatat"}, ${person.areaLabel}',
+                                              '${displayAgeBandLabel(person.ageBand)}, ${person.areaLabel}',
                                               style: tt.bodySmall,
                                             ),
                                             const SizedBox(height: 2),

@@ -338,7 +338,7 @@ Future<void> showHouseholdDetailSheet(
                                 ),
                               ),
                               Text(
-                                person.ageBand ?? 'Usia belum dicatat',
+                                displayAgeBandLabel(person.ageBand),
                                 style: tt.bodySmall,
                               ),
                             ],

@@ -291,6 +291,11 @@ class ProfileScreen extends StatelessWidget {
       animation: controller,
       builder: (context, _) {
         final session = controller.session;
+        final displayAccountTitle =
+            session.role == UserRole.warga &&
+                controller.scopedResidents.isNotEmpty
+            ? 'Warga · ${controller.scopedResidents.first.displayName}'
+            : controller.roleDisplayName;
         final isStaff =
             controller.session.role == UserRole.relawan ||
             controller.session.role == UserRole.petugasPosko ||
@@ -355,10 +360,7 @@ class ProfileScreen extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                controller.roleDisplayName,
-                                style: tt.titleLarge,
-                              ),
+                              Text(displayAccountTitle, style: tt.titleLarge),
                               const SizedBox(height: 2),
                               Text(
                                 controller.scopeSummary,

@@ -30,19 +30,23 @@ class _GuidesScreenState extends State<GuidesScreen> {
 
   bool _matchesFilter(GuideItemView guide) {
     if (_filter == _GuideCategoryFilter.all) return true;
-    final text = '${guide.title} ${guide.summary}'.toLowerCase();
+    final text = '${guide.title} ${guide.summary} ${guide.body}'.toLowerCase();
     return switch (_filter) {
       _GuideCategoryFilter.all => true,
       _GuideCategoryFilter.prep =>
         text.contains('tas siaga') ||
             text.contains('persiapan') ||
-            text.contains('sebelum'),
+            text.contains('sebelum') ||
+            text.contains('kesiapsiagaan'),
       _GuideCategoryFilter.ash =>
-        text.contains('abu') || text.contains('kesehatan'),
+        text.contains('abu') ||
+            text.contains('kesehatan') ||
+            text.contains('masker'),
       _GuideCategoryFilter.evacuation =>
         text.contains('evakuasi') ||
             text.contains('lansia') ||
-            text.contains('posko'),
+            text.contains('posko') ||
+            text.contains('jalur'),
     };
   }
 
@@ -231,54 +235,76 @@ class _GuidesScreenState extends State<GuidesScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          for (final guide
-              in (filteredGuides.isEmpty ? guides : filteredGuides))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: InkWell(
-                onTap: () => _openGuideDetail(context, guide),
-                borderRadius: BorderRadius.circular(20),
-                child: JagaSectionCard(
-                  padding: const EdgeInsets.all(16),
-                  radius: 20,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: c.brandTint,
-                          borderRadius: BorderRadius.circular(14),
+          if (filteredGuides.isEmpty)
+            JagaSectionCard(
+              padding: const EdgeInsets.all(16),
+              radius: 20,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Belum ada panduan pada kategori ini.',
+                    style: tt.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: () =>
+                        setState(() => _filter = _GuideCategoryFilter.all),
+                    child: const Text('Tampilkan semua panduan'),
+                  ),
+                ],
+              ),
+            )
+          else
+            for (final guide in filteredGuides)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: InkWell(
+                  onTap: () => _openGuideDetail(context, guide),
+                  borderRadius: BorderRadius.circular(20),
+                  child: JagaSectionCard(
+                    padding: const EdgeInsets.all(16),
+                    radius: 20,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: c.brandTint,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Icon(_guideIcon(guide), color: c.primary),
                         ),
-                        child: Icon(_guideIcon(guide), color: c.primary),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _guideCategoryLabel(guide),
-                              style: tt.labelSmall?.copyWith(color: c.primary),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(guide.title, style: tt.titleMedium),
-                            const SizedBox(height: 4),
-                            Text(
-                              guide.summary,
-                              style: tt.bodySmall?.copyWith(height: 1.4),
-                            ),
-                          ],
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _guideCategoryLabel(guide),
+                                style: tt.labelSmall?.copyWith(
+                                  color: c.primary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(guide.title, style: tt.titleMedium),
+                              const SizedBox(height: 4),
+                              Text(
+                                guide.summary,
+                                style: tt.bodySmall?.copyWith(height: 1.4),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Icon(Icons.chevron_right, color: c.textMuted),
-                    ],
+                        const SizedBox(width: 8),
+                        Icon(Icons.chevron_right, color: c.textMuted),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
           const SizedBox(height: 6),
           JagaSectionCard(
             padding: const EdgeInsets.all(16),

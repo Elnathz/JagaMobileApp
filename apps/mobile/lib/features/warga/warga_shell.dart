@@ -624,7 +624,7 @@ class _WargaHomeTab extends StatelessWidget {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.menu_book_outlined, color: c.primary),
-                  title: const Text('Panduan Kesiapsiagaan'),
+                  title: const Text('Panduan Keselamatan & Kesiapsiagaan'),
                   subtitle: const Text(
                     'Checklist tas siaga, hujan abu, dan evakuasi keluarga',
                   ),
@@ -825,6 +825,11 @@ class _FamilyTab extends StatelessWidget {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     var isAddNew = initialMember == null;
+    var selectedTargetMember =
+        initialMember ??
+        (controller.scopedResidents.isNotEmpty
+            ? controller.scopedResidents.first
+            : null);
     final nameCtrl = TextEditingController(
       text: initialMember?.displayName ?? '',
     );
@@ -895,10 +900,35 @@ class _FamilyTab extends StatelessWidget {
                               selected: !isAddNew,
                               onSelected: (_) => setModalState(() {
                                 isAddNew = false;
-                                nameCtrl.text = controller
-                                    .scopedResidents
-                                    .first
-                                    .displayName;
+                                selectedTargetMember ??=
+                                    controller.scopedResidents.first;
+                                nameCtrl.text =
+                                    selectedTargetMember!.displayName;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (!isAddNew &&
+                        initialMember == null &&
+                        controller.scopedResidents.isNotEmpty) ...[
+                      Text(
+                        'Pilih anggota yang ingin diubah namanya',
+                        style: tt.labelLarge,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final member in controller.scopedResidents)
+                            ChoiceChip(
+                              label: Text(member.displayName),
+                              selected: selectedTargetMember?.id == member.id,
+                              onSelected: (_) => setModalState(() {
+                                selectedTargetMember = member;
+                                nameCtrl.text = member.displayName;
                               }),
                             ),
                         ],
@@ -968,10 +998,7 @@ class _FamilyTab extends StatelessWidget {
                         key: const ValueKey('family-name-submit'),
                         onPressed: () async {
                           final targetMember = !isAddNew
-                              ? (initialMember ??
-                                    (controller.scopedResidents.isNotEmpty
-                                        ? controller.scopedResidents.first
-                                        : null))
+                              ? (initialMember ?? selectedTargetMember)
                               : null;
                           final ok = await controller.submitFamilyNameChange(
                             residentId: targetMember?.id,
@@ -1096,8 +1123,7 @@ class _FamilyTab extends StatelessWidget {
                               children: [
                                 Text(member.displayName, style: tt.titleMedium),
                                 Text(
-                                  member.ageBand ??
-                                      'Kelompok usia belum dicatat',
+                                  displayAgeBandLabel(member.ageBand),
                                   style: tt.bodySmall,
                                 ),
                               ],
@@ -1159,7 +1185,7 @@ class _FamilyTab extends StatelessWidget {
                       ),
                       if (req.ageBand != null)
                         Text(
-                          'Kelompok usia: ${req.ageBand}',
+                          'Kelompok usia: ${displayAgeBandLabel(req.ageBand)}',
                           style: tt.bodySmall,
                         ),
                       if (req.reason != null)

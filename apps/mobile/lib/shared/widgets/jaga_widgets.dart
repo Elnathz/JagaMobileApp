@@ -1048,6 +1048,21 @@ class JagaInboxHeaderButton extends StatelessWidget {
   }
 }
 
+/// Terjemahkan kode kelompok usia backend menjadi bahasa Indonesia awam.
+String displayAgeBandLabel(String? raw) {
+  final value = (raw ?? '').trim();
+  if (value.isEmpty) return 'Usia belum dicatat';
+  return switch (value.toUpperCase()) {
+    'INFANT' => 'Bayi / balita (0-5 thn)',
+    'CHILD' || '0-17' => 'Anak (6-17 thn)',
+    'ADULT' || '18-59' => 'Dewasa (18-59 thn)',
+    'ELDERLY' || '60+' => 'Lansia (60+ thn)',
+    'PREGNANT' => 'Ibu hamil',
+    'DISABILITY' => 'Penyandang disabilitas',
+    _ => value,
+  };
+}
+
 /// Ringkasan "Gunung Terdekat" dan "Kondisi Gunung" untuk Beranda Warga & Tamu.
 class JagaVolcanoConditionSection extends StatefulWidget {
   const JagaVolcanoConditionSection({

@@ -226,7 +226,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
 
   void _zoomBy(double delta) {
     final camera = _mapController.camera;
-    final nextZoom = (camera.zoom + delta).clamp(8.0, 17.0);
+    final nextZoom = (camera.zoom + delta).clamp(4.0, 17.0);
     _mapController.move(camera.center, nextZoom);
   }
 
@@ -810,9 +810,32 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                 }
                 if (index < volcanoes.length) {
                   final volcano = volcanoes[index];
+                  final distLine = _transientDistanceLine(
+                    volcano.latitude,
+                    volcano.longitude,
+                  );
                   return JagaSectionCard(
                     padding: const EdgeInsets.all(16),
-                    child: Text(volcano.name, style: tt.titleMedium),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(volcano.name, style: tt.titleMedium),
+                        if (volcano.latestLevelRaw != null) ...[
+                          const SizedBox(height: 4),
+                          Text(volcano.latestLevelRaw!, style: tt.bodySmall),
+                        ],
+                        if (volcano.distanceKm != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Jarak ${volcano.distanceKm!.toStringAsFixed(1)} km',
+                            style: tt.bodySmall,
+                          ),
+                        ] else if (distLine != null) ...[
+                          const SizedBox(height: 4),
+                          Text(distLine, style: tt.bodySmall),
+                        ],
+                      ],
+                    ),
                   );
                 }
                 final site = sites[index - volcanoes.length];
@@ -874,7 +897,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                             flags:
                                 InteractiveFlag.all & ~InteractiveFlag.rotate,
                           ),
-                          minZoom: 8.0,
+                          minZoom: 4.0,
                           maxZoom: 17.0,
                           backgroundColor: c.surfaceSecondary,
                         ),
