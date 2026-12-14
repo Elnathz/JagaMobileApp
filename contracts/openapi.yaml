@@ -3517,6 +3517,10 @@ components:
         scope_epoch:
           type: integer
           format: int64
+        capabilities:
+          type: array
+          items:
+            type: string
     BootstrapCountsDto:
       type: object
       required: [open_help_requests, unread_inbox_items, open_reviews]
