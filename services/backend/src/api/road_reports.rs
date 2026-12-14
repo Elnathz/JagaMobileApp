@@ -3,6 +3,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use image::{codecs::jpeg::JpegEncoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
@@ -23,6 +25,7 @@ const VALID_REPORT_CATEGORIES: &[&str] = &["CLOSED", "PARTIAL", "HAZARD", "OTHER
 const VALID_DIRECTIONS: &[&str] = &["ONE_WAY", "TWO_WAY"];
 const VALID_VERIFY_DECISIONS: &[&str] =
     &["CLOSED", "LIMITED", "UNKNOWN", "OPEN_REVIEWED", "REJECTED"];
+const MAX_ROAD_PHOTO_BYTES: usize = 150 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRoadReportRequest {
@@ -36,6 +39,59 @@ pub struct CreateRoadReportRequest {
     pub profile: Option<String>,
     pub observed_at: String,
     pub note: Option<String>,
+    pub photo_base64: Option<String>,
+}
+
+fn sanitize_road_photo(encoded: &str) -> Result<Vec<u8>, AppError> {
+    let bad_photo = || AppError::InvalidInput("Pilih foto JPEG yang lebih kecil.".into());
+    if encoded.len() > MAX_ROAD_PHOTO_BYTES.div_ceil(3) * 4 {
+        return Err(bad_photo());
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| bad_photo())?;
+    if bytes.len() > MAX_ROAD_PHOTO_BYTES || !bytes.starts_with(&[0xff, 0xd8]) {
+        return Err(bad_photo());
+    }
+    let read_jpeg = || ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg);
+    let (width, height) = read_jpeg().into_dimensions().map_err(|_| bad_photo())?;
+    if width == 0 || height == 0 || width > 1280 || height > 1280 {
+        return Err(bad_photo());
+    }
+    let pixels = read_jpeg().decode().map_err(|_| bad_photo())?.to_rgb8();
+    let mut output = Vec::new();
+    JpegEncoder::new_with_quality(&mut output, 65)
+        .encode_image(&pixels)
+        .map_err(|_| bad_photo())?;
+    if output.len() > MAX_ROAD_PHOTO_BYTES {
+        return Err(bad_photo());
+    }
+    Ok(output)
+}
+
+pub async fn get_road_report_photo(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(report_id): Path<Uuid>,
+    Query(query): Query<ListRoadReportsQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<serde_json::Value>>), AppError> {
+    let mode = parse_mode(query.mode.as_deref())?;
+    let photo: Vec<u8> = sqlx::query_scalar(
+        "SELECT r.photo_jpeg FROM road_reports r JOIN routing_graphs g ON g.id = r.graph_id
+         JOIN road_segments s ON s.id = r.segment_id
+         JOIN road_nodes n1 ON n1.id = s.from_node_id JOIN road_nodes n2 ON n2.id = s.to_node_id
+         LEFT JOIN sites a ON a.id = n1.site_id LEFT JOIN sites b ON b.id = n2.site_id
+         WHERE r.id = $1 AND r.community_id = $2 AND r.mode = $3 AND g.published
+           AND (n1.site_id IS NULL OR a.public_visible) AND (n2.site_id IS NULL OR b.public_visible)
+           AND r.graph_version = g.graph_version AND r.state <> 'REJECTED' AND r.photo_jpeg IS NOT NULL",
+    ).bind(report_id).bind(member.community_id).bind(mode).fetch_optional(&state.db).await?
+        .ok_or(AppError::NotFound)?;
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            serde_json::json!({"photo_base64": STANDARD.encode(photo)}),
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +115,80 @@ pub struct ListRoadReportsQuery {
     pub state: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CorroborateRoadReportRequest {
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoadReportCorroboration {
+    pub corroboration_count: i64,
+}
+
+pub async fn corroborate_road_report(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(report_id): Path<Uuid>,
+    Json(req): Json<CorroborateRoadReportRequest>,
+) -> Result<(StatusCode, Json<ApiEnvelope<RoadReportCorroboration>>), AppError> {
+    let mode = parse_mode(req.mode.as_deref())?;
+    let mut tx = state.db.begin().await?;
+    let report: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT r.reporter_account_id, r.state FROM road_reports r
+         JOIN routing_graphs g ON g.id = r.graph_id
+         WHERE r.id = $1 AND r.community_id = $2 AND r.mode = $3 AND g.published
+           AND r.graph_version = g.graph_version FOR UPDATE OF r",
+    )
+    .bind(report_id)
+    .bind(member.community_id)
+    .bind(mode)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((author, report_state)) = report else {
+        return Err(AppError::NotFound);
+    };
+    if author == member.account_id {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Pelapor tidak bisa menguatkan laporannya sendiri.".to_string(),
+        ));
+    }
+    if report_state != "PENDING" {
+        let replay: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM road_report_corroborations WHERE report_id = $1 AND account_id = $2)")
+            .bind(report_id).bind(member.account_id).fetch_one(&mut *tx).await?;
+        if !replay {
+            return Err(AppError::Conflict(
+                "ROAD_REPORT_ALREADY_REVIEWED",
+                "Petugas sudah meninjau laporan ini.".to_string(),
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO road_report_corroborations (report_id, account_id) VALUES ($1, $2)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(report_id)
+    .bind(member.account_id)
+    .execute(&mut *tx)
+    .await?;
+    let corroboration_count =
+        sqlx::query_scalar("SELECT COUNT(*) FROM road_report_corroborations WHERE report_id = $1")
+            .bind(report_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            RoadReportCorroboration {
+                corroboration_count,
+            },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -217,7 +347,7 @@ fn compute_create_report_hash(
     req: &CreateRoadReportRequest,
     note_clean: Option<&str>,
 ) -> [u8; 32] {
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "category": req.category,
         "direction": req.direction,
         "graph_version": req.graph_version,
@@ -226,9 +356,11 @@ fn compute_create_report_hash(
         "observed_at": req.observed_at.trim(),
         "profile": req.profile,
         "segment_id": req.segment_id,
-    })
-    .to_string();
-    canonical_hash_sha256(payload.as_bytes())
+    });
+    if let Some(photo) = &req.photo_base64 {
+        payload["photo_base64"] = serde_json::Value::String(photo.clone());
+    }
+    canonical_hash_sha256(payload.to_string().as_bytes())
 }
 
 fn compute_verify_hash(
@@ -321,6 +453,14 @@ pub async fn create_road_report(
     }
 
     let req_hash = compute_create_report_hash(mode, &req, note_clean.as_deref());
+    let photo_jpeg = match req.photo_base64.clone() {
+        Some(encoded) => Some(
+            tokio::task::spawn_blocking(move || sanitize_road_photo(&encoded))
+                .await
+                .map_err(|_| AppError::InvalidInput("Foto belum dapat diproses.".into()))??,
+        ),
+        None => None,
+    };
 
     let mut tx = state.db.begin().await?;
 
@@ -396,9 +536,9 @@ pub async fn create_road_report(
         INSERT INTO road_reports (
             id, community_id, graph_id, mode, graph_version, segment_id,
             reporter_account_id, reporter_membership_id, idempotency_key, request_hash,
-            category, direction, profile, observed_at, state, version, note
+            category, direction, profile, observed_at, state, version, note, photo_jpeg
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING', 1, $15)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING', 1, $15, $16)
         RETURNING id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
                   direction, profile, observed_at, received_at, state, version, note,
                   verify_idempotency_key, verify_request_hash, verify_response_snapshot
@@ -419,6 +559,7 @@ pub async fn create_road_report(
     .bind(&req.profile)
     .bind(observed_at)
     .bind(&note_clean)
+    .bind(photo_jpeg)
     .fetch_one(&mut *tx)
     .await;
 

@@ -347,7 +347,7 @@ class ProfileScreen extends StatelessWidget {
                     Row(
                       children: [
                         JagaInitialAvatar(
-                          name: controller.roleDisplayName,
+                          name: controller.profileDisplayName,
                           size: 46,
                         ),
                         const SizedBox(width: 14),
@@ -356,7 +356,7 @@ class ProfileScreen extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                controller.roleDisplayName,
+                                controller.profileDisplayName,
                                 style: tt.titleLarge,
                               ),
                               const SizedBox(height: 2),
@@ -470,15 +470,19 @@ class ProfileScreen extends StatelessWidget {
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 12),
-                    SegmentedButton<LocalNotificationPermission>(
+                    Wrap(
                       key: const ValueKey('notification-permission-selector'),
-                      segments: [
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
                         for (final p in LocalNotificationPermission.values)
-                          ButtonSegment(value: p, label: Text(p.label)),
+                          ChoiceChip(
+                            label: Text(p.label),
+                            selected: controller.notificationPermission == p,
+                            onSelected: (_) =>
+                                controller.setNotificationPermission(p),
+                          ),
                       ],
-                      selected: {controller.notificationPermission},
-                      onSelectionChanged: (set) =>
-                          controller.setNotificationPermission(set.first),
                     ),
                     if (controller.notificationPermission ==
                         LocalNotificationPermission.denied) ...[
@@ -568,25 +572,23 @@ class ProfileScreen extends StatelessWidget {
                   children: [
                     Text('Tampilan', style: tt.titleMedium),
                     const SizedBox(height: 12),
-                    SegmentedButton<ThemeMode>(
+                    Wrap(
                       key: const ValueKey('theme-mode-selector'),
-                      segments: const [
-                        ButtonSegment(
-                          value: ThemeMode.light,
-                          label: Text('Terang'),
-                        ),
-                        ButtonSegment(
-                          value: ThemeMode.dark,
-                          label: Text('Gelap'),
-                        ),
-                        ButtonSegment(
-                          value: ThemeMode.system,
-                          label: Text('Sistem'),
-                        ),
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final entry in const [
+                          (ThemeMode.light, 'Terang'),
+                          (ThemeMode.dark, 'Gelap'),
+                          (ThemeMode.system, 'Sistem'),
+                        ])
+                          ChoiceChip(
+                            label: Text(entry.$2),
+                            selected: controller.themeMode == entry.$1,
+                            onSelected: (_) =>
+                                controller.setThemeMode(entry.$1),
+                          ),
                       ],
-                      selected: {controller.themeMode},
-                      onSelectionChanged: (set) =>
-                          controller.setThemeMode(set.first),
                     ),
                     const SizedBox(height: 14),
                     SwitchListTile.adaptive(

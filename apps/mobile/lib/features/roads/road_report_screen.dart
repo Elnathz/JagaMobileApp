@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_map/flutter_map.dart';
@@ -19,8 +20,8 @@ String roadReportStateLabel(
 }) {
   if (isLocalDraft) return 'Draf tersimpan di HP';
   return switch (state) {
-    RoadReportState.pending => 'Menunggu tinjauan',
-    RoadReportState.verified => 'Sudah diverifikasi',
+    RoadReportState.pending => 'Belum diverifikasi',
+    RoadReportState.verified => 'Sudah ditinjau petugas',
     RoadReportState.rejected => 'Ditolak',
   };
 }
@@ -416,7 +417,7 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                       border: Border.all(color: c.borderHairline),
                     ),
                     child: Text(
-                      'Pelaporan dan verifikasi akses jalan server belum terhubung pada mode online ini.',
+                      'Laporan jalan belum bisa dikirim atau diperiksa saat ini.',
                       style: tt.bodyMedium,
                     ),
                   ),
@@ -627,6 +628,123 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                     const SizedBox(height: 10),
                   ],
                 ],
+                if (graph != null && graph.observations.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  Text('Laporan di sekitar sini', style: tt.titleLarge),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Data diambil ${formatUtcTimestamp(graph.asOfUtc)}',
+                    style: tt.bodySmall,
+                  ),
+                  for (final observation in graph.observations) ...[
+                    const SizedBox(height: 8),
+                    JagaSectionCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            graph.segments
+                                    .where(
+                                      (s) =>
+                                          s.segmentId == observation.segmentId,
+                                    )
+                                    .firstOrNull
+                                    ?.label ??
+                                'Ruas jalan setempat',
+                            style: tt.titleMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Dilaporkan: ${observation.category.label} · ${formatUtcTimestamp(observation.observedAtUtc)}',
+                          ),
+                          const SizedBox(height: 6),
+                          JagaStatusDot(
+                            label:
+                                observation.state == RoadReportState.pending &&
+                                    observation.corroborationCount >= 3
+                                ? 'Dikonfirmasi ${observation.corroborationCount} warga · menunggu tinjauan petugas'
+                                : roadReportStateLabel(observation.state),
+                            color: observation.state == RoadReportState.verified
+                                ? c.infoText
+                                : c.warningText,
+                          ),
+                          if (observation.hasPhoto &&
+                              controller.isAuthenticated &&
+                              !controller.isPrivateScopeLocked)
+                            TextButton.icon(
+                              onPressed: () async {
+                                final photo = await controller
+                                    .fetchRoadObservationPhoto(
+                                      observation.reportId,
+                                    );
+                                if (!context.mounted) return;
+                                if (photo == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Foto belum bisa dibuka. Coba lagi saat terhubung.',
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                await showDialog<void>(
+                                  context: context,
+                                  builder: (dialogContext) => AlertDialog(
+                                    title: const Text('Foto kondisi jalan'),
+                                    content: Image.memory(
+                                      photo,
+                                      semanticLabel:
+                                          'Foto yang dikirim pelapor jalan',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.pop(dialogContext),
+                                        child: const Text('Tutup'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.photo_outlined),
+                              label: const Text('Lihat foto'),
+                            ),
+                          if (controller.canCorroborateRoadObservation &&
+                              observation.state == RoadReportState.pending &&
+                              !reports.any(
+                                (report) =>
+                                    report.reportId == observation.reportId &&
+                                    report.isOwnReport,
+                              ))
+                            TextButton(
+                              key: ValueKey(
+                                'road-corroborate-${observation.reportId}',
+                              ),
+                              onPressed: () async {
+                                final accepted = await controller
+                                    .corroborateRoadObservation(
+                                      observation.reportId,
+                                    );
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      accepted
+                                          ? 'Pengamatan kamu sudah tercatat.'
+                                          : 'Pengamatan belum bisa dicatat. Coba lagi jika laporan masih menunggu tinjauan.',
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: const Text('Saya juga melihat'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
                 if (controller.isAuthenticated &&
                     !controller.isPrivateScopeLocked) ...[
                   const SizedBox(height: 20),
@@ -700,7 +818,6 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                             controller.supportsRoadReports &&
                             graph != null,
                         isBusy: controller.isBusy,
-                        photoPath: controller.roadReportPhotoPath(rep.reportId),
                         onShare: () {
                           final statusText = roadReportStateLabel(
                             rep.state,
@@ -782,6 +899,7 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
   final TextEditingController _noteCtrl = TextEditingController();
   final ImagePicker _picker = ImagePicker();
   String? _attachedPhotoPath;
+  bool _readingPhoto = false;
   String? _formError;
 
   @override
@@ -998,7 +1116,7 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                       try {
                         final file = await _picker.pickImage(
                           source: ImageSource.camera,
-                          imageQuality: 75,
+                          imageQuality: 65,
                           maxWidth: 1280,
                         );
                         if (file != null && mounted) {
@@ -1022,7 +1140,7 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                       try {
                         final file = await _picker.pickImage(
                           source: ImageSource.gallery,
-                          imageQuality: 75,
+                          imageQuality: 65,
                           maxWidth: 1280,
                         );
                         if (file != null && mounted) {
@@ -1079,12 +1197,45 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                 width: double.infinity,
                 child: ElevatedButton(
                   key: const ValueKey('road-form-submit'),
-                  onPressed: controller.isBusy
+                  onPressed: controller.isBusy || _readingPhoto
                       ? null
                       : () async {
                           final observed = DateTime.now().toUtc().subtract(
                             Duration(minutes: _minutesAgo),
                           );
+                          String? photoBase64;
+                          final photoPath = _attachedPhotoPath;
+                          if (photoPath != null) {
+                            setState(() => _readingPhoto = true);
+                            try {
+                              final photo = File(photoPath);
+                              if (await photo.length() > 150 * 1024) {
+                                if (mounted) {
+                                  setState(
+                                    () => _formError =
+                                        'Foto terlalu besar. Pilih foto yang lebih kecil.',
+                                  );
+                                }
+                                return;
+                              }
+                              photoBase64 = base64Encode(
+                                await photo.readAsBytes(),
+                              );
+                            } on FileSystemException {
+                              if (mounted) {
+                                setState(
+                                  () => _formError =
+                                      'Foto tidak bisa dibuka. Pilih kembali fotonya.',
+                                );
+                              }
+                              return;
+                            } finally {
+                              if (mounted) {
+                                setState(() => _readingPhoto = false);
+                              }
+                            }
+                          }
+                          if (!context.mounted) return;
                           final created = await controller.submitRoadReport(
                             segment: _selectedSegment,
                             category: _category,
@@ -1092,15 +1243,10 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                             direction: _direction,
                             profile: _profile,
                             note: _noteCtrl.text,
+                            photoBase64: photoBase64,
                           );
                           if (!context.mounted) return;
                           if (created != null) {
-                            if (_attachedPhotoPath != null) {
-                              controller.attachRoadReportPhoto(
-                                created.reportId,
-                                _attachedPhotoPath!,
-                              );
-                            }
                             Navigator.of(context).pop((
                               submittedOnline: true,
                               message:
@@ -1113,7 +1259,7 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                             Navigator.of(context).pop((
                               submittedOnline: false,
                               message:
-                                  'Koneksi terputus. Draf tersimpan di HP dengan ID yang sama untuk dikirim ulang saat online.',
+                                  'Draf tersimpan di HP. Laporan bisa dikirim saat tersambung kembali.',
                             ));
                             return;
                           }

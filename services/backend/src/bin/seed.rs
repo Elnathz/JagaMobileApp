@@ -208,20 +208,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Lina Marlina",
         ];
 
+        const SEED_AGE_BANDS: [&str; 24] = [
+            "ADULT",   // 1  Bayu Pratama
+            "ADULT",   // 2  Siti Aminah
+            "ELDERLY", // 3  Budi Santoso
+            "ELDERLY", // 4  Dewi Lestari
+            "ADULT",   // 5  Agus Salim
+            "CHILD",   // 6  Rina Wijaya
+            "ADULT",   // 7  Dimas Saputra
+            "INFANT",  // 8  Nisa Rahmawati
+            "ADULT",   // 9  Fajar Nugroho
+            "ADULT",   // 10 Wulan Sari
+            "ELDERLY", // 11 Hadi Wijaya
+            "ADULT",   // 12 Ratna Kusuma (UNASSESSED)
+            "ELDERLY", // 13 Teguh Santoso
+            "ADULT",   // 14 Fitri Handayani
+            "CHILD",   // 15 Rizki Ramadhan
+            "ADULT",   // 16 Intan Permata
+            "ADULT",   // 17 Yoga Pratama
+            "INFANT",  // 18 Nanda Putri
+            "ADULT",   // 19 Bima Putra
+            "ELDERLY", // 20 Ayu Lestari
+            "ADULT",   // 21 Ari Wibowo
+            "CHILD",   // 22 Maya Puspita
+            "ADULT",   // 23 Raka Mahendra
+            "ADULT",   // 24 Lina Marlina (UNASSESSED)
+        ];
+
         for j in 1..=2usize {
             let r_idx = (i - 1) * 2 + j;
             let r_id = fixture_uuid("0200", r_idx)?;
             res_ids.push((r_id, hh_id, area_id));
-            let age_band = if r_idx % 4 == 0 { "ELDERLY" } else { "ADULT" };
+            let age_band = SEED_AGE_BANDS[r_idx - 1];
             let resident_name = SEED_RESIDENT_NAMES[r_idx - 1];
+            let is_assessed = r_idx != 12 && r_idx != 24;
             sqlx::query(
-                "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active, assessed_source) VALUES ($1, $2, $3, $4, $5, TRUE, 'synthetic_fixture') ON CONFLICT (id) DO NOTHING",
+                r#"
+                INSERT INTO residents (
+                    id, community_id, household_id, display_name, age_band, active,
+                    assessed_at, assessed_source
+                )
+                VALUES ($1, $2, $3, $4, $5, TRUE, CASE WHEN $6 THEN NOW() ELSE NULL END, 'synthetic_fixture')
+                ON CONFLICT (id) DO NOTHING
+                "#,
             )
             .bind(r_id)
             .bind(community_id)
             .bind(hh_id)
             .bind(resident_name)
             .bind(age_band)
+            .bind(is_assessed)
             .execute(&mut *tx)
             .await?;
         }
@@ -308,17 +344,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 6. Sites Posko A & Posko B
     for (s_id, kind, label, cap) in [
-        (site_a_id, "SHELTER", "Posko A (Simulasi)", 50i32),
-        (site_b_id, "ASSEMBLY", "Titik Kumpul B (Simulasi)", 40i32),
+        (site_a_id, "SHELTER", "Posko Balai Desa Tanjungreka", 50i32),
+        (site_b_id, "ASSEMBLY", "Titik Kumpul RT 01", 40i32),
     ] {
+        let (lat, lon) = if kind == "SHELTER" {
+            (-7.616_f64, 110.421_f64)
+        } else {
+            (-7.610_f64, 110.420_f64)
+        };
         sqlx::query(
-            "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source) VALUES ($1, $2, $3, $4, 'open', $5, TRUE, 'synthetic_fixture') ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO sites (id, community_id, kind, label, state, capacity, public_visible, source, latitude, longitude, coords_verified) VALUES ($1, $2, $3, $4, 'open', $5, TRUE, 'Pemetaan Desa Tanjungreka', $6, $7, TRUE) ON CONFLICT (id) DO NOTHING",
         )
         .bind(s_id)
         .bind(community_id)
         .bind(kind)
         .bind(label)
         .bind(cap)
+        .bind(lat)
+        .bind(lon)
         .execute(&mut *tx)
         .await?;
     }
@@ -419,15 +462,103 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .execute(&mut *tx)
     .await?;
 
-    // 8. 2 needs & 3 tasks
-    for (idx, need_code) in ["mobility_support", "transport"].iter().enumerate() {
+    // 8. Priority rule set, functional needs, and full priority assessment coverage
+    // across all 5 states (URGENT_REVIEW, ASSISTANCE_PRIORITY, FOLLOW_UP, ROUTINE, UNASSESSED)
+    let rule_set_id: Uuid = sqlx::query_scalar(
+        r#"
+        WITH ins AS (
+            INSERT INTO priority_rule_sets (
+                id, community_id, rule_version, status, effective_at, approved_by, rules
+            )
+            VALUES (
+                $1, $2, 'jaga-synthetic-v1', 'synthetic_demo', NOW(), 'synthetic_fixture', $3
+            )
+            ON CONFLICT (rule_version) DO NOTHING
+            RETURNING id
+        )
+        SELECT id FROM ins
+        UNION ALL
+        SELECT id FROM priority_rule_sets WHERE rule_version = 'jaga-synthetic-v1'
+        LIMIT 1
+        "#,
+    )
+    .bind(fixture_uuid("0850", 1)?)
+    .bind(community_id)
+    .bind(serde_json::json!({
+        "kind": "deterministic_functional_needs",
+        "urgent_review_codes": ["unaccompanied_child", "health_worker_support", "medication_continuity"],
+        "assistance_priority_codes": ["mobility_support", "assistive_device", "escort", "transport", "pregnancy_support", "communication_access"],
+        "unknown_profile_band": "UNASSESSED"
+    }))
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // (resident_index_1based, need_code, state)
+    let seeded_needs: &[(usize, &str, &str)] = &[
+        (1, "mobility_support", "verified"),
+        (2, "pregnancy_support", "verified"),
+        (3, "health_worker_support", "verified"),
+        (3, "transport", "verified"),
+        (4, "medication_continuity", "verified"),
+        (6, "other_functional", "reported"),
+        (8, "escort", "verified"),
+        (9, "mobility_support", "unknown"),
+        (11, "assistive_device", "verified"),
+        (13, "medication_continuity", "verified"),
+        (15, "unaccompanied_child", "verified"),
+        (16, "communication_access", "verified"),
+        (17, "transport", "unknown"),
+        (18, "other_functional", "reported"),
+        (20, "transport", "verified"),
+        (22, "escort", "unknown"),
+    ];
+
+    for (idx, (r_idx, need_code, state)) in seeded_needs.iter().enumerate() {
         sqlx::query(
-            "INSERT INTO resident_needs (id, community_id, resident_id, need_code, source_method, state, observed_at) VALUES ($1, $2, $3, $4, 'staff_observed', 'verified', NOW()) ON CONFLICT (id) DO NOTHING",
+            r#"
+            INSERT INTO resident_needs (
+                id, community_id, resident_id, need_code, source_method, state, observed_at
+            )
+            VALUES ($1, $2, $3, $4, 'staff_observed', $5, NOW())
+            ON CONFLICT (id) DO NOTHING
+            "#,
         )
         .bind(fixture_uuid("0800", idx + 1)?)
         .bind(community_id)
-        .bind(res_ids[idx].0)
-        .bind(need_code)
+        .bind(res_ids[*r_idx - 1].0)
+        .bind(*need_code)
+        .bind(*state)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for (idx, (r_id, _, _)) in res_ids.iter().enumerate() {
+        let r_idx = idx + 1;
+        let is_assessed = r_idx != 12 && r_idx != 24;
+        let active_needs: Vec<(String, String)> = seeded_needs
+            .iter()
+            .filter(|(n_idx, _, _)| *n_idx == r_idx)
+            .map(|(_, code, state)| ((*code).to_string(), (*state).to_string()))
+            .collect();
+        let (band, reasons) =
+            jaga_backend::api::roster::compute_deterministic_priority(is_assessed, &active_needs);
+        sqlx::query(
+            r#"
+            INSERT INTO priority_assessments (
+                id, community_id, resident_id, rule_set_id, band, reason_codes,
+                computed_band, is_override, assessor_id, source, assessed_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $5, FALSE, $7, 'synthetic_fixture', NOW())
+            ON CONFLICT (id) DO NOTHING
+            "#,
+        )
+        .bind(fixture_uuid("0860", r_idx)?)
+        .bind(community_id)
+        .bind(r_id)
+        .bind(rule_set_id)
+        .bind(band)
+        .bind(&reasons)
+        .bind(coord_acc)
         .execute(&mut *tx)
         .await?;
     }

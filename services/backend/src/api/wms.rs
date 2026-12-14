@@ -9,12 +9,18 @@ use axum::{
     extract::{Query, State},
     http::{header, HeaderValue, StatusCode},
     response::Response,
+    Json,
 };
 use reqwest::redirect::Policy as RedirectPolicy;
-use serde::Deserialize;
-use tokio::sync::RwLock;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, RwLock};
 
-use crate::{app_state::AppState, error::AppError};
+use crate::{
+    api::envelope::{wrap_response, ApiEnvelope},
+    app_state::AppState,
+    config::MagmaMode,
+    error::AppError,
+};
 
 pub const DEFAULT_PVMBG_WMS_URL: &str =
     "https://vsi.esdm.go.id/data/api/public/geohazard/map-layer/wms";
@@ -23,6 +29,86 @@ const WMS_CACHE_MAX_ENTRIES: usize = 512;
 const WMS_HTTP_TIMEOUT_SECONDS: u64 = 10;
 const WMS_MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const PVMBG_POINT_URL: &str = "https://vsi.esdm.go.id/data/api/public/geohazard/my-location";
+
+#[derive(Deserialize)]
+pub struct VolcanicHazardPoint {
+    lat: f64,
+    lng: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct VolcanicArea {
+    namobj: Option<String>,
+    remark: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct VolcanicHazardLocation {
+    provinsi: Option<String>,
+    kab_kota: Option<String>,
+    volcano: Option<VolcanicArea>,
+}
+
+#[derive(Deserialize)]
+struct UpstreamHazardLocation {
+    success: bool,
+    data: Option<VolcanicHazardLocation>,
+}
+
+pub async fn check_volcanic_hazard_point(
+    State(state): State<AppState>,
+    Json(point): Json<VolcanicHazardPoint>,
+) -> Result<Json<ApiEnvelope<VolcanicHazardLocation>>, AppError> {
+    if !(-90.0..=90.0).contains(&point.lat) || !(-180.0..=180.0).contains(&point.lng) {
+        return Err(AppError::InvalidInput(
+            "Pilih titik yang tersedia di peta.".into(),
+        ));
+    }
+    let unavailable = || {
+        AppError::ServiceUnavailable("Pemeriksaan kawasan dari PVMBG sedang tidak tersedia.".into())
+    };
+    if state.magma_mode != MagmaMode::Live {
+        return Err(unavailable());
+    }
+    {
+        let mut last = state.wms_proxy.last_point_request.lock().await;
+        let now = Instant::now();
+        if last.is_some_and(|previous| now.duration_since(previous) < Duration::from_millis(250)) {
+            return Err(AppError::RateLimited {
+                retry_after_secs: 1,
+            });
+        }
+        *last = Some(now);
+    }
+    let mut result = state
+        .wms_proxy
+        .http
+        .get(PVMBG_POINT_URL)
+        .query(&[("lat", point.lat), ("lng", point.lng)])
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
+    if !result.status().is_success() {
+        return Err(unavailable());
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = result.chunk().await.map_err(|_| unavailable())? {
+        if raw.len() + chunk.len() > 64 * 1024 {
+            return Err(unavailable());
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    let data: UpstreamHazardLocation = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
+    if !data.success {
+        return Err(unavailable());
+    }
+    Ok(Json(wrap_response(
+        data.data.ok_or_else(unavailable)?,
+        state.magma_mode,
+        None,
+    )))
+}
 
 /// Official PVMBG GeoServer workspace layers documented in `docs/MAGMA_MAPPING.md`
 /// and the official Postman collection (`pmbgi`, `stakeholder_pvmbg`).
@@ -47,6 +133,7 @@ pub struct WmsProxyState {
     pub http: reqwest::Client,
     pub upstream_url: String,
     cache: Arc<RwLock<HashMap<String, CachedWmsBytes>>>,
+    last_point_request: Arc<Mutex<Option<Instant>>>,
 }
 
 impl WmsProxyState {
@@ -61,6 +148,7 @@ impl WmsProxyState {
             http,
             upstream_url,
             cache: Arc::new(RwLock::new(HashMap::new())),
+            last_point_request: Arc::new(Mutex::new(None)),
         }
     }
 

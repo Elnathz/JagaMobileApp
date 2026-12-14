@@ -5,6 +5,7 @@ use axum::{
     http::{header::AUTHORIZATION, Method, Request, StatusCode},
     Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use http_body_util::BodyExt;
 use jaga_backend::{
     app_state::AppState, auth::password::hash_password_sync, build_router, config::MagmaMode,
@@ -440,13 +441,22 @@ async fn t35_t40_vertical_slice_route_report_verify_reroute_no_route_and_sse_inb
 
     // 4. Resident submits road report on seg_ab -> 201 PENDING (idempotent replay 200, mismatch 409)
     let rep_key = Uuid::new_v4();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::RgbImage::from_pixel(
+            10,
+            10,
+            image::Rgb([64, 128, 192]),
+        ))
+        .unwrap();
     let rep_payload = json!({
         "mode": "operational",
         "graph_version": 1,
         "segment_id": fix.op_seg_ab,
         "category": "CLOSED",
         "observed_at": "2026-12-11T07:05:00Z",
-        "note": "Jembatan tertutup material simulasi"
+        "note": "Jembatan tertutup material simulasi",
+        "photo_base64": STANDARD.encode(jpeg)
     });
     let (st, rep_created) = send_req(
         &app,
@@ -457,6 +467,65 @@ async fn t35_t40_vertical_slice_route_report_verify_reroute_no_route_and_sse_inb
         Some(rep_payload.clone()),
     )
     .await;
+    let report_id_for_public = rep_created["data"]["report_id"].as_str().unwrap();
+    let public_roads = "/api/v1/public/roads?community=komunitas-contoh&mode=operational";
+    let (_, public) = send_req(&app, Method::GET, public_roads, None, None, None).await;
+    let observation = &public["data"]["observations"][0];
+    assert_eq!(observation["report_id"], report_id_for_public);
+    assert_eq!(observation["state"], "PENDING");
+    assert!(observation.get("note").is_none());
+    assert!(observation.get("reporter_account_id").is_none());
+    assert_eq!(observation["has_photo"], true);
+    let photo_path = format!("/api/v1/road-reports/{report_id_for_public}/photo?mode=operational");
+    let (status, _) = send_req(&app, Method::GET, &photo_path, None, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, photo) = send_req(
+        &app,
+        Method::GET,
+        &photo_path,
+        Some(&fix.vol_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(STANDARD
+        .decode(photo["data"]["photo_base64"].as_str().unwrap())
+        .unwrap()
+        .starts_with(&[0xff, 0xd8]));
+
+    let corroboration_path = format!("/api/v1/road-reports/{report_id_for_public}/corroborate");
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &corroboration_path,
+        Some(&fix.resident_token),
+        None,
+        Some(json!({"mode": "operational"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for (token, expected) in [
+        (&fix.vol_token, 1),
+        (&fix.vol_token, 1),
+        (&fix.coord_token, 2),
+        (&fix.rt_coord_token, 3),
+    ] {
+        let (status, result) = send_req(
+            &app,
+            Method::POST,
+            &corroboration_path,
+            Some(token),
+            None,
+            Some(json!({"mode": "operational"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["data"]["corroboration_count"], expected);
+    }
+    let (_, public) = send_req(&app, Method::GET, public_roads, None, None, None).await;
+    assert_eq!(public["data"]["observations"][0]["corroboration_count"], 3);
+    assert_eq!(public["data"]["observations"][0]["state"], "PENDING");
     assert_eq!(st, StatusCode::CREATED, "create report: {rep_created}");
     assert_eq!(rep_created["data"]["state"], "PENDING");
     let report_id = rep_created["data"]["report_id"]

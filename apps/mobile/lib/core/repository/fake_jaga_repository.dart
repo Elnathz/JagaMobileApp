@@ -474,6 +474,7 @@ class FakeJagaRepository implements JagaRepository {
         username: 'koor_desa',
         role: UserRole.koordinatorDesa,
         areaLabel: 'Desa Tanjungreka (Seluruh RT)',
+        residentName: 'Hendra Wijaya',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -485,6 +486,7 @@ class FakeJagaRepository implements JagaRepository {
         role: UserRole.koordinatorRt,
         areaId: _rt1AreaId,
         areaLabel: 'RT 01, $_fixtureVillage',
+        residentName: 'Rina Kusuma',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -495,6 +497,7 @@ class FakeJagaRepository implements JagaRepository {
         username: 'posko',
         role: UserRole.petugasPosko,
         areaLabel: 'Posko Balai Desa Tanjungreka',
+        residentName: 'Nadia Putri',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -506,6 +509,19 @@ class FakeJagaRepository implements JagaRepository {
         role: UserRole.relawan,
         areaId: _rt2AreaId,
         areaLabel: 'RT 02, $_fixtureVillage',
+        residentName: 'Bagas Pratama',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000016',
+        membershipId: _rt1VolunteerMembershipId,
+        username: 'relawan_rt1',
+        role: UserRole.relawan,
+        areaId: _rt1AreaId,
+        areaLabel: 'RT 01, $_fixtureVillage',
+        residentName: 'Fikri Ramadhan',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -537,6 +553,8 @@ class FakeJagaRepository implements JagaRepository {
         subjectLabel: 'RT02-HH08',
         status: 'ASSIGNED',
         version: 1,
+        assigneeMembershipId: _relawanMembershipId,
+        assigneeLabel: 'Bagas Pratama',
         assignedToMe: true,
       ),
       TaskView(
@@ -547,6 +565,8 @@ class FakeJagaRepository implements JagaRepository {
         subjectLabel: _fixtureNames[1],
         status: 'ASSIGNED',
         version: 1,
+        assigneeMembershipId: _rt1VolunteerMembershipId,
+        assigneeLabel: 'Fikri Ramadhan',
         assignedToMe: false,
       ),
     ];
@@ -1483,6 +1503,35 @@ class FakeJagaRepository implements JagaRepository {
         );
       });
 
+  @override
+  Future<AppResult<SessionState>> reverifySession() => guardIo(() async {
+    if (simulateOffline) throw AppFailure.offline();
+    if (!_session.isAuthenticated) throw AppFailure.unauthorized();
+    if (_session.leaseStatus == LeaseStatus.revoked) {
+      throw AppFailure.forbidden(code: 'SCOPE_REVERIFICATION_REQUIRED');
+    }
+    _session = SessionState(
+      role: _session.role,
+      dataMode: _session.dataMode,
+      appMode: _session.appMode,
+      accountId: _session.accountId,
+      membershipId: _session.membershipId,
+      communityId: _session.communityId,
+      communityLabel: _session.communityLabel,
+      areaId: _session.areaId,
+      deviceId: _session.deviceId,
+      keyId: _session.keyId,
+      leaseId: _session.leaseId,
+      scopeEpoch: _session.scopeEpoch,
+      mustChangePassword: _session.mustChangePassword,
+      leaseStatus: LeaseStatus.active,
+      leaseExpiresAtUtc: DateTime.now().toUtc().add(const Duration(hours: 72)),
+      capabilities: _session.capabilities,
+    );
+    _emitAll();
+    return _session;
+  });
+
   /// Builds a schema-aligned 18-field JAGA2 body (matching `contracts/events.schema.json`)
   /// and queues it under the current account's isolated outbox.
   EventLocalReceipt _recordFakeEvent({
@@ -1857,22 +1906,37 @@ class FakeJagaRepository implements JagaRepository {
         !_session.capabilities.contains('manage_roster')) {
       return const <VolunteerCandidateView>[];
     }
-    return <VolunteerCandidateView>[
-      if (_session.areaId == null || _session.areaId == _rt1AreaId)
-        const VolunteerCandidateView(
-          membershipId: _rt1VolunteerMembershipId,
-          displayLabel: 'Relawan Lapangan RT 01',
-          areaLabel: 'RT 01, Desa Tanjungreka',
-          areaId: _rt1AreaId,
-        ),
-      if (_session.areaId == null || _session.areaId == _rt2AreaId)
-        const VolunteerCandidateView(
-          membershipId: _relawanMembershipId,
-          displayLabel: 'Relawan Lapangan RT 02',
-          areaLabel: 'RT 02, Desa Tanjungreka',
-          areaId: _rt2AreaId,
-        ),
-    ];
+    return _managedAccounts
+        .where((acc) {
+          if (acc.disabled) return false;
+          if (acc.role != UserRole.relawan &&
+              acc.role != UserRole.petugasPosko) {
+            return false;
+          }
+          if (_session.areaId != null &&
+              acc.areaId != null &&
+              acc.areaId != _session.areaId) {
+            return false;
+          }
+          return true;
+        })
+        .map(
+          (acc) => VolunteerCandidateView(
+            membershipId: acc.membershipId,
+            displayLabel: _accountDisplayLabel(acc),
+            areaLabel: acc.areaLabel ?? _fixtureVillage,
+            areaId: acc.areaId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  String _accountDisplayLabel(ManagedAccountView acc) {
+    final name = acc.residentName?.trim();
+    if (name != null && name.isNotEmpty) {
+      return name;
+    }
+    return acc.username;
   }
 
   @override
@@ -1933,6 +1997,53 @@ class FakeJagaRepository implements JagaRepository {
           result = _handleResolveRequestAdmin(command);
         case 'REVIEW_TASK':
           result = _handleReviewTaskAdmin(command);
+        case 'CREATE_SITE':
+          final label = (command.payload['label'] as String? ?? '').trim();
+          if (label.isEmpty) {
+            throw AppFailure.validation(
+              code: 'INVALID_INPUT',
+              userMessage: 'Nama posko wajib diisi.',
+            );
+          }
+          final kindWire = (command.payload['kind'] as String? ?? 'SHELTER')
+              .toUpperCase();
+          final kind = switch (kindWire) {
+            'ASSEMBLY' => SiteKind.assembly,
+            'HEALTH' => SiteKind.health,
+            'COORDINATION' => SiteKind.coordination,
+            _ => SiteKind.shelter,
+          };
+          final stateWire = (command.payload['state'] as String? ?? 'open')
+              .toLowerCase();
+          final status = switch (stateWire) {
+            'limited' => SiteStatus.limited,
+            'closed' => SiteStatus.closed,
+            'unknown' => SiteStatus.unknown,
+            _ => SiteStatus.open,
+          };
+          final siteId = _uuid.v4();
+          _sites.add(
+            SiteView(
+              id: siteId,
+              name: label,
+              kind: kind,
+              status: status,
+              capacity: (command.payload['capacity'] as num?)?.toInt(),
+              sourceLabel:
+                  (command.payload['source'] as String?) ??
+                  'Pemetaan Koordinator Desa',
+              dataMode: _session.dataMode,
+              latitude: (command.payload['latitude'] as num?)?.toDouble(),
+              longitude: (command.payload['longitude'] as num?)?.toDouble(),
+              coordsVerified: command.payload['coords_verified'] == true,
+              reviewedAtUtc: DateTime.now().toUtc(),
+            ),
+          );
+          result = AdminResult(
+            resourceId: siteId,
+            version: 1,
+            requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+          );
         case 'CREATE_AREA':
           result = _handleCreateAreaAdmin(command);
         case 'CREATE_HOUSEHOLD':
@@ -1941,6 +2052,8 @@ class FakeJagaRepository implements JagaRepository {
           result = _handleDeactivateHouseholdAdmin(command);
         case 'CREATE_RESIDENT':
           result = _handleCreateResidentAdmin(command);
+        case 'MANAGE_ROSTER':
+          result = _handleUpdateResidentProfile(command);
         case 'DEACTIVATE_RESIDENT':
           result = _handleDeactivateResidentAdmin(command);
         case 'CREATE_ACCOUNT':
@@ -1965,6 +2078,82 @@ class FakeJagaRepository implements JagaRepository {
       return result;
     },
   );
+
+  AdminResult _handleUpdateResidentProfile(AdminCommand command) {
+    final p = command.payload;
+    final id = p['resident_id'];
+    final index = _residents.indexWhere((resident) => resident.id == id);
+    if (index < 0) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Warga tidak ditemukan.',
+      );
+    }
+    final resident = _residents[index];
+    if (_session.role == UserRole.koordinatorRt &&
+        resident.areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Warga ini berada di luar wilayah tugas kamu.',
+      );
+    }
+    if (resident.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Data warga berubah. Buka kembali profil.',
+      );
+    }
+    final name = (p['display_name'] as String).trim();
+    if (name.isEmpty || name.runes.length > 120) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Isi nama warga, maksimal 120 karakter.',
+      );
+    }
+    final assessed = p['mark_assessed'] == true;
+    final needs = assessed
+        ? (p['need_codes'] as List<dynamic>).cast<String>()
+        : resident.needCodes;
+    final override = PriorityBand.values
+        .where((band) => band.name == p['priority_override_band'])
+        .firstOrNull;
+    final band =
+        override ??
+        (assessed
+            ? (needs.isEmpty
+                  ? PriorityBand.routine
+                  : PriorityBand.assistancePriority)
+            : resident.priorityBand);
+    _residents[index] = ResidentView(
+      id: resident.id,
+      householdId: resident.householdId,
+      areaId: resident.areaId,
+      areaLabel: resident.areaLabel,
+      displayName: name,
+      priorityBand: band,
+      whereabouts: resident.whereabouts,
+      version: resident.version + 1,
+      ageBand: (p['age_band'] as String?)?.isNotEmpty == true
+          ? p['age_band'] as String
+          : null,
+      needCodes: needs,
+      verifiedSiteId: resident.verifiedSiteId,
+      hasConflict: resident.hasConflict,
+      hasPendingLocalEvent: resident.hasPendingLocalEvent,
+      active: resident.active,
+      assessedSource: assessed
+          ? 'Pendataan koordinator'
+          : resident.assessedSource,
+      assessedAtUtc: assessed ? DateTime.now().toUtc() : resident.assessedAtUtc,
+      hasLinkedAccount: resident.hasLinkedAccount,
+    );
+    return AdminResult(
+      resourceId: resident.id,
+      version: resident.version + 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
 
   AdminResult _handleAssignTaskAdmin(AdminCommand command) {
     final p = command.payload;
@@ -2113,6 +2302,9 @@ class FakeJagaRepository implements JagaRepository {
     }
 
     final newId = _uuid.v4();
+    final assigneeAccount = _managedAccounts
+        .where((a) => a.membershipId == assigneeId)
+        .firstOrNull;
     _tasks.insert(
       0,
       TaskView(
@@ -2124,6 +2316,10 @@ class FakeJagaRepository implements JagaRepository {
         status: 'ASSIGNED',
         version: 1,
         requestId: requestId?.isNotEmpty == true ? requestId : null,
+        assigneeMembershipId: assigneeId,
+        assigneeLabel: assigneeAccount != null
+            ? _accountDisplayLabel(assigneeAccount)
+            : null,
         assignedToMe: assigneeId == _relawanMembershipId,
       ),
     );
@@ -2210,6 +2406,9 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     final nextVer = current.version + 1;
+    final assigneeAccount = _managedAccounts
+        .where((a) => a.membershipId == assigneeId)
+        .firstOrNull;
     _tasks[tIdx] = TaskView(
       id: current.id,
       kind: current.kind,
@@ -2219,6 +2418,10 @@ class FakeJagaRepository implements JagaRepository {
       status: current.status,
       version: nextVer,
       requestId: current.requestId,
+      assigneeMembershipId: assigneeId,
+      assigneeLabel: assigneeAccount != null
+          ? _accountDisplayLabel(assigneeAccount)
+          : current.assigneeLabel,
       assignedToMe: assigneeId == _relawanMembershipId,
       hasPendingLocalUpdate: current.hasPendingLocalUpdate,
     );
@@ -2460,6 +2663,8 @@ class FakeJagaRepository implements JagaRepository {
       status: 'REVIEWED',
       version: nextVer,
       requestId: task.requestId,
+      assigneeMembershipId: task.assigneeMembershipId,
+      assigneeLabel: task.assigneeLabel,
       assignedToMe: task.assignedToMe,
       hasPendingLocalUpdate: false,
     );
@@ -4081,6 +4286,33 @@ class FakeJagaRepository implements JagaRepository {
         userMessage: 'Lokasi dan peran penerima serah terima wajib diisi.',
       );
     }
+    final incomingAcc = command.incomingActorId == null
+        ? null
+        : _managedAccounts
+              .where((a) => a.accountId == command.incomingActorId)
+              .firstOrNull;
+    final targetingDesa =
+        incomingAcc?.role == UserRole.koordinatorDesa ||
+        roleClean.toLowerCase().contains('koordinator desa');
+    if (_session.role == UserRole.koordinatorRt && targetingDesa) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Koordinator RT tidak dapat menyerahkan akses atau pergantian jaga kepada Koordinator Desa.',
+      );
+    }
+    if ((_session.role == UserRole.relawan ||
+            _session.role == UserRole.petugasPosko) &&
+        (incomingAcc?.role == UserRole.koordinatorDesa ||
+            incomingAcc?.role == UserRole.koordinatorRt ||
+            roleClean.toLowerCase().contains('koordinator desa') ||
+            roleClean.toLowerCase().contains('koordinator rt'))) {
+      throw AppFailure.forbidden(
+        code: 'FORBIDDEN',
+        userMessage:
+            'Relawan atau petugas posko tidak dapat menyerahkan akses peran Koordinator.',
+      );
+    }
     if (command.kind == HandoverKind.lostDevice &&
         (noteClean == null || noteClean.length < 5)) {
       throw const AppFailure(
@@ -4118,13 +4350,25 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
 
-    final outgoingLabel = switch (_session.role) {
+    final outgoingAcc = _managedAccounts
+        .where((a) => a.accountId == _session.accountId)
+        .firstOrNull;
+    final outgoingRoleLabel = switch (_session.role) {
       UserRole.koordinatorDesa => 'Koordinator Desa',
       UserRole.koordinatorRt => 'Koordinator RT',
       UserRole.petugasPosko => 'Petugas Posko',
       UserRole.relawan => 'Relawan Lapangan',
       _ => 'Petugas Jaga',
     };
+    final outgoingLabel = outgoingAcc != null
+        ? '${_accountDisplayLabel(outgoingAcc)} ($outgoingRoleLabel)'
+        : outgoingRoleLabel;
+    final incomingActorLabel =
+        command.incomingActorLabel?.trim().isNotEmpty == true
+        ? command.incomingActorLabel!.trim()
+        : incomingAcc != null
+        ? _accountDisplayLabel(incomingAcc)
+        : null;
     final now = DateTime.now().toUtc();
     final created = HandoverRecordView(
       id: _uuid.v4(),
@@ -4140,6 +4384,12 @@ class FakeJagaRepository implements JagaRepository {
       createdAtUtc: now,
       status: HandoverStatus.waitingAck,
       note: noteClean?.isEmpty == true ? null : noteClean,
+      operationId: command.operationId,
+      siteId: command.siteId,
+      incomingActorId: command.incomingActorId,
+      incomingActorLabel: incomingActorLabel,
+      targetActorLabel: command.targetActorLabel,
+      targetDeviceLabel: command.targetDeviceLabel,
     );
     _handovers.insert(0, created);
     _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: created);

@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/errors/app_failure.dart';
 import '../../core/errors/app_result.dart';
 import '../../core/maps/location_service.dart';
+import '../../core/maps/geo_math.dart';
 import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import '../../core/repository/jaga_repository.dart';
@@ -160,6 +161,7 @@ class AppController extends ChangeNotifier {
   String? _lastRouteDestinationSiteId;
   RoadTravelProfile _lastRouteProfile = RoadTravelProfile.walk;
   bool _disposed = false;
+  String? _autoReverifyKey;
   AggregateExportView? _aggregateExport;
   CsvImportPreviewView? _csvPreview;
   CsvImportCommitResult? _lastCsvCommit;
@@ -188,6 +190,52 @@ class AppController extends ChangeNotifier {
   List<VolcanoView> get publicVolcanoes => _volcanoes;
   ReportVersionView? get latestReport => _latestReport;
   List<ReportVersionView> get currentReports => _currentReports;
+
+  String? _preferredVolcanoId;
+  String? get preferredVolcanoId => _preferredVolcanoId;
+  Map<String, double> _volcanoDistancesKm = const {};
+  Map<String, double> get volcanoDistancesKm => _volcanoDistancesKm;
+
+  void selectVolcano(String id) {
+    if (_preferredVolcanoId == id || !_volcanoes.any((v) => v.id == id)) {
+      return;
+    }
+    _preferredVolcanoId = id;
+    notifyListeners();
+  }
+
+  VolcanoView? selectNearestVolcano(GeoFixResult result) {
+    final fix = result.fix;
+    if (!result.hasFix || fix == null) {
+      _volcanoDistancesKm = const {};
+      notifyListeners();
+      return null;
+    }
+    VolcanoView? nearest;
+    var nearestMeters = double.infinity;
+    final distances = <String, double>{};
+    for (final volcano in _volcanoes) {
+      final lat = volcano.latitude;
+      final lon = volcano.longitude;
+      if (!volcano.coordsVerified || lat == null || lon == null) continue;
+      final distance = haversineMeters(
+        fromLatitude: fix.latitude,
+        fromLongitude: fix.longitude,
+        toLatitude: lat,
+        toLongitude: lon,
+      );
+      distances[volcano.id] = distance / 1000;
+      if (distance < nearestMeters) {
+        nearest = volcano;
+        nearestMeters = distance;
+      }
+    }
+    _volcanoDistancesKm = Map.unmodifiable(distances);
+    if (nearest != null) _preferredVolcanoId = nearest.id;
+    notifyListeners();
+    return nearest;
+  }
+
   List<GuideItemView> get publicGuides => _guides;
   List<SiteView> get publicSites => _sites;
   CycleView? get activeCycle => _activeCycle;
@@ -244,6 +292,35 @@ class AppController extends ChangeNotifier {
   bool get supportsRoadReports => repository.supportsRoadReports;
   RoadGraphSnapshotView? get roadGraph => _roadGraph;
   List<RoadReportView> get roadReports => _roadReports;
+
+  bool get canCorroborateRoadObservation =>
+      isAuthenticated &&
+      !isPrivateScopeLocked &&
+      repository is RoadObservationRepository;
+
+  Future<bool> corroborateRoadObservation(String reportId) async {
+    final source = repository;
+    if (!canCorroborateRoadObservation ||
+        source is! RoadObservationRepository) {
+      return false;
+    }
+    final result = await (source as RoadObservationRepository)
+        .corroborateRoadObservation(reportId);
+    return result is AppSuccess<void>;
+  }
+
+  Future<Uint8List?> fetchRoadObservationPhoto(String reportId) async {
+    final source = repository;
+    if (!isAuthenticated ||
+        isPrivateScopeLocked ||
+        source is! RoadObservationRepository) {
+      return null;
+    }
+    return (await (source as RoadObservationRepository)
+            .fetchRoadObservationPhoto(reportId))
+        .dataOrNull;
+  }
+
   CorridorRouteView? get activeRoute => _activeRoute;
   bool get routeInvalidated => _routeInvalidated;
   bool get isCalculatingRoute => _isCalculatingRoute;
@@ -491,12 +568,150 @@ class AppController extends ChangeNotifier {
 
   String? get krbWmsProxyBaseUrl => repository.krbWmsProxyBaseUrl;
 
+  bool get canCheckVolcanicPoint =>
+      !isFixtureMode && repository is VolcanoInformationRepository;
+
+  Future<({String? area, String? volcano, String? advice})?> checkVolcanicPoint(
+    double latitude,
+    double longitude,
+  ) async {
+    final source = repository;
+    if (!canCheckVolcanicPoint || source is! VolcanoInformationRepository) {
+      return null;
+    }
+    return (await (source as VolcanoInformationRepository).checkVolcanicPoint(
+      latitude,
+      longitude,
+    )).dataOrNull;
+  }
+
+  Future<List<ReportVersionView>> readVolcanoHistory(String volcanoId) async {
+    final source = repository;
+    if (source is! VolcanoInformationRepository) return const [];
+    return (source as VolcanoInformationRepository).readVolcanoHistory(
+      volcanoId,
+    );
+  }
+
+  Future<VolcanoNotices?> readVolcanoNotices(String volcanoId) async {
+    final source = repository;
+    if (isFixtureMode || source is! VolcanoInformationRepository) return null;
+    return (await (source as VolcanoInformationRepository).readVolcanoNotices(
+      volcanoId,
+    )).dataOrNull;
+  }
+
   Future<AppResult<Uint8List>> fetchKrbLegendGraphic({
     String layer = 'pmbgi:KRB_GA_2023_KSP',
   }) => repository.fetchKrbLegendGraphic(layer: layer);
 
   List<VolunteerCandidateView> get volunteerCandidates =>
       repository.volunteerCandidates();
+
+  String accountDisplayLabel(ManagedAccountView account) {
+    final name = account.residentName?.trim();
+    if (name != null && name.isNotEmpty) {
+      return name;
+    }
+    return humanizeStaffUsername(account.username);
+  }
+
+  String roleLabelFor(UserRole role) => switch (role) {
+    UserRole.guest => 'Akses Publik',
+    UserRole.warga => 'Warga',
+    UserRole.relawan => 'Relawan Lapangan',
+    UserRole.petugasPosko => 'Petugas Posko',
+    UserRole.koordinatorRt => 'Koordinator RT',
+    UserRole.koordinatorDesa => 'Koordinator Desa',
+  };
+
+  String? volunteerNameForMembership(String? membershipId) {
+    if (membershipId == null || membershipId.isEmpty) return null;
+    for (final acc in _managedAccounts) {
+      if (acc.membershipId == membershipId) {
+        return accountDisplayLabel(acc);
+      }
+    }
+    for (final candidate in volunteerCandidates) {
+      if (candidate.membershipId == membershipId) {
+        return candidate.displayLabel;
+      }
+    }
+    return null;
+  }
+
+  String? accountNameForId(String? accountId) {
+    if (accountId == null || accountId.isEmpty) return null;
+    for (final acc in _managedAccounts) {
+      if (acc.accountId == accountId) {
+        return '${accountDisplayLabel(acc)} (${roleLabelFor(acc.role)})';
+      }
+    }
+    return null;
+  }
+
+  /// Active staff eligible to receive a handover from the current role.
+  /// Enforces role ceiling: Koordinator RT cannot target Koordinator Desa;
+  /// Relawan/Posko cannot target Koordinator Desa/RT.
+  List<ManagedAccountView> get allowedHandoverRecipients {
+    if (!_session.isAuthenticated || isPrivateScopeLocked) {
+      return const <ManagedAccountView>[];
+    }
+    final myAccount = _session.accountId;
+    final myRole = _session.role;
+    final myArea = _session.areaId;
+    return _managedAccounts
+        .where((acc) {
+          if (acc.disabled) return false;
+          if (acc.accountId == myAccount) return false;
+          if (acc.role == UserRole.warga || acc.role == UserRole.guest) {
+            return false;
+          }
+          if (myRole == UserRole.koordinatorRt) {
+            if (acc.role == UserRole.koordinatorDesa) return false;
+            if (acc.role == UserRole.koordinatorRt &&
+                myArea != null &&
+                acc.areaId != myArea) {
+              return false;
+            }
+            if (myArea != null && acc.areaId != null && acc.areaId != myArea) {
+              return false;
+            }
+            return true;
+          }
+          if (myRole == UserRole.relawan || myRole == UserRole.petugasPosko) {
+            return acc.role == UserRole.relawan ||
+                acc.role == UserRole.petugasPosko;
+          }
+          return true;
+        })
+        .toList(growable: false);
+  }
+
+  /// Accounts whose device access the current user is allowed to report lost / revoke.
+  List<ManagedAccountView> get revocableAccessTargets {
+    if (!_session.isAuthenticated || isPrivateScopeLocked) {
+      return const <ManagedAccountView>[];
+    }
+    final myAccount = _session.accountId;
+    final myRole = _session.role;
+    final myArea = _session.areaId;
+    return _managedAccounts
+        .where((acc) {
+          if (acc.disabled) return false;
+          if (acc.accountId == myAccount) return true;
+          if (myRole == UserRole.koordinatorDesa) return true;
+          if (myRole == UserRole.koordinatorRt) {
+            if (acc.role == UserRole.koordinatorDesa ||
+                acc.role == UserRole.koordinatorRt) {
+              return false;
+            }
+            return myArea == null || acc.areaId == null || acc.areaId == myArea;
+          }
+          return false;
+        })
+        .toList(growable: false);
+  }
 
   bool get canVerifyRoadReports =>
       !isPrivateScopeLocked &&
@@ -512,6 +727,28 @@ class AppController extends ChangeNotifier {
     UserRole.koordinatorRt => 'Koordinator RT',
     UserRole.koordinatorDesa => 'Koordinator Desa',
   };
+
+  /// Human-friendly display name for the active profile card.
+  /// For Warga accounts this matches their linked family roster member; for
+  /// staff accounts it resolves from managed accounts (never leaking `_demo`).
+  String get profileDisplayName {
+    if (_session.isGuest) return 'Akses Publik';
+    if (_session.role == UserRole.warga) {
+      if (scopedResidents.isNotEmpty) {
+        return scopedResidents.first.displayName;
+      }
+      return 'Warga';
+    }
+    final accId = _session.accountId;
+    if (accId != null) {
+      for (final acc in _managedAccounts) {
+        if (acc.accountId == accId) {
+          return accountDisplayLabel(acc);
+        }
+      }
+    }
+    return roleDisplayName;
+  }
 
   String get scopeSummary {
     if (_session.isGuest) return 'Informasi publik tanpa akun';
@@ -549,6 +786,17 @@ class AppController extends ChangeNotifier {
       _rebindRecoveryStreamsIfNeeded();
       _rebindGovernanceStreamsIfNeeded();
       _rebindOutboxReceiptsStreamIfNeeded();
+      if (!value.isAuthenticated) {
+        _autoReverifyKey = null;
+      } else if (value.leaseStatus == LeaseStatus.clockUncertain &&
+          !value.mustChangePassword) {
+        final key =
+            '${value.accountId}:${value.scopeEpoch}:${value.leaseId ?? ""}';
+        if (_autoReverifyKey != key) {
+          _autoReverifyKey = key;
+          unawaited(_autoReverifyRestoredSession());
+        }
+      }
     });
     listen(repository.watchPublicVolcanoes(), (value) => _volcanoes = value);
     listen(repository.watchLatestReport(), (value) => _latestReport = value);
@@ -934,11 +1182,46 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> _autoReverifyRestoredSession() async {
+    if (_disposed) return;
+    try {
+      final verified = await repository.reverifySession();
+      if (_disposed) return;
+      if (verified case AppSuccess<SessionState>(data: final unlocked)) {
+        _session = unlocked;
+        notifyListeners();
+        final boot = await repository.bootstrap(mode: activeAppMode);
+        if (_disposed) return;
+        if (boot case AppSuccess<BootstrapSnapshot>(data: final snapshot)) {
+          _session = snapshot.session;
+          notifyListeners();
+          await _syncRoadDraftsForActiveNamespace(force: true);
+        }
+      }
+    } catch (_) {
+      // Offline or unreachable: stay fail-closed in clockUncertain until
+      // the user retries via "Verifikasi ulang sesi".
+    }
+  }
+
   Future<bool> refreshBootstrap() async {
     _isBusy = true;
     _lastError = null;
     notifyListeners();
     try {
+      if (_session.isAuthenticated &&
+          _session.isPrivateScopeLocked &&
+          _session.leaseStatus != LeaseStatus.revoked &&
+          !_session.mustChangePassword) {
+        final verified = await repository.reverifySession();
+        switch (verified) {
+          case AppSuccess<SessionState>(data: final unlocked):
+            _session = unlocked;
+          case AppError<SessionState>(failure: final failure):
+            _lastError = failure.userMessage;
+            return false;
+        }
+      }
       final result = await repository.bootstrap(mode: activeAppMode);
       switch (result) {
         case AppSuccess<BootstrapSnapshot>(data: final snapshot):
@@ -1122,6 +1405,7 @@ class AppController extends ChangeNotifier {
     String? householdId,
     String? taskId,
     ReportAckContext? viewedContext,
+    String? expectedCycleId,
   }) async {
     if (_session.role == UserRole.warga &&
         (viewedContext == null ||
@@ -1142,6 +1426,12 @@ class AppController extends ChangeNotifier {
     final cycle = _activeCycle;
     final mode = activeAppMode;
     final targetHouseholdId = viewedContext?.householdId ?? householdId;
+    if (expectedCycleId != null && cycle?.id != expectedCycleId) {
+      _lastError =
+          'Ada informasi baru. Buka kembali detail keluarga sebelum mencatat konfirmasi.';
+      notifyListeners();
+      return false;
+    }
     if (cycle == null || targetHouseholdId == null) {
       _lastError = 'Siklus informasi atau data rumah tangga tidak tersedia.';
       notifyListeners();
@@ -1510,17 +1800,24 @@ class AppController extends ChangeNotifier {
     required ResidentView resident,
     required String ageBand,
     required List<String> needCodes,
+    String? displayName,
+    bool markAssessed = false,
     PriorityBand? overrideBand,
     String? overrideReason,
     int? overrideExpiryHours,
   }) async {
+    if (isDrillMode) {
+      _lastError = 'Akhiri latihan sebelum mengubah data warga.';
+      notifyListeners();
+      return null;
+    }
     if (overrideBand != null) {
       final cleanReason = overrideReason?.trim() ?? '';
       if (cleanReason.isEmpty ||
           overrideExpiryHours == null ||
           overrideExpiryHours <= 0) {
         _lastError =
-            'Override prioritas wajib mencantumkan alasan dan masa berlaku yang valid.';
+            'Isi alasan dan berapa lama perubahan prioritas ini berlaku.';
         notifyListeners();
         return null;
       }
@@ -1529,12 +1826,15 @@ class AppController extends ChangeNotifier {
     return _runAdmin(
       action: 'MANAGE_ROSTER',
       logicalKey:
-          'MANAGE_ROSTER:${resident.id}:v${resident.version}:$ageBand:${sortedNeeds.join(",")}:${overrideBand?.name ?? ""}:${overrideReason?.trim() ?? ""}:${overrideExpiryHours ?? ""}',
+          'MANAGE_ROSTER:${resident.id}:v${resident.version}:${displayName?.trim()}:$ageBand:$markAssessed:${sortedNeeds.join(",")}:${overrideBand?.name ?? ""}:${overrideReason?.trim() ?? ""}:${overrideExpiryHours ?? ""}',
       expectedVersion: resident.version,
       payload: <String, dynamic>{
         'resident_id': resident.id,
+        'mode': activeAppMode.wireName,
+        'display_name': displayName?.trim() ?? resident.displayName,
         'age_band': ageBand,
         'need_codes': sortedNeeds,
+        'mark_assessed': markAssessed,
         if (overrideBand != null) ...<String, dynamic>{
           'priority_override_band': overrideBand.name,
           'priority_override_reason': overrideReason!.trim(),
@@ -2165,7 +2465,9 @@ class AppController extends ChangeNotifier {
     RoadDirection? direction,
     RoadTravelProfile? profile,
     String? note,
+    String? photoBase64,
     String? existingIdempotencyKey,
+    int? draftGraphVersion,
   }) async {
     final graph = _roadGraph;
     if (graph == null) {
@@ -2182,6 +2484,7 @@ class AppController extends ChangeNotifier {
     final mode = activeAppMode;
     final namespace = _validatedRoadDraftNamespace;
     final cleanNote = note?.trim();
+    final graphVersion = draftGraphVersion ?? graph.graphVersion;
 
     _isBusy = true;
     _lastError = null;
@@ -2192,13 +2495,14 @@ class AppController extends ChangeNotifier {
         CreateRoadReportCommand(
           idempotencyKey: idemKey,
           mode: mode,
-          graphVersion: graph.graphVersion,
+          graphVersion: graphVersion,
           segmentId: segment.segmentId,
           category: category,
           direction: direction,
           profile: profile,
           observedAtUtc: observedAtUtc.toUtc(),
           note: cleanNote?.isEmpty == true ? null : cleanNote,
+          photoBase64: photoBase64,
         ),
       );
       switch (result) {
@@ -2216,13 +2520,14 @@ class AppController extends ChangeNotifier {
             await _saveOrKeepRoadDraft(
               namespaceKey: namespace,
               idemKey: idemKey,
-              graphVersion: graph.graphVersion,
+              graphVersion: graphVersion,
               segment: segment,
               category: category,
               direction: direction,
               profile: profile,
               observedAtUtc: observedAtUtc.toUtc(),
               note: cleanNote?.isEmpty == true ? null : cleanNote,
+              photoBase64: photoBase64,
               mode: mode,
             );
           }
@@ -2237,13 +2542,14 @@ class AppController extends ChangeNotifier {
         await _saveOrKeepRoadDraft(
           namespaceKey: namespace,
           idemKey: idemKey,
-          graphVersion: graph.graphVersion,
+          graphVersion: graphVersion,
           segment: segment,
           category: category,
           direction: direction,
           profile: profile,
           observedAtUtc: observedAtUtc.toUtc(),
           note: cleanNote?.isEmpty == true ? null : cleanNote,
+          photoBase64: photoBase64,
           mode: mode,
         );
       }
@@ -2268,6 +2574,7 @@ class AppController extends ChangeNotifier {
     required RoadTravelProfile? profile,
     required DateTime observedAtUtc,
     required String? note,
+    required String? photoBase64,
     required AppMode mode,
   }) async {
     final draft = RoadReportView(
@@ -2287,6 +2594,7 @@ class AppController extends ChangeNotifier {
       isOwnReport: true,
       isLocalDraft: true,
       pendingIdempotencyKey: idemKey,
+      draftPhotoBase64: photoBase64,
     );
     try {
       await _roadDraftStore.upsertDraft(namespaceKey, draft);
@@ -2348,7 +2656,9 @@ class AppController extends ChangeNotifier {
       direction: draft.direction,
       profile: draft.profile,
       note: draft.note,
+      photoBase64: draft.draftPhotoBase64,
       existingIdempotencyKey: draft.pendingIdempotencyKey ?? draft.reportId,
+      draftGraphVersion: draft.graphVersion > 0 ? draft.graphVersion : null,
     );
   }
 
@@ -2357,6 +2667,15 @@ class AppController extends ChangeNotifier {
     if (ns == null) return false;
     final key = draft.pendingIdempotencyKey ?? draft.reportId;
     try {
+      final source = repository;
+      if (source is RoadObservationRepository &&
+          !(await (source as RoadObservationRepository)
+                  .discardRoadObservationDraft(key))
+              .isSuccess) {
+        _lastError = 'Draf belum dapat dihapus. Coba lagi.';
+        notifyListeners();
+        return false;
+      }
       await _roadDraftStore.removeDraft(ns, key);
       if (!_disposed && _validatedRoadDraftNamespace == ns) {
         _roadDraftLoadEpoch++;
@@ -2470,12 +2789,23 @@ class AppController extends ChangeNotifier {
     required HandoverKind kind,
     required String incomingRoleLabel,
     required String siteOrAreaLabel,
+    String? incomingActorId,
+    String? incomingActorLabel,
+    String? targetActorId,
+    String? targetActorLabel,
+    String? targetDeviceId,
+    String? targetDeviceLabel,
+    String? operationId,
+    String? siteId,
     String? note,
   }) async {
     final mode = activeAppMode;
     final cleanNote = note?.trim();
+    final resolvedOperationId = operationId ?? _activeOperation?.id;
+    final resolvedSiteId =
+        siteId ?? (_sites.isNotEmpty ? _sites.first.id : null);
     final logicalKey =
-        'handover:${_session.accountId ?? ''}:${mode.wireName}:${kind.name}:${incomingRoleLabel.trim()}:${siteOrAreaLabel.trim()}:${cleanNote ?? ''}';
+        'handover:${_session.accountId ?? ''}:${mode.wireName}:${kind.name}:${incomingActorId ?? ''}:${incomingRoleLabel.trim()}:${siteOrAreaLabel.trim()}:${targetActorId ?? ''}:${cleanNote ?? ''}';
     final idemKey = _pendingAdminKeys.putIfAbsent(
       logicalKey,
       () => _handoverUuid.v4(),
@@ -2496,6 +2826,14 @@ class AppController extends ChangeNotifier {
           unresolvedCaseCount: unresolvedHandoverWorkCount,
           requiresDeviceRevoke: kind == HandoverKind.lostDevice,
           note: cleanNote?.isEmpty == true ? null : cleanNote,
+          operationId: resolvedOperationId,
+          siteId: resolvedSiteId,
+          incomingActorId: incomingActorId,
+          incomingActorLabel: incomingActorLabel,
+          targetActorId: targetActorId,
+          targetActorLabel: targetActorLabel,
+          targetDeviceId: targetDeviceId,
+          targetDeviceLabel: targetDeviceLabel,
         ),
       );
       switch (result) {
@@ -3528,15 +3866,50 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  final Map<AppMode, List<FamilyNameChangeRequest>> _familyNameRequestsByMode =
-      <AppMode, List<FamilyNameChangeRequest>>{};
+  final Map<(String?, AppMode), List<FamilyNameChangeRequest>>
+  _familyNameRequests = {};
+  final Map<(String?, AppMode, String?, String, String?, String?), String>
+  _familyRequestIds = {};
   final Map<String, String> _roadReportPhotoPaths = <String, String>{};
 
   List<FamilyNameChangeRequest> get familyNameRequests =>
       List<FamilyNameChangeRequest>.unmodifiable(
-        _familyNameRequestsByMode[activeAppMode] ??
-            const <FamilyNameChangeRequest>[],
+        isPrivateScopeLocked
+            ? const []
+            : _familyNameRequests[(_session.accountId, activeAppMode)] ??
+                  const <FamilyNameChangeRequest>[],
       );
+
+  Future<List<FamilyNameChangeRequest>?> loadFamilyNameRequests({
+    String? householdId,
+  }) async {
+    final source = repository;
+    if (source is! FamilyRosterRepository || isPrivateScopeLocked) return null;
+    final scope = (_session.accountId, activeAppMode);
+    final result = await (source as FamilyRosterRepository).listFamilyRequests(
+      householdId: householdId,
+    );
+    if (_disposed ||
+        isPrivateScopeLocked ||
+        scope != (_session.accountId, activeAppMode)) {
+      return null;
+    }
+    final records = result.dataOrNull;
+    if (householdId == null && records != null) {
+      _familyNameRequests[scope] = records;
+      notifyListeners();
+    }
+    return records;
+  }
+
+  Future<bool> reviewFamilyNameRequest(String requestId, bool accept) async {
+    final source = repository;
+    if (!canManageRoster || source is! FamilyRosterRepository) return false;
+    return (await (source as FamilyRosterRepository).reviewFamilyRequest(
+      requestId,
+      accept,
+    )).isSuccess;
+  }
 
   String? roadReportPhotoPath(String reportId) =>
       _roadReportPhotoPaths[reportId];
@@ -3546,6 +3919,58 @@ class AppController extends ChangeNotifier {
     if (reportId.trim().isEmpty || trimmed.isEmpty) return;
     _roadReportPhotoPaths[reportId] = trimmed;
     notifyListeners();
+  }
+
+  Future<AdminResult?> createSite({
+    required String label,
+    required SiteKind kind,
+    required SiteStatus status,
+    int? capacity,
+    double? latitude,
+    double? longitude,
+    bool coordsVerified = false,
+    bool publicVisible = true,
+  }) async {
+    final trimmed = label.trim();
+    if (trimmed.isEmpty) {
+      _lastError = 'Nama posko atau titik kumpul wajib diisi.';
+      notifyListeners();
+      return null;
+    }
+    if (!canManageOperation) {
+      _lastError = 'Hanya Koordinator Desa yang dapat menambahkan posko baru.';
+      notifyListeners();
+      return null;
+    }
+    final kindWire = switch (kind) {
+      SiteKind.shelter => 'SHELTER',
+      SiteKind.assembly => 'ASSEMBLY',
+      SiteKind.health => 'HEALTH',
+      SiteKind.coordination => 'COORDINATION',
+    };
+    final stateWire = switch (status) {
+      SiteStatus.open => 'open',
+      SiteStatus.limited => 'limited',
+      SiteStatus.closed => 'closed',
+      SiteStatus.unknown => 'unknown',
+    };
+    return _runAdmin(
+      action: 'CREATE_SITE',
+      logicalKey: 'CREATE_SITE:${trimmed.toLowerCase()}:$kindWire',
+      payload: <String, dynamic>{
+        'kind': kindWire,
+        'label': trimmed,
+        'state': stateWire,
+        if (capacity != null && capacity >= 0) 'capacity': capacity,
+        if (latitude != null && longitude != null) 'latitude': latitude,
+        if (latitude != null && longitude != null) 'longitude': longitude,
+        'coords_verified':
+            coordsVerified && latitude != null && longitude != null,
+        'public_visible': publicVisible,
+        'source': 'Pemetaan Koordinator Desa',
+      },
+      fallbackError: 'Gagal menambahkan posko baru.',
+    );
   }
 
   Future<bool> submitFamilyNameChange({
@@ -3562,21 +3987,55 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    final cleanCurrent = currentName?.trim();
+    final cleanReason = reason?.trim();
+    final identity = (
+      _session.accountId,
+      activeAppMode,
+      residentId,
+      cleanName,
+      ageBand?.trim(),
+      cleanReason,
+    );
     final req = FamilyNameChangeRequest(
-      id: _roadUuid.v4(),
+      id: _familyRequestIds.putIfAbsent(identity, _roadUuid.v4),
       residentId: residentId,
-      currentName: currentName?.trim(),
+      currentName: cleanCurrent,
       proposedName: cleanName,
       ageBand: ageBand?.trim(),
-      reason: reason?.trim().isEmpty == true ? null : reason?.trim(),
+      reason: cleanReason == null || cleanReason.isEmpty ? null : cleanReason,
       submittedAtUtc: DateTime.now().toUtc(),
       isAddNew: residentId == null,
     );
-    final list = _familyNameRequestsByMode.putIfAbsent(
-      activeAppMode,
-      () => <FamilyNameChangeRequest>[],
-    );
-    list.insert(0, req);
+    final source = repository;
+    if (!isAuthenticated ||
+        isPrivateScopeLocked ||
+        _session.role != UserRole.warga) {
+      return false;
+    }
+    final scope = (_session.accountId, activeAppMode);
+    final saved = source is FamilyRosterRepository
+        ? (await (source as FamilyRosterRepository).createFamilyRequest(
+            req,
+          )).dataOrNull
+        : isFixtureMode
+        ? req
+        : null;
+    if (_disposed ||
+        isPrivateScopeLocked ||
+        scope != (_session.accountId, activeAppMode)) {
+      return false;
+    }
+    if (saved == null) {
+      _lastError = 'Pengajuan belum terkirim. Coba lagi saat tersambung.';
+      notifyListeners();
+      return false;
+    }
+    _familyNameRequests[scope] = [
+      saved,
+      ...?_familyNameRequests[scope]?.where((item) => item.id != saved.id),
+    ];
+
     _lastError = null;
     _lastFailureCode = null;
     notifyListeners();
@@ -3608,26 +4067,4 @@ class AppController extends ChangeNotifier {
     }
     super.dispose();
   }
-}
-
-class FamilyNameChangeRequest {
-  const FamilyNameChangeRequest({
-    required this.id,
-    this.residentId,
-    this.currentName,
-    required this.proposedName,
-    this.ageBand,
-    this.reason,
-    required this.submittedAtUtc,
-    required this.isAddNew,
-  });
-
-  final String id;
-  final String? residentId;
-  final String? currentName;
-  final String proposedName;
-  final String? ageBand;
-  final String? reason;
-  final DateTime submittedAtUtc;
-  final bool isAddNew;
 }

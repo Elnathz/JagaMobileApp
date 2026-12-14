@@ -262,6 +262,13 @@ bool _isFixtureText(String raw) {
       _fixtureOpPattern.hasMatch(raw.trim());
 }
 
+String? displayReportLabel(String? text, {required DataMode dataMode}) {
+  if (text != null && dataMode == DataMode.fixture && _isFixtureText(text)) {
+    return null;
+  }
+  return text;
+}
+
 String displayAuthorityRef(String raw) {
   final trimmed = raw.trim();
   if (_isFixtureText(trimmed)) return '';
@@ -531,9 +538,10 @@ class JagaVolcanoCard extends StatelessWidget {
     final levelText = (report.levelRaw == null || report.levelRaw!.isEmpty)
         ? 'Tidak tersedia pada data ini'
         : report.levelRaw!;
+    final levelColor = volcanoLevelPalette(c, report.levelRaw).$2;
     final issuedText = report.issuedAtUtc == null
         ? 'Tidak tersedia'
-        : formatUtcTimestamp(report.issuedAtUtc!);
+        : formatUtcDateOnly(report.issuedAtUtc!);
     final fetchedText = isFixture
         ? 'Status resmi tidak tersedia di mode ini'
         : report.fetchedAtUtc == null
@@ -645,7 +653,11 @@ class JagaVolcanoCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  report.volcanoName,
+                  displayReportLabel(
+                        report.volcanoName,
+                        dataMode: report.dataMode,
+                      ) ??
+                      'Gunung api',
                   style: tt.headlineMedium?.copyWith(letterSpacing: -0.5),
                 ),
                 const SizedBox(height: 14),
@@ -670,10 +682,11 @@ class JagaVolcanoCard extends StatelessWidget {
                             _MetricCell(
                               label: 'Status aktivitas',
                               value: levelText,
+                              valueColor: levelColor,
                             ),
                             Divider(color: c.borderHairline, height: 18),
                             _MetricCell(
-                              label: 'Waktu terbit',
+                              label: 'Tanggal laporan PVMBG',
                               value: issuedText,
                             ),
                           ],
@@ -688,6 +701,7 @@ class JagaVolcanoCard extends StatelessWidget {
                               child: _MetricCell(
                                 label: 'Status aktivitas',
                                 value: levelText,
+                                valueColor: levelColor,
                               ),
                             ),
                             VerticalDivider(
@@ -698,7 +712,7 @@ class JagaVolcanoCard extends StatelessWidget {
                             Expanded(
                               flex: 2,
                               child: _MetricCell(
-                                label: 'Waktu terbit',
+                                label: 'Tanggal laporan PVMBG',
                                 value: issuedText,
                               ),
                             ),
@@ -742,10 +756,15 @@ class JagaVolcanoCard extends StatelessWidget {
 }
 
 class _MetricCell extends StatelessWidget {
-  const _MetricCell({required this.label, required this.value});
+  const _MetricCell({
+    required this.label,
+    required this.value,
+    this.valueColor,
+  });
 
   final String label;
   final String value;
+  final Color? valueColor;
 
   @override
   Widget build(BuildContext context) {
@@ -758,7 +777,10 @@ class _MetricCell extends StatelessWidget {
         const SizedBox(height: 4),
         Text(
           value,
-          style: tt.labelLarge?.copyWith(color: c.textPrimary, height: 1.35),
+          style: tt.labelLarge?.copyWith(
+            color: valueColor ?? c.textPrimary,
+            height: 1.35,
+          ),
         ),
       ],
     );
@@ -949,6 +971,85 @@ Color priorityTint(BuildContext context, PriorityBand band) {
   };
 }
 
+String displayAgeBandLabel(String? raw) {
+  final normalized = raw?.trim().toUpperCase() ?? '';
+  if (normalized.isEmpty) return 'Usia belum dicatat';
+  return switch (normalized) {
+    'INFANT' || '0-5' => 'Bayi / balita',
+    'CHILD' || '0-17' || '6-17' => 'Anak',
+    'ADULT' || '18-59' => 'Dewasa',
+    'ELDERLY' || '60+' => 'Lansia',
+    _ => raw!.trim(),
+  };
+}
+
+/// Extracts canonical functional need code from either a plain need code
+/// (`mobility_support`) or a backend priority reason token
+/// (`need:medication_continuity:verified`, `need_unknown:transport`).
+/// Returns `null` for non-need metadata tokens like `assessed_no_active_needs`.
+String? extractCanonicalNeedCode(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed == 'assessed_no_active_needs' ||
+      trimmed == 'profile_unassessed') {
+    return null;
+  }
+  if (trimmed.startsWith('need:')) {
+    final parts = trimmed.split(':');
+    return parts.length >= 2 && parts[1].isNotEmpty ? parts[1] : null;
+  }
+  if (trimmed.startsWith('need_unknown:')) {
+    final code = trimmed.substring('need_unknown:'.length).trim();
+    return code.isNotEmpty ? code : null;
+  }
+  return trimmed;
+}
+
+/// Translates resident need codes and priority reason codes into natural
+/// Indonesian. Returns `null` when the token only repeats the priority status
+/// (`assessed_no_active_needs`, `profile_unassessed`).
+String? displayNeedReasonLabel(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty ||
+      trimmed == 'assessed_no_active_needs' ||
+      trimmed == 'profile_unassessed') {
+    return null;
+  }
+  String code = trimmed;
+  String? stateSuffix;
+  if (trimmed.startsWith('need:')) {
+    final parts = trimmed.split(':');
+    code = parts.length >= 2 ? parts[1] : trimmed;
+    final state = parts.length >= 3 ? parts[2] : '';
+    stateSuffix = switch (state) {
+      'verified' => 'Terverifikasi',
+      'reported' => 'Dilaporkan',
+      'unknown' => 'Perlu dicek',
+      'resolved' => 'Selesai',
+      _ => null,
+    };
+  } else if (trimmed.startsWith('need_unknown:')) {
+    code = trimmed.substring('need_unknown:'.length).trim();
+    stateSuffix = 'Perlu dicek';
+  }
+  final baseLabel = switch (code) {
+    'unaccompanied_child' => 'Anak tanpa pendamping',
+    'health_worker_support' => 'Bantuan petugas kesehatan',
+    'medication_continuity' => 'Keberlanjutan obat rutin',
+    'mobility_support' => 'Dukungan mobilitas',
+    'assistive_device' => 'Alat bantu gerak',
+    'escort' => 'Pendamping evakuasi',
+    'transport' || 'transport_needed' => 'Kendaraan jemput',
+    'pregnancy_support' => 'Pendampingan ibu hamil',
+    'communication_access' => 'Dukungan komunikasi',
+    'sensory_support' => 'Dukungan sensorik / dengar',
+    'child_care_support' => 'Pendampingan anak / balita',
+    'other_functional' => 'Kebutuhan pendampingan lain',
+    _ => code.replaceAll('_', ' '),
+  };
+  return stateSuffix == null ? baseLabel : '$baseLabel · $stateSuffix';
+}
+
 String priorityLabel(PriorityBand band) {
   return switch (band) {
     PriorityBand.urgentReview => 'Tinjau segera',
@@ -995,12 +1096,66 @@ String siteStatusLabel(SiteStatus status) {
 String freshnessLabel(FreshnessState freshness) {
   return switch (freshness) {
     FreshnessState.live => 'Data langsung dari sumber',
-    FreshnessState.cached => 'Data cache, belum diverifikasi ulang',
+    FreshnessState.cached => 'Data terakhir yang tersimpan',
     FreshnessState.fresh => 'Terkini',
-    FreshnessState.stale => 'Data cache kedaluwarsa',
+    FreshnessState.stale => 'Data lama, pembaruan belum tersedia',
     FreshnessState.partial => 'Data sebagian',
     FreshnessState.unavailable => 'Data tidak tersedia',
   };
+}
+
+String volcanoActivityTime(VolcanoView volcano) {
+  final checked = volcano.activityCheckedAtUtc;
+  if (checked == null) return 'Waktu pengambilan status belum tercatat';
+  final active =
+      volcano.activityValidUntilUtc?.isAfter(DateTime.now().toUtc()) == true;
+  final label = active ? 'Status diambil' : 'Status terakhir tersimpan sejak';
+  return '$label ${formatUtcTimestamp(checked)}';
+}
+
+/// MAGMA hanya memberi tanggal laporan (tanpa jam), jadi jam tidak ditampilkan
+/// agar tidak terlihat macet di 07:00.
+String formatUtcDateOnly(DateTime utc) {
+  final d = utc.toUtc();
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  return '${d.day} ${months[d.month - 1]} ${d.year}';
+}
+
+int volcanoLevelRank(String? raw) => switch (raw?.trim().toLowerCase()) {
+  'level i (normal)' || 'level i' || 'normal' => 1,
+  'level ii (waspada)' || 'level ii' || 'waspada' => 2,
+  'level iii (siaga)' || 'level iii' || 'siaga' => 3,
+  'level iv (awas)' || 'level iv' || 'awas' => 4,
+  _ => 0,
+};
+
+/// Warna berbeda per tingkat: Normal hijau, Waspada kuning, Siaga oranye,
+/// Awas merah.
+(Color bg, Color fg) volcanoLevelPalette(JagaColors c, String? raw) {
+  final fg = switch (volcanoLevelRank(raw)) {
+    4 => c.dangerText,
+    3 =>
+      c.textPrimary.computeLuminance() > 0.5
+          ? const Color(0xFFFDBA74)
+          : const Color(0xFF9A3412),
+    2 => c.warningText,
+    1 => c.successText,
+    _ => c.textSecondary,
+  };
+  return (fg.withValues(alpha: 0.16), fg);
 }
 
 String formatUtcTimestamp(DateTime utc) {
@@ -1048,6 +1203,8 @@ class JagaInboxHeaderButton extends StatelessWidget {
   }
 }
 
+enum VolcanoConditionSortMode { nearest, relevant, latest }
+
 /// Ringkasan "Gunung Terdekat" dan "Kondisi Gunung" untuk Beranda Warga & Tamu.
 class JagaVolcanoConditionSection extends StatefulWidget {
   const JagaVolcanoConditionSection({
@@ -1056,6 +1213,11 @@ class JagaVolcanoConditionSection extends StatefulWidget {
     required this.reports,
     required this.onSelectVolcano,
     required this.onOpenMap,
+    this.sortMode = VolcanoConditionSortMode.relevant,
+    this.distancesKmByVolcanoId = const <String, double>{},
+    this.onRequestNearestGps,
+    this.isLocatingNearest = false,
+    this.preferredVolcanoId,
   });
 
   final List<VolcanoView> volcanoes;
@@ -1063,6 +1225,11 @@ class JagaVolcanoConditionSection extends StatefulWidget {
   final void Function(VolcanoView volcano, ReportVersionView? report)
   onSelectVolcano;
   final VoidCallback onOpenMap;
+  final VolcanoConditionSortMode sortMode;
+  final Map<String, double> distancesKmByVolcanoId;
+  final VoidCallback? onRequestNearestGps;
+  final bool isLocatingNearest;
+  final String? preferredVolcanoId;
 
   @override
   State<JagaVolcanoConditionSection> createState() =>
@@ -1073,22 +1240,10 @@ class _JagaVolcanoConditionSectionState
     extends State<JagaVolcanoConditionSection> {
   bool _showAll = false;
 
-  static int _levelRank(String? raw) {
-    final lower = (raw ?? '').toLowerCase();
-    if (lower.contains('awas') || lower.contains('level iv')) return 4;
-    if (lower.contains('siaga') || lower.contains('level iii')) return 3;
-    if (lower.contains('waspada') || lower.contains('level ii')) return 2;
-    if (lower.contains('normal') || lower.contains('level i')) return 1;
-    return 0;
-  }
+  static int _levelRank(String? raw) => volcanoLevelRank(raw);
 
-  static (Color bg, Color fg) _levelColors(JagaColors c, String? raw) {
-    final rank = _levelRank(raw);
-    if (rank == 4) return (c.dangerTint, c.dangerText);
-    if (rank == 3 || rank == 2) return (c.warningTint, c.warningText);
-    if (rank == 1) return (c.brandTint, c.primary);
-    return (c.neutralTint, c.textSecondary);
-  }
+  static (Color bg, Color fg) _levelColors(JagaColors c, String? raw) =>
+      volcanoLevelPalette(c, raw);
 
   ReportVersionView? _reportFor(VolcanoView volcano) {
     for (final r in widget.reports) {
@@ -1097,34 +1252,90 @@ class _JagaVolcanoConditionSectionState
     return null;
   }
 
+  String? _effectiveLevel(VolcanoView volcano) =>
+      volcano.latestLevelRaw ?? _reportFor(volcano)?.levelRaw;
+
+  double? _distanceFor(VolcanoView volcano) =>
+      widget.distancesKmByVolcanoId[volcano.id] ?? volcano.distanceKm;
+
+  DateTime? _timestampFor(VolcanoView volcano) {
+    final r = _reportFor(volcano);
+    return r?.issuedAtUtc ?? r?.fetchedAtUtc;
+  }
+
   VolcanoView? _nearestVolcano() {
     if (widget.volcanoes.isEmpty) return null;
     final withDist = widget.volcanoes
-        .where((v) => v.distanceKm != null)
+        .where((v) => _distanceFor(v) != null)
         .toList();
     if (withDist.isNotEmpty) {
-      withDist.sort((a, b) => a.distanceKm!.compareTo(b.distanceKm!));
+      withDist.sort((a, b) => _distanceFor(a)!.compareTo(_distanceFor(b)!));
       return withDist.first;
     }
-    for (final v in widget.volcanoes) {
-      if (_levelRank(v.latestLevelRaw) >= 2) return v;
+    if (widget.preferredVolcanoId != null) {
+      for (final v in widget.volcanoes) {
+        if (v.id == widget.preferredVolcanoId) return v;
+      }
     }
-    return widget.volcanoes.first;
+    final byAlert = List<VolcanoView>.of(widget.volcanoes)
+      ..sort(
+        (a, b) => _levelRank(
+          _effectiveLevel(b),
+        ).compareTo(_levelRank(_effectiveLevel(a))),
+      );
+    return byAlert.first;
   }
 
   List<VolcanoView> _sortedVolcanoes() {
     final list = List<VolcanoView>.of(widget.volcanoes);
     list.sort((a, b) {
-      final rankCmp = _levelRank(
-        b.latestLevelRaw,
-      ).compareTo(_levelRank(a.latestLevelRaw));
-      if (rankCmp != 0) return rankCmp;
-      if (a.distanceKm != null && b.distanceKm != null) {
-        return a.distanceKm!.compareTo(b.distanceKm!);
+      switch (widget.sortMode) {
+        case VolcanoConditionSortMode.nearest:
+          final da = _distanceFor(a);
+          final db = _distanceFor(b);
+          if (da != null && db != null) {
+            final cmp = da.compareTo(db);
+            if (cmp != 0) return cmp;
+          } else if (da != null) {
+            return -1;
+          } else if (db != null) {
+            return 1;
+          }
+          if (widget.preferredVolcanoId != null) {
+            if (a.id == widget.preferredVolcanoId) return -1;
+            if (b.id == widget.preferredVolcanoId) return 1;
+          }
+          final rankCmp = _levelRank(
+            _effectiveLevel(b),
+          ).compareTo(_levelRank(_effectiveLevel(a)));
+          if (rankCmp != 0) return rankCmp;
+          return a.name.compareTo(b.name);
+        case VolcanoConditionSortMode.relevant:
+          final rankCmp = _levelRank(
+            _effectiveLevel(b),
+          ).compareTo(_levelRank(_effectiveLevel(a)));
+          if (rankCmp != 0) return rankCmp;
+          final da = _distanceFor(a);
+          final db = _distanceFor(b);
+          if (da != null && db != null) return da.compareTo(db);
+          return a.name.compareTo(b.name);
+        case VolcanoConditionSortMode.latest:
+          final ta = _timestampFor(a);
+          final tb = _timestampFor(b);
+          if (ta != null && tb != null) {
+            final cmp = tb.compareTo(ta);
+            if (cmp != 0) return cmp;
+          } else if (ta != null) {
+            return -1;
+          } else if (tb != null) {
+            return 1;
+          }
+          final rankCmp = _levelRank(
+            _effectiveLevel(b),
+          ).compareTo(_levelRank(_effectiveLevel(a)));
+          if (rankCmp != 0) return rankCmp;
+          return a.name.compareTo(b.name);
       }
-      if (a.distanceKm != null) return -1;
-      if (b.distanceKm != null) return 1;
-      return a.name.compareTo(b.name);
     });
     return list;
   }
@@ -1139,14 +1350,20 @@ class _JagaVolcanoConditionSectionState
     }
 
     final nearestReport = _reportFor(nearest);
-    final nearestLevel =
-        nearest.latestLevelRaw ??
-        nearestReport?.levelRaw ??
-        'Status belum tersedia';
+    final nearestDistance = _distanceFor(nearest);
+    final nearestLevel = _effectiveLevel(nearest) ?? 'Status belum tersedia';
     final (nearBg, nearFg) = _levelColors(c, nearestLevel);
 
     final sorted = _sortedVolcanoes();
     final visible = _showAll ? sorted : sorted.take(4).toList();
+    final sectionSubtitle = switch (widget.sortMode) {
+      VolcanoConditionSortMode.nearest =>
+        widget.distancesKmByVolcanoId.isNotEmpty
+            ? 'Diurutkan dari jarak terdekat'
+            : 'Berdasarkan gunung aktif / wilayah',
+      VolcanoConditionSortMode.relevant => 'Diurutkan dari status tertinggi',
+      VolcanoConditionSortMode.latest => 'Diurutkan dari laporan terbaru',
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1164,14 +1381,19 @@ class _JagaVolcanoConditionSectionState
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Gunung Terdekat',
+                      nearestDistance == null
+                          ? 'Gunung api'
+                          : 'Gunung terdekat',
                       style: tt.labelLarge?.copyWith(color: c.primary),
                     ),
                   ),
-                  if (nearest.distanceKm != null)
+                  if (nearestDistance != null)
                     Text(
-                      '${nearest.distanceKm!.toStringAsFixed(1)} km',
-                      style: tt.labelMedium?.copyWith(color: c.textSecondary),
+                      '${nearestDistance.toStringAsFixed(1)} km',
+                      style: tt.labelMedium?.copyWith(
+                        color: c.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                 ],
               ),
@@ -1200,22 +1422,52 @@ class _JagaVolcanoConditionSectionState
                       ),
                     ),
                   ),
+                  if (nearest.activityCheckedAtUtc != null)
+                    Text(volcanoActivityTime(nearest), style: tt.bodySmall),
                 ],
               ),
               const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: nearest.distanceKm == null
-                      ? widget.onOpenMap
-                      : () => widget.onSelectVolcano(nearest, nearestReport),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(48, 44),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (widget.onRequestNearestGps != null)
+                    OutlinedButton.icon(
+                      onPressed: widget.isLocatingNearest
+                          ? null
+                          : widget.onRequestNearestGps,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 44),
+                      ),
+                      icon: Icon(
+                        widget.isLocatingNearest
+                            ? Icons.hourglass_top
+                            : Icons.my_location_outlined,
+                        size: 16,
+                      ),
+                      label: Text(
+                        widget.isLocatingNearest
+                            ? 'Mencari...'
+                            : 'Cari gunung terdekat',
+                      ),
+                    ),
+                  OutlinedButton(
+                    onPressed: nearestReport == null
+                        ? widget.onOpenMap
+                        : () => widget.onSelectVolcano(nearest, nearestReport),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 44),
+                    ),
+                    child: Text(
+                      nearestReport == null ? 'Buka Peta' : 'Lihat detail',
+                    ),
                   ),
-                  child: Text(
-                    nearest.distanceKm == null ? 'Buka Peta' : 'Detail',
-                  ),
-                ),
+                  if (nearestReport != null)
+                    TextButton(
+                      onPressed: widget.onOpenMap,
+                      child: const Text('Buka Peta'),
+                    ),
+                ],
               ),
             ],
           ),
@@ -1231,7 +1483,16 @@ class _JagaVolcanoConditionSectionState
               Row(
                 children: [
                   Expanded(
-                    child: Text('Kondisi Gunung', style: tt.titleMedium),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Kondisi Gunung', style: tt.titleMedium),
+                        Text(
+                          sectionSubtitle,
+                          style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                        ),
+                      ],
+                    ),
                   ),
                   Text(
                     '${sorted.length} gunung',
@@ -1246,8 +1507,8 @@ class _JagaVolcanoConditionSectionState
                   builder: (context) {
                     final v = visible[i];
                     final r = _reportFor(v);
-                    final lvl =
-                        v.latestLevelRaw ?? r?.levelRaw ?? 'Belum tersedia';
+                    final dist = _distanceFor(v);
+                    final lvl = _effectiveLevel(v) ?? 'Belum tersedia';
                     final (bg, fg) = _levelColors(c, lvl);
                     return InkWell(
                       onTap: () => widget.onSelectVolcano(v, r),
@@ -1258,10 +1519,21 @@ class _JagaVolcanoConditionSectionState
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(v.name, style: tt.titleSmall),
-                            if (v.distanceKm != null) ...[
+                            if (dist != null) ...[
                               const SizedBox(height: 2),
                               Text(
-                                '${v.distanceKm!.toStringAsFixed(1)} km dari lokasi',
+                                '${dist.toStringAsFixed(1)} km dari lokasi',
+                                style: tt.bodySmall?.copyWith(
+                                  color: c.textSecondary,
+                                ),
+                              ),
+                            ],
+                            if (widget.sortMode ==
+                                    VolcanoConditionSortMode.latest &&
+                                r?.issuedAtUtc != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                'Laporan ${formatUtcDateOnly(r!.issuedAtUtc!)}',
                                 style: tt.bodySmall?.copyWith(
                                   color: c.textSecondary,
                                 ),

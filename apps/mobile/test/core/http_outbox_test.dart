@@ -182,6 +182,7 @@ class _FixtureTransport implements HttpClientAdapter {
       case '/api/v1/inbox':
       case '/api/v1/road-reports':
       case '/api/v1/devices/trust':
+      case '/api/v1/accounts':
       case '/api/v1/handovers':
       case '/api/v1/reviews':
       case '/api/v1/visitors':

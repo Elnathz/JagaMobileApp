@@ -305,7 +305,7 @@ void main() {
         );
         await _scrollToAndEnsure(tester, evalCard);
         expect(evalCard, findsOneWidget);
-        expect(find.textContaining('Serah terima latihan: 1'), findsOneWidget);
+        expect(find.textContaining('1 serah terima latihan'), findsOneWidget);
         expect(
           find.textContaining('Siaran ke operasi nyata: 0'),
           findsOneWidget,
@@ -403,5 +403,60 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'Koordinator RT handover recipients exclude Koordinator Desa and repository rejects RT->Desa handover',
+      (tester) async {
+        final repo = _TrackingHandoverRepository();
+        addTearDown(repo.dispose);
+        final controller = AppController(repository: repo);
+        addTearDown(controller.dispose);
+
+        await controller.signIn(username: 'koor_rt', password: 'demo-password');
+        expect(
+          controller.allowedHandoverRecipients.any(
+            (a) => a.role == UserRole.koordinatorDesa,
+          ),
+          isFalse,
+        );
+        expect(
+          controller.revocableAccessTargets.any(
+            (a) => a.role == UserRole.koordinatorDesa,
+          ),
+          isFalse,
+        );
+
+        final forbidden = await repo.createHandover(
+          const CreateHandoverCommand(
+            idempotencyKey: 'rt-to-desa-blocked',
+            mode: AppMode.operational,
+            kind: HandoverKind.shiftChange,
+            incomingRoleLabel: 'Koordinator Desa',
+            incomingActorId: '10000000-0000-4000-8000-000000000011',
+            siteOrAreaLabel: 'RT 01',
+            outgoingPendingCount: 0,
+            unresolvedCaseCount: 0,
+            requiresDeviceRevoke: false,
+          ),
+        );
+        expect(forbidden, isA<AppError<HandoverRecordView>>());
+
+        await tester.pumpWidget(
+          _wrap(
+            controller: controller,
+            builder: (_) => ShiftHandoverScreen(controller: controller),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('handover-outgoing-actor')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('handover-role-ceiling-hint')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

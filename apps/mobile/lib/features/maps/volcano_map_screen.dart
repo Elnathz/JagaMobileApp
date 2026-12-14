@@ -57,11 +57,18 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
   KrbOverlayConfig? _liveKrbConfig;
   String? _liveKrbProxyUrl;
   bool _isLocating = false;
+  bool _mapReady = false;
   GeoFixResult? _lastLocationResult;
   String? _selectedSiteId;
   String? _selectedVolcanoId;
 
   static const LatLng _fallbackCenter = LatLng(-7.58, 110.44);
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedVolcanoId = widget.controller.preferredVolcanoId;
+  }
 
   @override
   void didUpdateWidget(covariant VolcanoMapScreen oldWidget) {
@@ -160,7 +167,20 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
     try {
       final result = await widget.controller.requestOneShotLocation();
       if (!mounted) return;
-      setState(() => _lastLocationResult = result);
+      final nearest = widget.controller.selectNearestVolcano(result);
+      setState(() {
+        _lastLocationResult = result;
+        if (nearest != null) {
+          _selectedVolcanoId = nearest.id;
+          _selectedSiteId = null;
+        }
+      });
+      if (nearest != null && !_showListFallback && _mapReady) {
+        _mapController.move(
+          LatLng(nearest.latitude!, nearest.longitude!),
+          11.8,
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLocating = false);
     }
@@ -226,12 +246,304 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
 
   void _zoomBy(double delta) {
     final camera = _mapController.camera;
-    final nextZoom = (camera.zoom + delta).clamp(8.0, 17.0);
+    final nextZoom = (camera.zoom + delta).clamp(4.5, 17.0);
     _mapController.move(camera.center, nextZoom);
   }
 
   void _recenter(LatLng target) {
     _mapController.move(target, 11.8);
+  }
+
+  VolcanoView? _resolveFocusVolcano(
+    List<VolcanoView> verifiedVolcanoes,
+    List<SiteView> verifiedSites,
+  ) {
+    if (verifiedVolcanoes.isEmpty) return null;
+    final preferred = verifiedVolcanoes
+        .where((v) => v.id == widget.controller.preferredVolcanoId)
+        .firstOrNull;
+    if (preferred != null) return preferred;
+    final fix = _lastLocationResult?.fix;
+    if (fix != null) {
+      VolcanoView? nearest;
+      double bestMeters = double.infinity;
+      for (final v in verifiedVolcanoes) {
+        final m = haversineMeters(
+          fromLatitude: fix.latitude,
+          fromLongitude: fix.longitude,
+          toLatitude: v.latitude!,
+          toLongitude: v.longitude!,
+        );
+        if (m < bestMeters) {
+          bestMeters = m;
+          nearest = v;
+        }
+      }
+      if (nearest != null) return nearest;
+    }
+    final activeOpVolcanoId = widget.controller.activeOperation?.volcanoId;
+    if (activeOpVolcanoId != null) {
+      for (final v in verifiedVolcanoes) {
+        if (v.id == activeOpVolcanoId) return v;
+      }
+    }
+    if (verifiedSites.isNotEmpty) {
+      final anchor = verifiedSites.first;
+      VolcanoView? nearest;
+      double bestMeters = double.infinity;
+      for (final v in verifiedVolcanoes) {
+        final m = haversineMeters(
+          fromLatitude: anchor.latitude!,
+          fromLongitude: anchor.longitude!,
+          toLatitude: v.latitude!,
+          toLongitude: v.longitude!,
+        );
+        if (m < bestMeters) {
+          bestMeters = m;
+          nearest = v;
+        }
+      }
+      if (nearest != null) return nearest;
+    }
+    return verifiedVolcanoes.first;
+  }
+
+  Future<void> _openCreateSiteSheet(
+    BuildContext context,
+    LatLng defaultCoord,
+  ) async {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final labelCtrl = TextEditingController();
+    final capCtrl = TextEditingController(text: '50');
+    final latCtrl = TextEditingController(
+      text: defaultCoord.latitude.toStringAsFixed(5),
+    );
+    final lonCtrl = TextEditingController(
+      text: defaultCoord.longitude.toStringAsFixed(5),
+    );
+    var kind = SiteKind.shelter;
+    var status = SiteStatus.open;
+    var publicVisible = true;
+    String? modalError;
+    var submitting = false;
+
+    final created = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: c.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                16,
+                20,
+                MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Tambah Posko atau Titik Kumpul',
+                      style: tt.titleLarge,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Titik baru akan langsung tampil di peta operasional dan daftar posko setelah disimpan.',
+                      style: tt.bodySmall,
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      key: const ValueKey('create-site-label-input'),
+                      controller: labelCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Nama lokasi',
+                        hintText: 'Contoh: Posko SDN 02 Tanjungreka',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Jenis lokasi', style: tt.labelLarge),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final item in const [
+                          (SiteKind.shelter, 'Posko pengungsian'),
+                          (SiteKind.assembly, 'Titik kumpul'),
+                          (SiteKind.health, 'Fasilitas kesehatan'),
+                          (SiteKind.coordination, 'Pos koordinasi'),
+                        ])
+                          ChoiceChip(
+                            label: Text(item.$2),
+                            selected: kind == item.$1,
+                            onSelected: (_) =>
+                                setModalState(() => kind = item.$1),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Status operasional', style: tt.labelLarge),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final item in const [
+                          (SiteStatus.open, 'Terbuka'),
+                          (SiteStatus.limited, 'Terbatas'),
+                          (SiteStatus.closed, 'Tutup'),
+                        ])
+                          ChoiceChip(
+                            label: Text(item.$2),
+                            selected: status == item.$1,
+                            onSelected: (_) =>
+                                setModalState(() => status = item.$1),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const ValueKey('create-site-capacity-input'),
+                      controller: capCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Perkiraan kapasitas (orang, opsional)',
+                        hintText: 'Contoh: 80',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: latCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Lintang (Lat)',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: lonCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Bujur (Lon)',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Tampilkan di peta publik'),
+                      subtitle: const Text(
+                        'Warga dan pengunjung bisa melihat posisi posko ini di peta.',
+                      ),
+                      value: publicVisible,
+                      onChanged: (v) => setModalState(() => publicVisible = v),
+                    ),
+                    if (modalError != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        modalError!,
+                        style: tt.bodySmall?.copyWith(color: c.dangerText),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        key: const ValueKey('create-site-submit-button'),
+                        onPressed: submitting
+                            ? null
+                            : () async {
+                                final lat = double.tryParse(
+                                  latCtrl.text.trim(),
+                                );
+                                final lon = double.tryParse(
+                                  lonCtrl.text.trim(),
+                                );
+                                if (lat == null || lon == null) {
+                                  setModalState(
+                                    () => modalError =
+                                        'Koordinat lintang dan bujur harus berupa angka yang valid.',
+                                  );
+                                  return;
+                                }
+                                final capText = capCtrl.text.trim();
+                                final cap = capText.isEmpty
+                                    ? null
+                                    : int.tryParse(capText);
+                                setModalState(() {
+                                  submitting = true;
+                                  modalError = null;
+                                });
+                                final res = await widget.controller.createSite(
+                                  label: labelCtrl.text,
+                                  kind: kind,
+                                  status: status,
+                                  capacity: cap,
+                                  latitude: lat,
+                                  longitude: lon,
+                                  coordsVerified: true,
+                                  publicVisible: publicVisible,
+                                );
+                                if (!sheetCtx.mounted) return;
+                                if (res == null) {
+                                  setModalState(() {
+                                    submitting = false;
+                                    modalError =
+                                        widget.controller.lastError ??
+                                        'Gagal menyimpan posko baru.';
+                                  });
+                                  return;
+                                }
+                                Navigator.of(sheetCtx).pop(true);
+                              },
+                        icon: const Icon(Icons.add_location_alt_outlined),
+                        label: Text(
+                          submitting ? 'Menyimpan...' : 'Simpan posko di peta',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    labelCtrl.dispose();
+    capCtrl.dispose();
+    latCtrl.dispose();
+    lonCtrl.dispose();
+    if (created == true && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Posko baru tersimpan dan tampil di peta.'),
+        ),
+      );
+    }
   }
 
   void _openRoutePlanner(BuildContext context, {String? destinationSiteId}) {
@@ -247,6 +559,67 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _checkAreaAtMapCenter() async {
+    final center = _mapController.camera.center;
+    final result = widget.controller.checkVolcanicPoint(
+      center.latitude,
+      center.longitude,
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (context) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: FutureBuilder(
+          future: result,
+          builder: (context, snapshot) {
+            final point = snapshot.data;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Kawasan rawan gunung api',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                if (snapshot.connectionState != ConnectionState.done)
+                  const LinearProgressIndicator(
+                    semanticsLabel: 'Memeriksa data PVMBG',
+                  )
+                else if (point == null)
+                  const Text(
+                    'Data untuk titik ini belum bisa diambil. Coba lagi saat tersambung.',
+                  )
+                else ...[
+                  if (point.area case final area?) Text(area),
+                  if (point.volcano case final volcano?) Text(volcano),
+                  Text(
+                    point.advice ??
+                        'Data kawasan gunung api tidak tercantum untuk titik ini.',
+                  ),
+                  const Text('Sumber: MAGMA Indonesia, PVMBG'),
+                ],
+                const SizedBox(height: 10),
+                const Text(jagaOfficialDisclaimer),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  String? _levelFor(VolcanoView v) {
+    if (v.latestLevelRaw != null && v.latestLevelRaw!.isNotEmpty) {
+      return v.latestLevelRaw;
+    }
+    for (final r in widget.controller.currentReports) {
+      if (r.volcanoId == v.id) return r.levelRaw;
+    }
+    return null;
   }
 
   void _openLegend(BuildContext context) {
@@ -282,6 +655,20 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                     detail:
                         'Lihat status resmi jika tersedia. Jarak ke gunung bukan ukuran keamanan.',
                   ),
+                  for (final lvl in const [
+                    'Level I (Normal)',
+                    'Level II (Waspada)',
+                    'Level III (Siaga)',
+                    'Level IV (Awas)',
+                    'Status belum tersedia',
+                  ])
+                    _LegendRow(
+                      icon: Icons.landscape_outlined,
+                      color: volcanoLevelPalette(c, lvl).$2,
+                      title: lvl,
+                      detail:
+                          'Warna ikon gunung mengikuti tingkat aktivitas resmi.',
+                    ),
                   KrbLegendSection(config: _effectiveKrbConfig),
                   const SizedBox(height: 10),
                   Text(
@@ -337,9 +724,11 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         final sites = widget.controller.publicSites;
         final volcanoes = widget.controller.publicVolcanoes;
         final roadGraph = widget.controller.roadGraph;
-        final pendingRoadCount = widget.controller.roadReports
-            .where((r) => r.state == RoadReportState.pending)
-            .length;
+        final pendingRoadCount =
+            roadGraph?.observations
+                .where((report) => report.state == RoadReportState.pending)
+                .length ??
+            0;
 
         Widget buildRoadAccessCard() {
           final segments = roadGraph?.segments ?? const <RoadSegmentView>[];
@@ -379,8 +768,7 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                     style: tt.bodySmall,
                   ),
                 ],
-                if (widget.controller.isAuthenticated &&
-                    pendingRoadCount > 0) ...[
+                if (pendingRoadCount > 0) ...[
                   const SizedBox(height: 4),
                   Text(
                     '$pendingRoadCount laporan jalan menunggu verifikasi petugas.',
@@ -462,9 +850,14 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
             ? visibleSites.where((s) => s.id == _selectedSiteId).firstOrNull ??
                   visibleSites.firstOrNull
             : null;
-        final primaryVolcano = volcanoes.isNotEmpty ? volcanoes.first : null;
-        final initialCenter = _computeInitialCenter(
+        final focusVolcano = _resolveFocusVolcano(
           verifiedVolcanoes,
+          verifiedSites,
+        );
+        final primaryVolcano =
+            focusVolcano ?? (volcanoes.isNotEmpty ? volcanoes.first : null);
+        final initialCenter = _computeInitialCenter(
+          focusVolcano != null ? [focusVolcano] : verifiedVolcanoes,
           verifiedSites,
         );
         final points = [
@@ -473,16 +866,34 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
           for (final volcano in verifiedVolcanoes)
             LatLng(volcano.latitude!, volcano.longitude!),
         ];
+        // Build local focus bounds so 69 Indonesia-wide volcanoes never pull
+        // the map camera into the geographic center of Kalimantan.
+        final focusPoints = <LatLng>[
+          for (final site in verifiedSites)
+            LatLng(site.latitude!, site.longitude!),
+          if (verifiedSites.isNotEmpty)
+            for (final volcano in verifiedVolcanoes)
+              if (haversineMeters(
+                    fromLatitude: verifiedSites.first.latitude!,
+                    fromLongitude: verifiedSites.first.longitude!,
+                    toLatitude: volcano.latitude!,
+                    toLongitude: volcano.longitude!,
+                  ) <=
+                  80000)
+                LatLng(volcano.latitude!, volcano.longitude!)
+              else if (focusVolcano != null)
+                LatLng(focusVolcano.latitude!, focusVolcano.longitude!),
+        ];
         final useOnlineTiles = widget.controller.enableOnlineMapTiles;
         final canRenderRemoteOverlayCanvas =
             useOnlineTiles && widget.controller.krbWmsProxyBaseUrl != null;
         final canShowMap = points.isNotEmpty || canRenderRemoteOverlayCanvas;
         final showList = !canShowMap || _showListFallback;
-        final cameraFit = points.length > 1
+        final cameraFit = focusPoints.length > 1
             ? CameraFit.bounds(
-                bounds: LatLngBounds.fromPoints(points),
+                bounds: LatLngBounds.fromPoints(focusPoints),
                 padding: const EdgeInsets.fromLTRB(56, 44, 64, 48),
-                maxZoom: 11.8,
+                maxZoom: 12.2,
               )
             : null;
 
@@ -538,6 +949,61 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
         ];
 
         final markers = <Marker>[
+          if (roadGraph != null)
+            for (final segment in roadGraph.segments)
+              if (segment.geometry.isNotEmpty &&
+                  roadGraph.observations.any(
+                    (report) => report.segmentId == segment.segmentId,
+                  ))
+                Marker(
+                  point: LatLng(
+                    segment.geometry[segment.geometry.length ~/ 2].latitude,
+                    segment.geometry[segment.geometry.length ~/ 2].longitude,
+                  ),
+                  width: 48,
+                  height: 48,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Laporan jalan di ${segment.label}',
+                    icon: Icon(Icons.report_outlined, color: c.warningText),
+                    onPressed: () => showModalBottomSheet<void>(
+                      context: context,
+                      useSafeArea: true,
+                      builder: (sheetContext) => ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.all(20),
+                        children: [
+                          Text(segment.label, style: tt.titleLarge),
+                          for (final report in roadGraph.observations.where(
+                            (report) => report.segmentId == segment.segmentId,
+                          ))
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                'Dilaporkan: ${report.category.label}',
+                              ),
+                              subtitle: Text(
+                                '${roadReportStateLabel(report.state)} · ${formatUtcTimestamp(report.observedAtUtc)}',
+                              ),
+                            ),
+                          TextButton(
+                            onPressed: () {
+                              Navigator.pop(sheetContext);
+                              Navigator.of(context).push(
+                                jagaPageRoute<void>(
+                                  context,
+                                  RoadConditionsScreen(
+                                    controller: widget.controller,
+                                  ),
+                                ),
+                              );
+                            },
+                            child: const Text('Buka laporan jalan'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
           if (_showVolcanoLayer)
             for (final v in verifiedVolcanoes)
               Marker(
@@ -546,15 +1012,24 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                 height: 44,
                 child: GestureDetector(
                   key: ValueKey('map-volcano-marker-${v.id}'),
-                  onTap: () => setState(() {
-                    _selectedVolcanoId = v.id;
-                    _selectedSiteId = null;
-                  }),
+                  onTap: () {
+                    widget.controller.selectVolcano(v.id);
+                    setState(() {
+                      _selectedVolcanoId = v.id;
+                      _selectedSiteId = null;
+                    });
+                  },
                   child: _MapPinChip(
                     icon: Icons.landscape_outlined,
-                    label: v.name,
+                    label: switch (volcanoLevelRank(_levelFor(v))) {
+                      1 => '${v.name} · I',
+                      2 => '${v.name} · II',
+                      3 => '${v.name} · III',
+                      4 => '${v.name} · IV',
+                      _ => v.name,
+                    },
                     selected: selectedVolcano?.id == v.id,
-                    accentColor: c.primary,
+                    accentColor: volcanoLevelPalette(c, _levelFor(v)).$2,
                   ),
                 ),
               ),
@@ -581,6 +1056,21 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                       ? c.infoText
                       : c.primary,
                 ),
+              ),
+            ),
+          if (_lastLocationResult?.hasFix == true)
+            Marker(
+              point: LatLng(
+                _lastLocationResult!.fix!.latitude,
+                _lastLocationResult!.fix!.longitude,
+              ),
+              width: 120,
+              height: 40,
+              child: _MapPinChip(
+                icon: Icons.my_location,
+                label: 'Lokasi Anda',
+                selected: true,
+                accentColor: c.infoText,
               ),
             ),
         ];
@@ -716,6 +1206,18 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                     ),
             ),
           ),
+          if (_showKrbLayer &&
+              !_showListFallback &&
+              _mapReady &&
+              widget.controller.canCheckVolcanicPoint)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _checkAreaAtMapCenter,
+                icon: const Icon(Icons.location_searching),
+                label: const Text('Cek kawasan di tengah peta'),
+              ),
+            ),
           if (_lastLocationResult != null) ...[
             if (_lastLocationResult!.fallbackToManualSelection)
               Container(
@@ -752,17 +1254,58 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: c.infoText.withValues(alpha: 0.35)),
                 ),
-                child: JagaStatusDot(
-                  label:
-                      _transientDistanceLine(
-                        selectedSite?.latitude ?? primaryVolcano?.latitude,
-                        selectedSite?.longitude ?? primaryVolcano?.longitude,
-                      ) ??
-                      'Lokasi sementara dibaca sekali '
-                          '· akurasi ±${_lastLocationResult!.fix!.accuracyMeters.round()} m '
-                          '· ${formatUtcTimestamp(_lastLocationResult!.fix!.capturedAtUtc)} '
-                          '(tidak disimpan atau dilacak).',
-                  color: c.infoText,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    JagaStatusDot(
+                      label:
+                          _transientDistanceLine(
+                            selectedSite?.latitude ?? primaryVolcano?.latitude,
+                            selectedSite?.longitude ??
+                                primaryVolcano?.longitude,
+                          ) ??
+                          'Lokasi sementara dibaca sekali '
+                              '· akurasi ±${_lastLocationResult!.fix!.accuracyMeters.round()} m '
+                              '· ${formatUtcTimestamp(_lastLocationResult!.fix!.capturedAtUtc)} '
+                              '(tidak disimpan atau dilacak).',
+                      color: c.infoText,
+                    ),
+                    if (focusVolcano != null &&
+                        focusVolcano.latitude != null &&
+                        focusVolcano.longitude != null) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'Gunung terdekat: ${focusVolcano.name} (~${(haversineMeters(fromLatitude: _lastLocationResult!.fix!.latitude, fromLongitude: _lastLocationResult!.fix!.longitude, toLatitude: focusVolcano.latitude!, toLongitude: focusVolcano.longitude!) / 1000).toStringAsFixed(1)} km)',
+                            style: tt.labelSmall?.copyWith(
+                              color: c.infoText,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          ActionChip(
+                            label: const Text('Arahkan ke gunung'),
+                            onPressed: () {
+                              setState(() {
+                                _selectedVolcanoId = focusVolcano.id;
+                                _selectedSiteId = null;
+                              });
+                              _mapController.move(
+                                LatLng(
+                                  focusVolcano.latitude!,
+                                  focusVolcano.longitude!,
+                                ),
+                                11.2,
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
               ),
           ],
@@ -869,12 +1412,13 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                         options: MapOptions(
                           initialCenter: initialCenter,
                           initialZoom: 11.8,
+                          onMapReady: () => setState(() => _mapReady = true),
                           initialCameraFit: cameraFit,
                           interactionOptions: const InteractionOptions(
                             flags:
                                 InteractiveFlag.all & ~InteractiveFlag.rotate,
                           ),
-                          minZoom: 8.0,
+                          minZoom: 4.5,
                           maxZoom: 17.0,
                           backgroundColor: c.surfaceSecondary,
                         ),
@@ -1002,6 +1546,57 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   invalidated: widget.controller.routeInvalidated,
                 ),
               ],
+              if (widget.controller.canManageOperation) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('map-create-site-button'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: () {
+                      LatLng center = initialCenter;
+                      try {
+                        center = _mapController.camera.center;
+                      } catch (_) {}
+                      _openCreateSiteSheet(context, center);
+                    },
+                    icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                    label: const Text('Tambah posko atau titik kumpul'),
+                  ),
+                ),
+              ],
+              if (visibleSites.length > 1) ...[
+                const SizedBox(height: 12),
+                Text('Daftar posko & titik kumpul', style: tt.labelLarge),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final site in visibleSites)
+                      ChoiceChip(
+                        label: Text(displaySiteName(site.name)),
+                        selected:
+                            selectedVolcano == null &&
+                            selectedSite?.id == site.id,
+                        onSelected: (_) {
+                          setState(() {
+                            _selectedSiteId = site.id;
+                            _selectedVolcanoId = null;
+                          });
+                          if (site.latitude != null && site.longitude != null) {
+                            _mapController.move(
+                              LatLng(site.latitude!, site.longitude!),
+                              13.5,
+                            );
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ],
               if (selectedVolcano != null) ...[
                 const SizedBox(height: 12),
                 JagaSectionCard(
@@ -1009,14 +1604,63 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      JagaStatusDot(label: 'Gunung api', color: c.primary),
+                      JagaStatusDot(
+                        label:
+                            _levelFor(selectedVolcano) ??
+                            'Status belum tersedia',
+                        color: volcanoLevelPalette(
+                          c,
+                          _levelFor(selectedVolcano),
+                        ).$2,
+                      ),
                       const SizedBox(height: 6),
                       Text(selectedVolcano.name, style: tt.titleMedium),
                       const SizedBox(height: 4),
-                      Text(
-                        'Status aktivitas: ${selectedVolcano.latestLevelRaw ?? "Tidak tersedia pada data ini"}',
-                        style: tt.bodyMedium,
-                      ),
+                      if (selectedVolcano.dataMode == DataMode.live)
+                        Text(
+                          'Sumber: MAGMA Indonesia, PVMBG',
+                          style: tt.bodySmall,
+                        ),
+                      if (selectedVolcano.activitySinceUtc case final since?)
+                        Text(
+                          'Status berlaku sejak ${formatUtcDateOnly(since)}',
+                          style: tt.bodySmall,
+                        ),
+                      if (selectedVolcano.activityCheckedAtUtc != null)
+                        Text(
+                          volcanoActivityTime(selectedVolcano),
+                          style: tt.bodySmall,
+                        ),
+                      if (widget.controller.currentReports
+                              .where((r) => r.volcanoId == selectedVolcano.id)
+                              .firstOrNull
+                          case final report?) ...[
+                        if (report.issuedAtUtc case final issued?)
+                          Text(
+                            'Laporan ${formatUtcDateOnly(issued)}',
+                            style: tt.bodySmall,
+                          ),
+                        if (report.fetchedAtUtc case final fetched?)
+                          Text(
+                            'Data diambil ${formatUtcTimestamp(fetched)}',
+                            style: tt.bodySmall,
+                          ),
+                        Text(
+                          freshnessLabel(report.freshness),
+                          style: tt.bodySmall,
+                        ),
+                      ],
+                      if (_transientDistanceLine(
+                            selectedVolcano.latitude,
+                            selectedVolcano.longitude,
+                          )
+                          case final distLine?) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          distLine,
+                          style: tt.bodySmall?.copyWith(color: c.primary),
+                        ),
+                      ],
                       const SizedBox(height: 4),
                       Text(jagaOfficialDisclaimer, style: tt.bodySmall),
                     ],
@@ -1025,42 +1669,180 @@ class _VolcanoMapScreenState extends State<VolcanoMapScreen> {
               ] else if (selectedSite != null) ...[
                 const SizedBox(height: 12),
                 JagaSectionCard(
+                  key: const ValueKey('map-selected-site-preview'),
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      JagaStatusDot(
-                        label: siteStatusLabel(selectedSite.status),
-                        color: c.primary,
+                      Row(
+                        children: [
+                          Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: c.brandTint,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              selectedSite.kind == SiteKind.shelter
+                                  ? Icons.home_work_outlined
+                                  : selectedSite.kind == SiteKind.assembly
+                                  ? Icons.groups_outlined
+                                  : Icons.local_hospital_outlined,
+                              color: c.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  displaySiteName(selectedSite.name),
+                                  style: tt.titleMedium,
+                                ),
+                                Text(
+                                  siteKindLabel(selectedSite.kind),
+                                  style: tt.bodySmall?.copyWith(
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(_asOfText(selectedSite), style: tt.bodySmall),
-                      const SizedBox(height: 6),
-                      Text(
-                        displaySiteName(selectedSite.name),
-                        style: tt.titleMedium,
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selectedSite.status == SiteStatus.open
+                                  ? c.successTint
+                                  : selectedSite.status == SiteStatus.limited
+                                  ? c.warningTint
+                                  : c.neutralTint,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              siteStatusLabel(selectedSite.status),
+                              style: tt.labelSmall?.copyWith(
+                                color: selectedSite.status == SiteStatus.open
+                                    ? c.successText
+                                    : selectedSite.status == SiteStatus.limited
+                                    ? c.warningText
+                                    : c.textSecondary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (selectedSite.capacity != null)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.neutralTint,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Kapasitas ${selectedSite.capacity} orang',
+                                style: tt.labelSmall,
+                              ),
+                            ),
+                          if (selectedSite.coordsVerified)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.infoTint,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Titik peta terverifikasi',
+                                style: tt.labelSmall?.copyWith(
+                                  color: c.infoText,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 8),
                       Text(_siteDetail(selectedSite), style: tt.bodyMedium),
+                      if (_transientDistanceLine(
+                            selectedSite.latitude,
+                            selectedSite.longitude,
+                          )
+                          case final distLine?) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          distLine,
+                          style: tt.bodySmall?.copyWith(color: c.primary),
+                        ),
+                      ],
                       const SizedBox(height: 4),
                       Text(
                         displaySourceText(selectedSite.sourceLabel),
                         style: tt.bodySmall,
                       ),
-                      if (roadGraph != null) ...[
-                        const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          key: const ValueKey('map-site-route-button'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          onPressed: () => _openRoutePlanner(
-                            context,
-                            destinationSiteId: selectedSite.id,
-                          ),
-                          icon: const Icon(Icons.alt_route, size: 18),
-                          label: const Text('Hitung rute ke lokasi ini'),
-                        ),
-                      ],
+                      Text(_asOfText(selectedSite), style: tt.bodySmall),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (roadGraph?.destinations.any(
+                                (destination) =>
+                                    destination.siteId == selectedSite.id &&
+                                    destination.eligible,
+                              ) ==
+                              true)
+                            FilledButton.icon(
+                              key: const ValueKey('map-site-route-button'),
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(48, 44),
+                              ),
+                              onPressed: () => _openRoutePlanner(
+                                context,
+                                destinationSiteId: selectedSite.id,
+                              ),
+                              icon: const Icon(Icons.alt_route, size: 18),
+                              label: const Text('Lihat rute'),
+                            )
+                          else
+                            const Text(
+                              'Rute menuju lokasi ini belum tersedia.',
+                            ),
+                          if (selectedSite.latitude != null &&
+                              selectedSite.longitude != null)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(48, 44),
+                              ),
+                              onPressed: () => _mapController.move(
+                                LatLng(
+                                  selectedSite.latitude!,
+                                  selectedSite.longitude!,
+                                ),
+                                14.0,
+                              ),
+                              icon: const Icon(
+                                Icons.center_focus_strong,
+                                size: 18,
+                              ),
+                              label: const Text('Fokus di peta'),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),

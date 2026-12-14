@@ -52,6 +52,19 @@ void _downgradeToV1(File dbFile) {
   raw.execute('DROP TABLE scoped_sync_snapshots');
   raw.execute('ALTER TABLE outbox_events DROP COLUMN origin_data_mode');
   raw.execute('ALTER TABLE outbox_events DROP COLUMN origin_scope_epoch');
+  raw.execute('DROP TABLE public_road_graphs');
+  raw.execute('DROP TABLE road_report_drafts');
+  raw.execute('ALTER TABLE public_volcanoes DROP COLUMN activity_since_utc');
+  raw.execute(
+    'ALTER TABLE public_volcanoes DROP COLUMN activity_checked_at_utc',
+  );
+  raw.execute(
+    'ALTER TABLE public_volcanoes DROP COLUMN activity_valid_until_utc',
+  );
+  raw.execute('ALTER TABLE public_reports DROP COLUMN visual_observation');
+  raw.execute(
+    'ALTER TABLE public_reports DROP COLUMN seismic_observations_json',
+  );
   raw.execute('''
     INSERT INTO outbox_events (
       event_id, account_id, community_id, mode, type, subject_kind, subject_id,
@@ -126,7 +139,7 @@ void main() {
         expect(event.originDataMode, isNull);
         expect(event.originScopeEpoch, isNull);
         expect(await upgraded.select(upgraded.eventReceipts).get(), isEmpty);
-        expect(upgraded.schemaVersion, 5);
+        expect(upgraded.schemaVersion, 6);
       },
     );
   });

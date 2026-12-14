@@ -64,7 +64,10 @@ class _WargaShellState extends State<WargaShell> {
       ),
       bottomNavigationBar: JagaFloatingNavBar(
         currentIndex: _tabIndex,
-        onTap: (i) => setState(() => _tabIndex = i),
+        onTap: (i) {
+          setState(() => _tabIndex = i);
+          if (i == 2) widget.controller.loadFamilyNameRequests();
+        },
         items: const [
           JagaNavItem(
             label: 'Beranda',
@@ -622,18 +625,24 @@ class _WargaHomeTab extends StatelessWidget {
                   Divider(color: c.borderHairline, height: 1),
                 ],
                 ListTile(
+                  key: const ValueKey('warga-open-safety-guides'),
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.menu_book_outlined, color: c.primary),
-                  title: const Text('Panduan Kesiapsiagaan'),
+                  leading: Icon(
+                    Icons.health_and_safety_outlined,
+                    color: c.primary,
+                  ),
+                  title: const Text('Panduan Keselamatan & Kesiapsiagaan'),
                   subtitle: const Text(
-                    'Checklist tas siaga, hujan abu, dan evakuasi keluarga',
+                    'Checklist tas siaga, perlindungan hujan abu, dan jalur evakuasi',
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => Scaffold(
-                          appBar: AppBar(title: const Text('Panduan')),
+                          appBar: AppBar(
+                            title: const Text('Panduan Keselamatan'),
+                          ),
                           body: GuidesScreen(controller: controller),
                         ),
                       ),
@@ -746,8 +755,27 @@ class _WargaHomeTab extends StatelessWidget {
             JagaVolcanoConditionSection(
               volcanoes: controller.publicVolcanoes,
               reports: controller.currentReports,
+              sortMode: VolcanoConditionSortMode.nearest,
+              distancesKmByVolcanoId: controller.volcanoDistancesKm,
+              preferredVolcanoId:
+                  controller.preferredVolcanoId ??
+                  controller.activeOperation?.volcanoId,
+              onRequestNearestGps: () async {
+                final result = await controller.requestOneShotLocation();
+                if (!context.mounted) return;
+                if (controller.selectNearestVolcano(result) == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Lokasi belum tersedia. Pilih gunung dari daftar.',
+                      ),
+                    ),
+                  );
+                }
+              },
               onOpenMap: () => onSwitchTab(1),
               onSelectVolcano: (volcano, selectedReport) {
+                controller.selectVolcano(volcano.id);
                 if (selectedReport != null) {
                   Navigator.of(context).push(
                     jagaPageRoute<void>(
@@ -825,11 +853,17 @@ class _FamilyTab extends StatelessWidget {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
     var isAddNew = initialMember == null;
+    ResidentView? selectedMember =
+        initialMember ??
+        (controller.scopedResidents.isNotEmpty
+            ? controller.scopedResidents.first
+            : null);
     final nameCtrl = TextEditingController(
       text: initialMember?.displayName ?? '',
     );
     final reasonCtrl = TextEditingController();
-    var ageBand = 'Dewasa (18-59)';
+    String? ageBand;
+    var submitting = false;
     String? formError;
 
     showModalBottomSheet<void>(
@@ -886,8 +920,10 @@ class _FamilyTab extends StatelessWidget {
                           ChoiceChip(
                             label: const Text('Tambah anggota baru'),
                             selected: isAddNew,
-                            onSelected: (_) =>
-                                setModalState(() => isAddNew = true),
+                            onSelected: (_) => setModalState(() {
+                              isAddNew = true;
+                              nameCtrl.clear();
+                            }),
                           ),
                           if (controller.scopedResidents.isNotEmpty)
                             ChoiceChip(
@@ -895,22 +931,38 @@ class _FamilyTab extends StatelessWidget {
                               selected: !isAddNew,
                               onSelected: (_) => setModalState(() {
                                 isAddNew = false;
-                                nameCtrl.text = controller
-                                    .scopedResidents
-                                    .first
-                                    .displayName;
+                                selectedMember ??=
+                                    controller.scopedResidents.first;
+                                nameCtrl.text = selectedMember!.displayName;
                               }),
                             ),
                         ],
                       ),
                       const SizedBox(height: 12),
                     ],
-                    if (!isAddNew && initialMember != null) ...[
+                    if (!isAddNew && controller.scopedResidents.isNotEmpty) ...[
                       Text(
-                        'Nama saat ini: ${initialMember.displayName}',
+                        'Pilih anggota keluarga yang ingin diubah namanya',
                         style: tt.labelLarge,
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final member in controller.scopedResidents)
+                            ChoiceChip(
+                              key: ValueKey('family-rename-pick-${member.id}'),
+                              label: Text(member.displayName),
+                              selected: selectedMember?.id == member.id,
+                              onSelected: (_) => setModalState(() {
+                                selectedMember = member;
+                                nameCtrl.text = member.displayName;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
                     ],
                     TextField(
                       key: const ValueKey('family-name-input'),
@@ -919,7 +971,7 @@ class _FamilyTab extends StatelessWidget {
                         labelText: isAddNew
                             ? 'Nama lengkap anggota baru'
                             : 'Nama pengganti yang benar',
-                        hintText: 'Contoh: Siti Aminah atau Bayu Pratama',
+                        hintText: 'Siti Aminah',
                       ),
                     ),
                     if (isAddNew) ...[
@@ -930,16 +982,17 @@ class _FamilyTab extends StatelessWidget {
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (final band in const [
-                            'Anak (<18)',
-                            'Dewasa (18-59)',
-                            'Lansia (60+)',
+                          for (final (code, label) in const [
+                            ('INFANT', 'Balita (0–5 tahun)'),
+                            ('CHILD', 'Anak (6–17 tahun)'),
+                            ('ADULT', 'Dewasa (18–59 tahun)'),
+                            ('ELDERLY', 'Lansia (60 tahun ke atas)'),
                           ])
                             ChoiceChip(
-                              label: Text(band),
-                              selected: ageBand == band,
+                              label: Text(label),
+                              selected: ageBand == code,
                               onSelected: (_) =>
-                                  setModalState(() => ageBand = band),
+                                  setModalState(() => ageBand = code),
                             ),
                         ],
                       ),
@@ -951,7 +1004,7 @@ class _FamilyTab extends StatelessWidget {
                       maxLines: 2,
                       decoration: const InputDecoration(
                         labelText: 'Catatan (opsional)',
-                        hintText: 'Contoh: Perbaikan ejaan nama sesuai KTP/KK',
+                        hintText: 'Tulis alasan pengajuan bila perlu',
                       ),
                     ),
                     if (formError != null) ...[
@@ -966,40 +1019,48 @@ class _FamilyTab extends StatelessWidget {
                       width: double.infinity,
                       child: ElevatedButton(
                         key: const ValueKey('family-name-submit'),
-                        onPressed: () async {
-                          final targetMember = !isAddNew
-                              ? (initialMember ??
-                                    (controller.scopedResidents.isNotEmpty
-                                        ? controller.scopedResidents.first
-                                        : null))
-                              : null;
-                          final ok = await controller.submitFamilyNameChange(
-                            residentId: targetMember?.id,
-                            currentName: targetMember?.displayName,
-                            proposedName: nameCtrl.text,
-                            ageBand: isAddNew ? ageBand : null,
-                            reason: reasonCtrl.text,
-                          );
-                          if (!sheetContext.mounted) return;
-                          if (!ok) {
-                            setModalState(() {
-                              formError =
-                                  controller.lastError ??
-                                  'Periksa kembali nama yang diajukan.';
-                            });
-                            return;
-                          }
-                          Navigator.of(sheetContext).pop();
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Pengajuan nama keluarga tersimpan, menunggu verifikasi Koordinator RT.',
-                              ),
-                            ),
-                          );
-                        },
-                        child: const Text('Kirim pengajuan nama'),
+                        onPressed: submitting
+                            ? null
+                            : () async {
+                                setModalState(() => submitting = true);
+                                final targetMember = !isAddNew
+                                    ? (selectedMember ??
+                                          initialMember ??
+                                          (controller.scopedResidents.isNotEmpty
+                                              ? controller.scopedResidents.first
+                                              : null))
+                                    : null;
+                                final ok = await controller
+                                    .submitFamilyNameChange(
+                                      residentId: targetMember?.id,
+                                      currentName: targetMember?.displayName,
+                                      proposedName: nameCtrl.text,
+                                      ageBand: isAddNew ? ageBand : null,
+                                      reason: reasonCtrl.text,
+                                    );
+                                if (!sheetContext.mounted) return;
+                                if (!ok) {
+                                  setModalState(() {
+                                    submitting = false;
+                                    formError =
+                                        controller.lastError ??
+                                        'Periksa kembali nama yang diajukan.';
+                                  });
+                                  return;
+                                }
+                                Navigator.of(sheetContext).pop();
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Pengajuan sudah dikirim. Pengurus RT akan memeriksanya.',
+                                    ),
+                                  ),
+                                );
+                              },
+                        child: Text(
+                          submitting ? 'Mengirim…' : 'Kirim pengajuan',
+                        ),
                       ),
                     ),
                   ],
@@ -1096,8 +1157,7 @@ class _FamilyTab extends StatelessWidget {
                               children: [
                                 Text(member.displayName, style: tt.titleMedium),
                                 Text(
-                                  member.ageBand ??
-                                      'Kelompok usia belum dicatat',
+                                  displayAgeBandLabel(member.ageBand),
                                   style: tt.bodySmall,
                                 ),
                               ],
@@ -1147,7 +1207,11 @@ class _FamilyTab extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       JagaStatusDot(
-                        label: 'Menunggu verifikasi Koordinator RT',
+                        label: switch (req.status) {
+                          'ACCEPTED' => 'Disetujui',
+                          'REJECTED' => 'Ditolak',
+                          _ => 'Menunggu diperiksa pengurus RT',
+                        },
                         color: c.warningText,
                       ),
                       const SizedBox(height: 6),

@@ -93,6 +93,20 @@ Map<String, Object?> reportJson({
 
 void main() {
   group('WBS 2.07 public DTO parsing', () {
+    test(
+      'keeps catalogue activity when a report has not been loaded',
+      () async {
+        final page = await apiReturning([
+          {
+            ...volcanoJson(mode: 'live'),
+            'latest_level_raw': 'Level III (Siaga)',
+          },
+        ], mode: 'live').fetchVolcanoes();
+
+        expect(page.volcanoes.single.latestLevelRaw, 'Level III (Siaga)');
+      },
+    );
+
     test('maps volcano fields and never invents an activity level', () async {
       final page = await apiReturning([volcanoJson()]).fetchVolcanoes();
 

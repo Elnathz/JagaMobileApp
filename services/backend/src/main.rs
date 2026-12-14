@@ -67,7 +67,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 poll_interval_secs = live_client.poll_interval().as_secs(),
                 "starting background MAGMA live poller"
             );
-            Some(spawn_live_magma_poller(live_client, db.clone()))
+            let supplemental_verified =
+                std::env::var("MAGMA_SUPPLEMENTAL_VERIFIED").as_deref() == Ok("true");
+            Some(spawn_live_magma_poller(
+                live_client,
+                db.clone(),
+                supplemental_verified,
+            ))
         } else {
             None
         }

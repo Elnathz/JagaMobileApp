@@ -5,6 +5,7 @@ pub mod cycles;
 pub mod dashboard;
 pub mod devices;
 pub mod envelope;
+pub mod family_corrections;
 pub mod governance;
 pub mod health;
 pub mod operations;

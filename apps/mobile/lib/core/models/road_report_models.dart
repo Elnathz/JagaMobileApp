@@ -160,6 +160,51 @@ class RoadDestinationView {
   final bool eligible;
 }
 
+class RoadObservationView {
+  const RoadObservationView({
+    required this.reportId,
+    required this.segmentId,
+    required this.category,
+    required this.state,
+    required this.observedAtUtc,
+    required this.corroborationCount,
+    this.hasPhoto = false,
+  });
+
+  final String reportId;
+  final String segmentId;
+  final RoadReportCategory category;
+  final RoadReportState state;
+  final DateTime observedAtUtc;
+  final int corroborationCount;
+  final bool hasPhoto;
+
+  factory RoadObservationView.fromJson(Map<String, dynamic> json) =>
+      RoadObservationView(
+        reportId: json['report_id'] as String,
+        segmentId: json['segment_id'] as String,
+        category: RoadReportCategory.values.byName(
+          (json['category'] as String).toLowerCase(),
+        ),
+        state: RoadReportState.values.byName(
+          (json['state'] as String).toLowerCase(),
+        ),
+        observedAtUtc: DateTime.parse(json['observed_at'] as String).toUtc(),
+        corroborationCount: json['corroboration_count'] as int,
+        hasPhoto: json['has_photo'] == true,
+      );
+
+  Map<String, Object> toJson() => {
+    'report_id': reportId,
+    'segment_id': segmentId,
+    'category': category.wireName,
+    'state': state.name.toUpperCase(),
+    'observed_at': observedAtUtc.toIso8601String(),
+    'corroboration_count': corroborationCount,
+    'has_photo': hasPhoto,
+  };
+}
+
 class RoadGraphSnapshotView {
   const RoadGraphSnapshotView({
     required this.graphVersion,
@@ -171,6 +216,7 @@ class RoadGraphSnapshotView {
     required this.nodes,
     required this.segments,
     this.destinations = const <RoadDestinationView>[],
+    this.observations = const <RoadObservationView>[],
   });
 
   final int graphVersion;
@@ -182,6 +228,7 @@ class RoadGraphSnapshotView {
   final List<RoadNodeView> nodes;
   final List<RoadSegmentView> segments;
   final List<RoadDestinationView> destinations;
+  final List<RoadObservationView> observations;
 
   RoadGraphSnapshotView copyWith({
     int? routingRevision,
@@ -198,6 +245,7 @@ class RoadGraphSnapshotView {
     nodes: nodes,
     segments: segments ?? this.segments,
     destinations: destinations ?? this.destinations,
+    observations: observations,
   );
 }
 
@@ -221,6 +269,7 @@ class RoadReportView {
     this.verifyDecision,
     this.isLocalDraft = false,
     this.pendingIdempotencyKey,
+    this.draftPhotoBase64,
   });
 
   final String reportId;
@@ -241,6 +290,7 @@ class RoadReportView {
   final RoadVerifyDecision? verifyDecision;
   final bool isLocalDraft;
   final String? pendingIdempotencyKey;
+  final String? draftPhotoBase64;
 }
 
 class CreateRoadReportCommand {
@@ -254,6 +304,7 @@ class CreateRoadReportCommand {
     this.direction,
     this.profile,
     this.note,
+    this.photoBase64,
   });
 
   final String idempotencyKey;
@@ -265,6 +316,7 @@ class CreateRoadReportCommand {
   final RoadTravelProfile? profile;
   final DateTime observedAtUtc;
   final String? note;
+  final String? photoBase64;
 }
 
 class VerifyRoadReportCommand {

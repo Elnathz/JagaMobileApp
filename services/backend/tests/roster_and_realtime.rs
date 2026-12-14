@@ -124,6 +124,7 @@ async fn send_req(
 struct SeedFixture {
     community_id: Uuid,
     rt01_id: Uuid,
+    hh01_id: Uuid,
     desa_token: String,
     rt01_token: String,
     resident_token: String,
@@ -206,10 +207,84 @@ async fn seed_base_fixture(pool: &PgPool, app: &Router) -> SeedFixture {
     SeedFixture {
         community_id,
         rt01_id,
+        hh01_id,
         desa_token: tokens[0].clone(),
         rt01_token: tokens[1].clone(),
         resident_token: tokens[2].clone(),
     }
+}
+
+#[tokio::test]
+async fn member_can_submit_and_coordinator_can_review_family_request_once() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_base_fixture(&temp.pool, &app).await;
+    let id = Uuid::new_v4();
+    let path = "/api/v1/family-roster-requests";
+    let payload =
+        json!({"id": id, "mode": "operational", "proposed_name": "Siti", "age_band": "ADULT"});
+    for _ in 0..2 {
+        let (status, row) = send_req(
+            &app,
+            Method::POST,
+            path,
+            Some(&fix.resident_token),
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert_eq!(row["data"]["status"], "PENDING");
+    }
+    let review = format!("{path}/{id}/review");
+    let payload = json!({"mode": "operational", "accept": true});
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &review,
+        Some(&fix.resident_token),
+        Some(payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for _ in 0..2 {
+        let (status, row) = send_req(
+            &app,
+            Method::POST,
+            &review,
+            Some(&fix.rt01_token),
+            Some(payload.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert_eq!(row["data"]["status"], "ACCEPTED");
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM residents WHERE household_id = $1 AND display_name = 'Siti'",
+    )
+    .bind(fix.hh01_id)
+    .fetch_one(&temp.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    let (_, list) = send_req(
+        &app,
+        Method::GET,
+        &format!("{path}?mode=operational"),
+        Some(&fix.resident_token),
+        None,
+    )
+    .await;
+    assert_eq!(list["data"][0]["status"], "ACCEPTED");
+    let (_, drills) = send_req(
+        &app,
+        Method::GET,
+        &format!("{path}?mode=drill"),
+        Some(&fix.resident_token),
+        None,
+    )
+    .await;
+    assert_eq!(drills["data"], json!([]));
+    temp.cleanup().await;
 }
 
 #[tokio::test]
@@ -274,6 +349,46 @@ async fn roster_crud_scope_and_deterministic_priority_override() {
     assert_eq!(st, StatusCode::CREATED, "create resident: {res_body}");
     assert_eq!(res_body["data"]["priority_band"], "UNASSESSED");
     let res_id = res_body["data"]["id"].as_str().expect("res_id");
+
+    let profile = format!("/api/v1/residents/{res_id}/profile");
+    let edit = json!({
+        "expected_version": res_body["data"]["version"], "display_name": "Siti",
+        "age_band": "ADULT", "need_codes": ["mobility_support"], "mark_assessed": true,
+    });
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &profile,
+        Some(&fix.rt01_token),
+        Some(edit.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, saved) = send_req(
+        &app,
+        Method::POST,
+        &profile,
+        Some(&fix.desa_token),
+        Some(edit.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "update resident profile: {saved}");
+    let row: (String, String) =
+        sqlx::query_as("SELECT display_name, age_band FROM residents WHERE id::text = $1")
+            .bind(res_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("Siti".into(), "ADULT".into()));
+    let (status, _) = send_req(
+        &app,
+        Method::POST,
+        &profile,
+        Some(&fix.desa_token),
+        Some(edit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     // 4. Resident in RT 01 cannot view RT 02 resident's needs or priority
     let (st, _) = send_req(

@@ -20,6 +20,8 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
   String _selectedChannel = 'app';
   String _selectedMethod = 'self';
   late final ReportVersionView? _viewedReport;
+  late final Future<List<ReportVersionView>> _history;
+  late final Future<VolcanoNotices?> _notices;
   ReportAckContext? _viewedAck;
   late final SessionState _openedSession;
   late final AppMode _openedMode;
@@ -32,6 +34,13 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     super.initState();
     final controller = widget.controller;
     _viewedReport = widget.report ?? controller.latestReport;
+    _history = _viewedReport == null || !_viewedReport.isCurrent
+        ? Future.value(const [])
+        : controller.readVolcanoHistory(_viewedReport.volcanoId);
+    _notices =
+        _viewedReport?.dataMode == DataMode.live && _viewedReport!.isCurrent
+        ? controller.readVolcanoNotices(_viewedReport.volcanoId)
+        : Future.value();
     _openedSession = controller.session;
     _openedMode = controller.activeAppMode;
     _captureAckContext();
@@ -266,26 +275,155 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              currentReport.volcanoName,
+                              displayReportLabel(
+                                    currentReport.volcanoName,
+                                    dataMode: currentReport.dataMode,
+                                  ) ??
+                                  'Gunung api',
                               style: tt.headlineMedium,
                             ),
-                            if (currentReport.title != null) ...[
+                            if (displayReportLabel(
+                                  currentReport.title,
+                                  dataMode: currentReport.dataMode,
+                                )
+                                case final title?) ...[
                               const SizedBox(height: 6),
-                              _ReportSummaryBlock(
-                                rawTitle: currentReport.title!,
-                              ),
+                              _ReportSummaryBlock(rawTitle: title),
                             ],
                             const SizedBox(height: 14),
-                            _ActivityStatusBanner(
-                              levelText: levelText,
-                              isLive: isLive,
-                            ),
+                            _ActivityStatusBanner(levelText: levelText),
                             if (recommendation != null) ...[
                               const SizedBox(height: 18),
                               Text('Arahan dan Imbauan', style: tt.titleMedium),
                               const SizedBox(height: 10),
                               _RecommendationList(text: recommendation),
                             ],
+                            if (hasOfficialReport &&
+                                (currentReport.visualObservation
+                                            ?.trim()
+                                            .isNotEmpty ==
+                                        true ||
+                                    currentReport
+                                        .seismicObservations
+                                        .isNotEmpty)) ...[
+                              const SizedBox(height: 14),
+                              ExpansionTile(
+                                tilePadding: EdgeInsets.zero,
+                                title: const Text('Hasil pengamatan PVMBG'),
+                                children: [
+                                  if (currentReport.visualObservation
+                                      case final visual?)
+                                    ListTile(
+                                      title: const Text('Pengamatan visual'),
+                                      subtitle: Text(visual),
+                                    ),
+                                  if (currentReport
+                                      .seismicObservations
+                                      .isNotEmpty)
+                                    ListTile(
+                                      title: const Text('Kegempaan'),
+                                      subtitle: Text(
+                                        currentReport.seismicObservations.join(
+                                          '\n\n',
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                            if (hasOfficialReport)
+                              FutureBuilder<List<ReportVersionView>>(
+                                future: _history,
+                                builder: (context, snapshot) {
+                                  final reports = snapshot.data ?? const [];
+                                  if (reports.isEmpty) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return ExpansionTile(
+                                    tilePadding: EdgeInsets.zero,
+                                    title: const Text(
+                                      'Riwayat laporan tersimpan',
+                                    ),
+                                    children: [
+                                      for (final report in reports)
+                                        ListTile(
+                                          title: Text(
+                                            report.issuedAtUtc == null
+                                                ? 'Tanggal belum tersedia'
+                                                : formatUtcDateOnly(
+                                                    report.issuedAtUtc!,
+                                                  ),
+                                          ),
+                                          trailing: const Icon(
+                                            Icons.chevron_right,
+                                          ),
+                                          onTap: () =>
+                                              Navigator.of(context).push(
+                                                MaterialPageRoute<void>(
+                                                  builder: (_) =>
+                                                      ReportDetailScreen(
+                                                        controller: controller,
+                                                        report: report,
+                                                      ),
+                                                ),
+                                              ),
+                                        ),
+                                    ],
+                                  );
+                                },
+                              ),
+                            if (hasOfficialReport && currentReport.isCurrent)
+                              FutureBuilder<VolcanoNotices?>(
+                                future: _notices,
+                                builder: (context, snapshot) {
+                                  final notices = snapshot.data;
+                                  if (notices == null ||
+                                      notices.items.isEmpty) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return ExpansionTile(
+                                    tilePadding: EdgeInsets.zero,
+                                    title: const Text(
+                                      'Informasi letusan dan rilis khusus',
+                                    ),
+                                    children: [
+                                      if (notices.fetchedAtUtc
+                                          case final fetched?)
+                                        Text(
+                                          '${notices.isStale ? 'Data terakhir yang tersimpan. ' : ''}Data diambil ${formatUtcTimestamp(fetched)}',
+                                        ),
+                                      for (final notice in notices.items)
+                                        ListTile(
+                                          contentPadding: EdgeInsets.zero,
+                                          title: Text(
+                                            notice.eruption
+                                                ? 'Informasi letusan'
+                                                : 'Rilis khusus PVMBG',
+                                          ),
+                                          subtitle: Text(
+                                            [
+                                              if (DateTime.tryParse(
+                                                    notice.date ?? '',
+                                                  )
+                                                  case final date?)
+                                                notice.eruption
+                                                    ? formatUtcTimestamp(date)
+                                                    : formatUtcDateOnly(date),
+                                              notice.text,
+                                            ].join('\n'),
+                                          ),
+                                          onTap: notice.url == null
+                                              ? null
+                                              : () => launchUrl(
+                                                  notice.url!,
+                                                  mode: LaunchMode
+                                                      .externalApplication,
+                                                ),
+                                        ),
+                                    ],
+                                  );
+                                },
+                              ),
                             const SizedBox(height: 14),
                             SizedBox(
                               width: double.infinity,
@@ -531,42 +669,19 @@ class _ReportSummaryBlock extends StatelessWidget {
 }
 
 class _ActivityStatusBanner extends StatelessWidget {
-  const _ActivityStatusBanner({required this.levelText, required this.isLive});
+  const _ActivityStatusBanner({required this.levelText});
 
   final String levelText;
-  final bool isLive;
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final lower = levelText.toLowerCase();
-    final isHigh = lower.contains('awas') || lower.contains('level iv');
-    final isAlert =
-        lower.contains('siaga') ||
-        lower.contains('level iii') ||
-        lower.contains('waspada') ||
-        lower.contains('level ii');
-
-    final bgColor = !isLive
-        ? c.neutralTint
-        : isHigh
-        ? c.dangerTint
-        : isAlert
-        ? c.warningTint
-        : c.neutralTint;
-    final accentColor = !isLive
-        ? c.textSecondary
-        : isHigh
-        ? c.dangerText
-        : isAlert
-        ? c.warningText
-        : c.primary;
-    final icon = isHigh
+    final rank = volcanoLevelRank(levelText);
+    final (bgColor, accentColor) = volcanoLevelPalette(c, levelText);
+    final icon = rank >= 3
         ? Icons.warning_amber_rounded
-        : isAlert
-        ? Icons.info_outline_rounded
-        : Icons.verified_outlined;
+        : Icons.info_outline_rounded;
 
     return Container(
       width: double.infinity,
@@ -575,7 +690,7 @@ class _ActivityStatusBanner extends StatelessWidget {
         color: bgColor,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isHigh || isAlert
+          color: rank > 0
               ? accentColor.withValues(alpha: 0.35)
               : c.borderHairline,
         ),
@@ -605,7 +720,7 @@ class _ActivityStatusBanner extends StatelessWidget {
                 Text(
                   levelText,
                   style: tt.titleMedium?.copyWith(
-                    color: isHigh || isAlert ? accentColor : null,
+                    color: accentColor,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -626,11 +741,21 @@ class _RecommendationList extends StatelessWidget {
   static List<String> _splitPoints(String raw) {
     final normalized = raw.trim();
     if (normalized.isEmpty) return const [];
-    final matches = RegExp(r'\(\d+\)\s*').allMatches(normalized).toList();
+    var matches = RegExp(r'\(\d+\)\s*').allMatches(normalized).toList();
     if (matches.length < 2) {
-      return [normalized];
+      matches = RegExp(
+        r'(?:^|\s)\d{1,2}[.)]\s+(?=[A-Z\[])',
+      ).allMatches(normalized).toList();
     }
-    final items = <String>[];
+    if (matches.length < 2) {
+      return normalized
+          .split(RegExp(r'\n[ \t]*\n'))
+          .map((paragraph) => paragraph.trim())
+          .where((paragraph) => paragraph.isNotEmpty)
+          .toList(growable: false);
+    }
+    final introduction = normalized.substring(0, matches.first.start).trim();
+    final items = <String>[if (introduction.isNotEmpty) introduction];
     for (var i = 0; i < matches.length; i++) {
       final start = matches[i].end;
       final end = i + 1 < matches.length

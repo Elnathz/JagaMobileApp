@@ -5,6 +5,13 @@ import '../../app/theme/jaga_tokens.dart';
 import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 
+String friendlyDataSource(String? raw) {
+  final v = (raw ?? '').toLowerCase();
+  if (v.contains('synthetic_fixture')) return 'Pendataan awal desa';
+  if (v.contains('synthetic')) return 'Penilaian awal sistem';
+  return raw ?? '';
+}
+
 String displayAgeBand(String? band) => switch (band) {
   'INFANT' => 'Bayi / balita (0-5 thn)',
   'CHILD' => 'Anak (6-17 thn)',
@@ -73,9 +80,11 @@ class CoordinatorRosterAndAccountsScreen extends StatefulWidget {
   const CoordinatorRosterAndAccountsScreen({
     super.key,
     required this.controller,
+    this.onEditResident,
   });
 
   final AppController controller;
+  final Future<void> Function(ResidentView)? onEditResident;
 
   @override
   State<CoordinatorRosterAndAccountsScreen> createState() =>
@@ -236,7 +245,7 @@ class _CoordinatorRosterAndAccountsScreenState
     );
     if (resetDone == true) {
       _setFeedback(
-        'Kata sandi untuk ${account.username} berhasil direset dan sesi perangkat lama telah dicabut.',
+        'Kata sandi untuk ${humanizeStaffUsername(account.username)} berhasil direset dan sesi perangkat lama telah dicabut.',
       );
     }
   }
@@ -253,7 +262,7 @@ class _CoordinatorRosterAndAccountsScreenState
       builder: (_) => _DeactivateEntitySheet(
         title: 'Nonaktifkan Akun Pengguna',
         subjectName:
-            '${account.username} (${displayUserRoleLabel(account.role)})',
+            '${humanizeStaffUsername(account.username)} (${displayUserRoleLabel(account.role)})',
         helperNote:
             'Menonaktifkan akun langsung mencabut semua sesi, kunci perangkat, dan izin delegasi aktif.',
         reasonHint: 'Mis. petugas sudah selesai bertugas atau perangkat hilang',
@@ -265,7 +274,9 @@ class _CoordinatorRosterAndAccountsScreenState
       ),
     );
     if (res != null) {
-      _setFeedback('Akun ${account.username} berhasil dinonaktifkan.');
+      _setFeedback(
+        'Akun ${humanizeStaffUsername(account.username)} berhasil dinonaktifkan.',
+      );
     }
   }
 
@@ -283,7 +294,7 @@ class _CoordinatorRosterAndAccountsScreenState
     );
     if (res != null) {
       _setFeedback(
-        'Izin delegasi berhasil ditambahkan untuk ${account.username}.',
+        'Izin delegasi berhasil ditambahkan untuk ${humanizeStaffUsername(account.username)}.',
       );
     }
   }
@@ -323,7 +334,7 @@ class _CoordinatorRosterAndAccountsScreenState
               if (!controller.supportsRosterAccountAdmin) ...[
                 _RosterBanner(
                   message:
-                      'Perubahan roster dan lifecycle akun memerlukan koneksi endpoint admin server yang aktif.',
+                      'Sambungkan HP ke internet untuk mengubah daftar warga atau akun.',
                   color: c.warningText,
                   background: c.warningTint,
                 ),
@@ -492,12 +503,20 @@ class _CoordinatorRosterAndAccountsScreenState
                     if (person.assessedSource != null) ...[
                       const SizedBox(height: 4),
                       Text(
-                        'Sumber data: ${person.assessedSource}',
+                        'Sumber data: ${friendlyDataSource(person.assessedSource)}',
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
                       ),
                     ],
                     if (person.active && controller.canManageRoster) ...[
                       const SizedBox(height: 10),
+                      if (widget.onEditResident != null)
+                        TextButton(
+                          key: ValueKey('roster-edit-${person.id}'),
+                          onPressed: controller.isBusy
+                              ? null
+                              : () => widget.onEditResident!(person),
+                          child: const Text('Perbarui profil'),
+                        ),
                       OutlinedButton(
                         key: ValueKey('ra-deactivate-res-${person.id}'),
                         style: OutlinedButton.styleFrom(
@@ -582,7 +601,7 @@ class _CoordinatorRosterAndAccountsScreenState
                     if (hh.rosterSource != null) ...[
                       const SizedBox(height: 4),
                       Text(
-                        'Sumber pencatatan: ${hh.rosterSource}',
+                        'Sumber pencatatan: ${friendlyDataSource(hh.rosterSource)}',
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
                       ),
                     ],
@@ -742,7 +761,10 @@ class _CoordinatorRosterAndAccountsScreenState
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text(account.username, style: tt.titleMedium),
+                    Text(
+                      humanizeStaffUsername(account.username),
+                      style: tt.titleMedium,
+                    ),
                     if (account.areaLabel != null)
                       Text(account.areaLabel!, style: tt.bodySmall),
                     if (account.householdCode != null)
@@ -785,7 +807,7 @@ class _CoordinatorRosterAndAccountsScreenState
                                       );
                                       if (res != null) {
                                         _setFeedback(
-                                          'Izin ${displayCapabilityLabel(grant.capability)} untuk ${account.username} dicabut.',
+                                          'Izin ${displayCapabilityLabel(grant.capability)} untuk ${humanizeStaffUsername(account.username)} dicabut.',
                                         );
                                       }
                                     },
@@ -1915,7 +1937,9 @@ class _ResetPasswordSheetState extends State<_ResetPasswordSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Akun: ${widget.account.username}'),
+                            Text(
+                              'Akun: ${humanizeStaffUsername(widget.account.username)}',
+                            ),
                             Text('Sandi sementara baru: $_newTempPassword'),
                             const SizedBox(height: 4),
                             Text(
@@ -1951,7 +1975,7 @@ class _ResetPasswordSheetState extends State<_ResetPasswordSheet> {
                       Text('Reset Kata Sandi Akun', style: tt.titleLarge),
                       const SizedBox(height: 4),
                       Text(
-                        '${widget.account.username} · Semua sesi dan kunci perangkat aktif akan dicabut.',
+                        '${humanizeStaffUsername(widget.account.username)} · Semua sesi dan kunci perangkat aktif akan dicabut.',
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
                       ),
                       const SizedBox(height: 12),
@@ -2070,7 +2094,7 @@ class _IssueGrantSheetState extends State<_IssueGrantSheet> {
                 Text('Delegasikan Izin Staf', style: tt.titleLarge),
                 const SizedBox(height: 4),
                 Text(
-                  '${widget.account.username} (${displayUserRoleLabel(widget.account.role)})',
+                  '${humanizeStaffUsername(widget.account.username)} (${displayUserRoleLabel(widget.account.role)})',
                   style: tt.titleMedium,
                 ),
                 const SizedBox(height: 12),

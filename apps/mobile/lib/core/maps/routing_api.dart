@@ -232,6 +232,7 @@ class RoadSnapshot {
     required this.nodes,
     required this.destinations,
     required this.segments,
+    this.observations = const [],
   });
 
   final String community;
@@ -247,6 +248,7 @@ class RoadSnapshot {
   final List<RoadNode> nodes;
   final List<RoutingDestination> destinations;
   final List<RoadSegment> segments;
+  final List<RoadObservationView> observations;
 
   factory RoadSnapshot._fromJson(
     Map<String, dynamic> json, {
@@ -277,6 +279,13 @@ class RoadSnapshot {
       segments: _asList(json, 'segments', requestId)
           .map((item) => RoadSegment._fromJson(item, requestId))
           .toList(growable: false),
+      observations: json['observations'] == null
+          ? const []
+          : _asList(
+              json,
+              'observations',
+              requestId,
+            ).map(RoadObservationView.fromJson).toList(growable: false),
     );
   }
 }
