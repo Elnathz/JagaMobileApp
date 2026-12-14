@@ -36,7 +36,10 @@ class _KoordinatorShellState extends State<KoordinatorShell> {
       ),
       _CoordinatorRosterTab(controller: widget.controller),
       _CoordinatorOperationTab(controller: widget.controller),
-      ProfileScreen(controller: widget.controller),
+      ProfileScreen(
+        controller: widget.controller,
+        onBack: () => setState(() => _tabIndex = 0),
+      ),
     ];
 
     return Scaffold(

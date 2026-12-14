@@ -277,9 +277,10 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
 }
 
 class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key, required this.controller});
+  const ProfileScreen({super.key, required this.controller, this.onBack});
 
   final AppController controller;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -316,19 +317,105 @@ class ProfileScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
               ],
-              Text('Profil dan Akun', style: tt.headlineMedium),
+              Row(
+                children: [
+                  if (onBack != null || Navigator.of(context).canPop()) ...[
+                    IconButton.outlined(
+                      key: const ValueKey('profile-back-button'),
+                      tooltip: 'Kembali ke Beranda',
+                      onPressed: () {
+                        if (Navigator.of(context).canPop()) {
+                          Navigator.of(context).pop();
+                        } else {
+                          onBack?.call();
+                        }
+                      },
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Text('Profil dan Akun', style: tt.headlineMedium),
+                  ),
+                ],
+              ),
               const SizedBox(height: 14),
               JagaSectionCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(controller.roleDisplayName, style: tt.titleLarge),
-                    const SizedBox(height: 4),
-                    Text(controller.scopeSummary, style: tt.bodyMedium),
-                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        JagaInitialAvatar(
+                          name: controller.roleDisplayName,
+                          size: 46,
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                controller.roleDisplayName,
+                                style: tt.titleLarge,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                controller.scopeSummary,
+                                style: tt.bodyMedium?.copyWith(
+                                  color: c.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: controller.isPrivateScopeLocked
+                            ? c.warningTint
+                            : c.brandTint,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            controller.isPrivateScopeLocked
+                                ? Icons.lock_outline_rounded
+                                : Icons.verified_user_outlined,
+                            size: 14,
+                            color: controller.isPrivateScopeLocked
+                                ? c.warningText
+                                : c.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              controller.isPrivateScopeLocked
+                                  ? 'Perlu verifikasi ulang'
+                                  : 'Akun aktif terverifikasi',
+                              style: tt.labelSmall?.copyWith(
+                                color: controller.isPrivateScopeLocked
+                                    ? c.warningText
+                                    : c.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     Text(
-                      'ID Akun ${session.accountId ?? "-"}. Hak akses ditentukan server dan tidak dapat diubah mandiri.',
-                      style: tt.bodySmall,
+                      'Peran dan wilayah tugas Anda diatur oleh koordinator desa agar data tetap aman.',
+                      style: tt.bodySmall?.copyWith(color: c.textSecondary),
                     ),
                   ],
                 ),

@@ -47,7 +47,10 @@ class _WargaShellState extends State<WargaShell> {
       ),
       VolcanoMapScreen(controller: widget.controller),
       _FamilyTab(controller: widget.controller),
-      ProfileScreen(controller: widget.controller),
+      ProfileScreen(
+        controller: widget.controller,
+        onBack: () => setState(() => _tabIndex = 0),
+      ),
     ];
 
     return Scaffold(
@@ -738,6 +741,29 @@ class _WargaHomeTab extends StatelessWidget {
               ],
             ),
           ),
+          if (controller.publicVolcanoes.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            JagaVolcanoConditionSection(
+              volcanoes: controller.publicVolcanoes,
+              reports: controller.currentReports,
+              onOpenMap: () => onSwitchTab(1),
+              onSelectVolcano: (volcano, selectedReport) {
+                if (selectedReport != null) {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      ReportDetailScreen(
+                        controller: controller,
+                        report: selectedReport,
+                      ),
+                    ),
+                  );
+                } else {
+                  onSwitchTab(1);
+                }
+              },
+            ),
+          ],
         ],
       ),
     );
