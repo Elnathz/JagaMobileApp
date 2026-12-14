@@ -97,6 +97,40 @@ class $PublicVolcanoesTable extends PublicVolcanoes
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _activitySinceUtcMeta = const VerificationMeta(
+    'activitySinceUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> activitySinceUtc =
+      GeneratedColumn<DateTime>(
+        'activity_since_utc',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _activityCheckedAtUtcMeta =
+      const VerificationMeta('activityCheckedAtUtc');
+  @override
+  late final GeneratedColumn<DateTime> activityCheckedAtUtc =
+      GeneratedColumn<DateTime>(
+        'activity_checked_at_utc',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _activityValidUntilUtcMeta =
+      const VerificationMeta('activityValidUntilUtc');
+  @override
+  late final GeneratedColumn<DateTime> activityValidUntilUtc =
+      GeneratedColumn<DateTime>(
+        'activity_valid_until_utc',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _cachedAtUtcMeta = const VerificationMeta(
     'cachedAtUtc',
   );
@@ -118,6 +152,9 @@ class $PublicVolcanoesTable extends PublicVolcanoes
     latitude,
     longitude,
     latestLevelRaw,
+    activitySinceUtc,
+    activityCheckedAtUtc,
+    activityValidUntilUtc,
     cachedAtUtc,
   ];
   @override
@@ -191,6 +228,33 @@ class $PublicVolcanoesTable extends PublicVolcanoes
         ),
       );
     }
+    if (data.containsKey('activity_since_utc')) {
+      context.handle(
+        _activitySinceUtcMeta,
+        activitySinceUtc.isAcceptableOrUnknown(
+          data['activity_since_utc']!,
+          _activitySinceUtcMeta,
+        ),
+      );
+    }
+    if (data.containsKey('activity_checked_at_utc')) {
+      context.handle(
+        _activityCheckedAtUtcMeta,
+        activityCheckedAtUtc.isAcceptableOrUnknown(
+          data['activity_checked_at_utc']!,
+          _activityCheckedAtUtcMeta,
+        ),
+      );
+    }
+    if (data.containsKey('activity_valid_until_utc')) {
+      context.handle(
+        _activityValidUntilUtcMeta,
+        activityValidUntilUtc.isAcceptableOrUnknown(
+          data['activity_valid_until_utc']!,
+          _activityValidUntilUtcMeta,
+        ),
+      );
+    }
     if (data.containsKey('cached_at_utc')) {
       context.handle(
         _cachedAtUtcMeta,
@@ -243,6 +307,18 @@ class $PublicVolcanoesTable extends PublicVolcanoes
         DriftSqlType.string,
         data['${effectivePrefix}latest_level_raw'],
       ),
+      activitySinceUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}activity_since_utc'],
+      ),
+      activityCheckedAtUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}activity_checked_at_utc'],
+      ),
+      activityValidUntilUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}activity_valid_until_utc'],
+      ),
       cachedAtUtc: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}cached_at_utc'],
@@ -266,6 +342,9 @@ class PublicVolcanoRow extends DataClass
   final double? latitude;
   final double? longitude;
   final String? latestLevelRaw;
+  final DateTime? activitySinceUtc;
+  final DateTime? activityCheckedAtUtc;
+  final DateTime? activityValidUntilUtc;
   final DateTime cachedAtUtc;
   const PublicVolcanoRow({
     required this.id,
@@ -276,6 +355,9 @@ class PublicVolcanoRow extends DataClass
     this.latitude,
     this.longitude,
     this.latestLevelRaw,
+    this.activitySinceUtc,
+    this.activityCheckedAtUtc,
+    this.activityValidUntilUtc,
     required this.cachedAtUtc,
   });
   @override
@@ -294,6 +376,17 @@ class PublicVolcanoRow extends DataClass
     }
     if (!nullToAbsent || latestLevelRaw != null) {
       map['latest_level_raw'] = Variable<String>(latestLevelRaw);
+    }
+    if (!nullToAbsent || activitySinceUtc != null) {
+      map['activity_since_utc'] = Variable<DateTime>(activitySinceUtc);
+    }
+    if (!nullToAbsent || activityCheckedAtUtc != null) {
+      map['activity_checked_at_utc'] = Variable<DateTime>(activityCheckedAtUtc);
+    }
+    if (!nullToAbsent || activityValidUntilUtc != null) {
+      map['activity_valid_until_utc'] = Variable<DateTime>(
+        activityValidUntilUtc,
+      );
     }
     map['cached_at_utc'] = Variable<DateTime>(cachedAtUtc);
     return map;
@@ -315,6 +408,15 @@ class PublicVolcanoRow extends DataClass
       latestLevelRaw: latestLevelRaw == null && nullToAbsent
           ? const Value.absent()
           : Value(latestLevelRaw),
+      activitySinceUtc: activitySinceUtc == null && nullToAbsent
+          ? const Value.absent()
+          : Value(activitySinceUtc),
+      activityCheckedAtUtc: activityCheckedAtUtc == null && nullToAbsent
+          ? const Value.absent()
+          : Value(activityCheckedAtUtc),
+      activityValidUntilUtc: activityValidUntilUtc == null && nullToAbsent
+          ? const Value.absent()
+          : Value(activityValidUntilUtc),
       cachedAtUtc: Value(cachedAtUtc),
     );
   }
@@ -333,6 +435,15 @@ class PublicVolcanoRow extends DataClass
       latitude: serializer.fromJson<double?>(json['latitude']),
       longitude: serializer.fromJson<double?>(json['longitude']),
       latestLevelRaw: serializer.fromJson<String?>(json['latestLevelRaw']),
+      activitySinceUtc: serializer.fromJson<DateTime?>(
+        json['activitySinceUtc'],
+      ),
+      activityCheckedAtUtc: serializer.fromJson<DateTime?>(
+        json['activityCheckedAtUtc'],
+      ),
+      activityValidUntilUtc: serializer.fromJson<DateTime?>(
+        json['activityValidUntilUtc'],
+      ),
       cachedAtUtc: serializer.fromJson<DateTime>(json['cachedAtUtc']),
     );
   }
@@ -348,6 +459,13 @@ class PublicVolcanoRow extends DataClass
       'latitude': serializer.toJson<double?>(latitude),
       'longitude': serializer.toJson<double?>(longitude),
       'latestLevelRaw': serializer.toJson<String?>(latestLevelRaw),
+      'activitySinceUtc': serializer.toJson<DateTime?>(activitySinceUtc),
+      'activityCheckedAtUtc': serializer.toJson<DateTime?>(
+        activityCheckedAtUtc,
+      ),
+      'activityValidUntilUtc': serializer.toJson<DateTime?>(
+        activityValidUntilUtc,
+      ),
       'cachedAtUtc': serializer.toJson<DateTime>(cachedAtUtc),
     };
   }
@@ -361,6 +479,9 @@ class PublicVolcanoRow extends DataClass
     Value<double?> latitude = const Value.absent(),
     Value<double?> longitude = const Value.absent(),
     Value<String?> latestLevelRaw = const Value.absent(),
+    Value<DateTime?> activitySinceUtc = const Value.absent(),
+    Value<DateTime?> activityCheckedAtUtc = const Value.absent(),
+    Value<DateTime?> activityValidUntilUtc = const Value.absent(),
     DateTime? cachedAtUtc,
   }) => PublicVolcanoRow(
     id: id ?? this.id,
@@ -373,6 +494,15 @@ class PublicVolcanoRow extends DataClass
     latestLevelRaw: latestLevelRaw.present
         ? latestLevelRaw.value
         : this.latestLevelRaw,
+    activitySinceUtc: activitySinceUtc.present
+        ? activitySinceUtc.value
+        : this.activitySinceUtc,
+    activityCheckedAtUtc: activityCheckedAtUtc.present
+        ? activityCheckedAtUtc.value
+        : this.activityCheckedAtUtc,
+    activityValidUntilUtc: activityValidUntilUtc.present
+        ? activityValidUntilUtc.value
+        : this.activityValidUntilUtc,
     cachedAtUtc: cachedAtUtc ?? this.cachedAtUtc,
   );
   PublicVolcanoRow copyWithCompanion(PublicVolcanoesCompanion data) {
@@ -389,6 +519,15 @@ class PublicVolcanoRow extends DataClass
       latestLevelRaw: data.latestLevelRaw.present
           ? data.latestLevelRaw.value
           : this.latestLevelRaw,
+      activitySinceUtc: data.activitySinceUtc.present
+          ? data.activitySinceUtc.value
+          : this.activitySinceUtc,
+      activityCheckedAtUtc: data.activityCheckedAtUtc.present
+          ? data.activityCheckedAtUtc.value
+          : this.activityCheckedAtUtc,
+      activityValidUntilUtc: data.activityValidUntilUtc.present
+          ? data.activityValidUntilUtc.value
+          : this.activityValidUntilUtc,
       cachedAtUtc: data.cachedAtUtc.present
           ? data.cachedAtUtc.value
           : this.cachedAtUtc,
@@ -406,6 +545,9 @@ class PublicVolcanoRow extends DataClass
           ..write('latitude: $latitude, ')
           ..write('longitude: $longitude, ')
           ..write('latestLevelRaw: $latestLevelRaw, ')
+          ..write('activitySinceUtc: $activitySinceUtc, ')
+          ..write('activityCheckedAtUtc: $activityCheckedAtUtc, ')
+          ..write('activityValidUntilUtc: $activityValidUntilUtc, ')
           ..write('cachedAtUtc: $cachedAtUtc')
           ..write(')'))
         .toString();
@@ -421,6 +563,9 @@ class PublicVolcanoRow extends DataClass
     latitude,
     longitude,
     latestLevelRaw,
+    activitySinceUtc,
+    activityCheckedAtUtc,
+    activityValidUntilUtc,
     cachedAtUtc,
   );
   @override
@@ -435,6 +580,9 @@ class PublicVolcanoRow extends DataClass
           other.latitude == this.latitude &&
           other.longitude == this.longitude &&
           other.latestLevelRaw == this.latestLevelRaw &&
+          other.activitySinceUtc == this.activitySinceUtc &&
+          other.activityCheckedAtUtc == this.activityCheckedAtUtc &&
+          other.activityValidUntilUtc == this.activityValidUntilUtc &&
           other.cachedAtUtc == this.cachedAtUtc);
 }
 
@@ -447,6 +595,9 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
   final Value<double?> latitude;
   final Value<double?> longitude;
   final Value<String?> latestLevelRaw;
+  final Value<DateTime?> activitySinceUtc;
+  final Value<DateTime?> activityCheckedAtUtc;
+  final Value<DateTime?> activityValidUntilUtc;
   final Value<DateTime> cachedAtUtc;
   final Value<int> rowid;
   const PublicVolcanoesCompanion({
@@ -458,6 +609,9 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
     this.latitude = const Value.absent(),
     this.longitude = const Value.absent(),
     this.latestLevelRaw = const Value.absent(),
+    this.activitySinceUtc = const Value.absent(),
+    this.activityCheckedAtUtc = const Value.absent(),
+    this.activityValidUntilUtc = const Value.absent(),
     this.cachedAtUtc = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -470,6 +624,9 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
     this.latitude = const Value.absent(),
     this.longitude = const Value.absent(),
     this.latestLevelRaw = const Value.absent(),
+    this.activitySinceUtc = const Value.absent(),
+    this.activityCheckedAtUtc = const Value.absent(),
+    this.activityValidUntilUtc = const Value.absent(),
     required DateTime cachedAtUtc,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
@@ -486,6 +643,9 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
     Expression<double>? latitude,
     Expression<double>? longitude,
     Expression<String>? latestLevelRaw,
+    Expression<DateTime>? activitySinceUtc,
+    Expression<DateTime>? activityCheckedAtUtc,
+    Expression<DateTime>? activityValidUntilUtc,
     Expression<DateTime>? cachedAtUtc,
     Expression<int>? rowid,
   }) {
@@ -498,6 +658,11 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
       if (latestLevelRaw != null) 'latest_level_raw': latestLevelRaw,
+      if (activitySinceUtc != null) 'activity_since_utc': activitySinceUtc,
+      if (activityCheckedAtUtc != null)
+        'activity_checked_at_utc': activityCheckedAtUtc,
+      if (activityValidUntilUtc != null)
+        'activity_valid_until_utc': activityValidUntilUtc,
       if (cachedAtUtc != null) 'cached_at_utc': cachedAtUtc,
       if (rowid != null) 'rowid': rowid,
     });
@@ -512,6 +677,9 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
     Value<double?>? latitude,
     Value<double?>? longitude,
     Value<String?>? latestLevelRaw,
+    Value<DateTime?>? activitySinceUtc,
+    Value<DateTime?>? activityCheckedAtUtc,
+    Value<DateTime?>? activityValidUntilUtc,
     Value<DateTime>? cachedAtUtc,
     Value<int>? rowid,
   }) {
@@ -524,6 +692,10 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
       latestLevelRaw: latestLevelRaw ?? this.latestLevelRaw,
+      activitySinceUtc: activitySinceUtc ?? this.activitySinceUtc,
+      activityCheckedAtUtc: activityCheckedAtUtc ?? this.activityCheckedAtUtc,
+      activityValidUntilUtc:
+          activityValidUntilUtc ?? this.activityValidUntilUtc,
       cachedAtUtc: cachedAtUtc ?? this.cachedAtUtc,
       rowid: rowid ?? this.rowid,
     );
@@ -556,6 +728,19 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
     if (latestLevelRaw.present) {
       map['latest_level_raw'] = Variable<String>(latestLevelRaw.value);
     }
+    if (activitySinceUtc.present) {
+      map['activity_since_utc'] = Variable<DateTime>(activitySinceUtc.value);
+    }
+    if (activityCheckedAtUtc.present) {
+      map['activity_checked_at_utc'] = Variable<DateTime>(
+        activityCheckedAtUtc.value,
+      );
+    }
+    if (activityValidUntilUtc.present) {
+      map['activity_valid_until_utc'] = Variable<DateTime>(
+        activityValidUntilUtc.value,
+      );
+    }
     if (cachedAtUtc.present) {
       map['cached_at_utc'] = Variable<DateTime>(cachedAtUtc.value);
     }
@@ -576,6 +761,9 @@ class PublicVolcanoesCompanion extends UpdateCompanion<PublicVolcanoRow> {
           ..write('latitude: $latitude, ')
           ..write('longitude: $longitude, ')
           ..write('latestLevelRaw: $latestLevelRaw, ')
+          ..write('activitySinceUtc: $activitySinceUtc, ')
+          ..write('activityCheckedAtUtc: $activityCheckedAtUtc, ')
+          ..write('activityValidUntilUtc: $activityValidUntilUtc, ')
           ..write('cachedAtUtc: $cachedAtUtc, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -658,6 +846,29 @@ class $PublicReportsTable extends PublicReports
   late final GeneratedColumn<String> recommendationRaw =
       GeneratedColumn<String>(
         'recommendation_raw',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _visualObservationMeta = const VerificationMeta(
+    'visualObservation',
+  );
+  @override
+  late final GeneratedColumn<String> visualObservation =
+      GeneratedColumn<String>(
+        'visual_observation',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _seismicObservationsJsonMeta =
+      const VerificationMeta('seismicObservationsJson');
+  @override
+  late final GeneratedColumn<String> seismicObservationsJson =
+      GeneratedColumn<String>(
+        'seismic_observations_json',
         aliasedName,
         true,
         type: DriftSqlType.string,
@@ -764,6 +975,8 @@ class $PublicReportsTable extends PublicReports
     title,
     levelRaw,
     recommendationRaw,
+    visualObservation,
+    seismicObservationsJson,
     sourceLabel,
     freshness,
     isCurrent,
@@ -835,6 +1048,24 @@ class $PublicReportsTable extends PublicReports
         recommendationRaw.isAcceptableOrUnknown(
           data['recommendation_raw']!,
           _recommendationRawMeta,
+        ),
+      );
+    }
+    if (data.containsKey('visual_observation')) {
+      context.handle(
+        _visualObservationMeta,
+        visualObservation.isAcceptableOrUnknown(
+          data['visual_observation']!,
+          _visualObservationMeta,
+        ),
+      );
+    }
+    if (data.containsKey('seismic_observations_json')) {
+      context.handle(
+        _seismicObservationsJsonMeta,
+        seismicObservationsJson.isAcceptableOrUnknown(
+          data['seismic_observations_json']!,
+          _seismicObservationsJsonMeta,
         ),
       );
     }
@@ -944,6 +1175,14 @@ class $PublicReportsTable extends PublicReports
         DriftSqlType.string,
         data['${effectivePrefix}recommendation_raw'],
       ),
+      visualObservation: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}visual_observation'],
+      ),
+      seismicObservationsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}seismic_observations_json'],
+      ),
       sourceLabel: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}source_label'],
@@ -993,6 +1232,8 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
   final String? title;
   final String? levelRaw;
   final String? recommendationRaw;
+  final String? visualObservation;
+  final String? seismicObservationsJson;
   final String sourceLabel;
   final String freshness;
   final bool isCurrent;
@@ -1009,6 +1250,8 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     this.title,
     this.levelRaw,
     this.recommendationRaw,
+    this.visualObservation,
+    this.seismicObservationsJson,
     required this.sourceLabel,
     required this.freshness,
     required this.isCurrent,
@@ -1033,6 +1276,14 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     }
     if (!nullToAbsent || recommendationRaw != null) {
       map['recommendation_raw'] = Variable<String>(recommendationRaw);
+    }
+    if (!nullToAbsent || visualObservation != null) {
+      map['visual_observation'] = Variable<String>(visualObservation);
+    }
+    if (!nullToAbsent || seismicObservationsJson != null) {
+      map['seismic_observations_json'] = Variable<String>(
+        seismicObservationsJson,
+      );
     }
     map['source_label'] = Variable<String>(sourceLabel);
     map['freshness'] = Variable<String>(freshness);
@@ -1068,6 +1319,12 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
       recommendationRaw: recommendationRaw == null && nullToAbsent
           ? const Value.absent()
           : Value(recommendationRaw),
+      visualObservation: visualObservation == null && nullToAbsent
+          ? const Value.absent()
+          : Value(visualObservation),
+      seismicObservationsJson: seismicObservationsJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(seismicObservationsJson),
       sourceLabel: Value(sourceLabel),
       freshness: Value(freshness),
       isCurrent: Value(isCurrent),
@@ -1102,6 +1359,12 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
       recommendationRaw: serializer.fromJson<String?>(
         json['recommendationRaw'],
       ),
+      visualObservation: serializer.fromJson<String?>(
+        json['visualObservation'],
+      ),
+      seismicObservationsJson: serializer.fromJson<String?>(
+        json['seismicObservationsJson'],
+      ),
       sourceLabel: serializer.fromJson<String>(json['sourceLabel']),
       freshness: serializer.fromJson<String>(json['freshness']),
       isCurrent: serializer.fromJson<bool>(json['isCurrent']),
@@ -1123,6 +1386,10 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
       'title': serializer.toJson<String?>(title),
       'levelRaw': serializer.toJson<String?>(levelRaw),
       'recommendationRaw': serializer.toJson<String?>(recommendationRaw),
+      'visualObservation': serializer.toJson<String?>(visualObservation),
+      'seismicObservationsJson': serializer.toJson<String?>(
+        seismicObservationsJson,
+      ),
       'sourceLabel': serializer.toJson<String>(sourceLabel),
       'freshness': serializer.toJson<String>(freshness),
       'isCurrent': serializer.toJson<bool>(isCurrent),
@@ -1142,6 +1409,8 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     Value<String?> title = const Value.absent(),
     Value<String?> levelRaw = const Value.absent(),
     Value<String?> recommendationRaw = const Value.absent(),
+    Value<String?> visualObservation = const Value.absent(),
+    Value<String?> seismicObservationsJson = const Value.absent(),
     String? sourceLabel,
     String? freshness,
     bool? isCurrent,
@@ -1160,6 +1429,12 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     recommendationRaw: recommendationRaw.present
         ? recommendationRaw.value
         : this.recommendationRaw,
+    visualObservation: visualObservation.present
+        ? visualObservation.value
+        : this.visualObservation,
+    seismicObservationsJson: seismicObservationsJson.present
+        ? seismicObservationsJson.value
+        : this.seismicObservationsJson,
     sourceLabel: sourceLabel ?? this.sourceLabel,
     freshness: freshness ?? this.freshness,
     isCurrent: isCurrent ?? this.isCurrent,
@@ -1184,6 +1459,12 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
       recommendationRaw: data.recommendationRaw.present
           ? data.recommendationRaw.value
           : this.recommendationRaw,
+      visualObservation: data.visualObservation.present
+          ? data.visualObservation.value
+          : this.visualObservation,
+      seismicObservationsJson: data.seismicObservationsJson.present
+          ? data.seismicObservationsJson.value
+          : this.seismicObservationsJson,
       sourceLabel: data.sourceLabel.present
           ? data.sourceLabel.value
           : this.sourceLabel,
@@ -1215,6 +1496,8 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
           ..write('title: $title, ')
           ..write('levelRaw: $levelRaw, ')
           ..write('recommendationRaw: $recommendationRaw, ')
+          ..write('visualObservation: $visualObservation, ')
+          ..write('seismicObservationsJson: $seismicObservationsJson, ')
           ..write('sourceLabel: $sourceLabel, ')
           ..write('freshness: $freshness, ')
           ..write('isCurrent: $isCurrent, ')
@@ -1236,6 +1519,8 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
     title,
     levelRaw,
     recommendationRaw,
+    visualObservation,
+    seismicObservationsJson,
     sourceLabel,
     freshness,
     isCurrent,
@@ -1256,6 +1541,8 @@ class PublicReport extends DataClass implements Insertable<PublicReport> {
           other.title == this.title &&
           other.levelRaw == this.levelRaw &&
           other.recommendationRaw == this.recommendationRaw &&
+          other.visualObservation == this.visualObservation &&
+          other.seismicObservationsJson == this.seismicObservationsJson &&
           other.sourceLabel == this.sourceLabel &&
           other.freshness == this.freshness &&
           other.isCurrent == this.isCurrent &&
@@ -1274,6 +1561,8 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
   final Value<String?> title;
   final Value<String?> levelRaw;
   final Value<String?> recommendationRaw;
+  final Value<String?> visualObservation;
+  final Value<String?> seismicObservationsJson;
   final Value<String> sourceLabel;
   final Value<String> freshness;
   final Value<bool> isCurrent;
@@ -1291,6 +1580,8 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     this.title = const Value.absent(),
     this.levelRaw = const Value.absent(),
     this.recommendationRaw = const Value.absent(),
+    this.visualObservation = const Value.absent(),
+    this.seismicObservationsJson = const Value.absent(),
     this.sourceLabel = const Value.absent(),
     this.freshness = const Value.absent(),
     this.isCurrent = const Value.absent(),
@@ -1309,6 +1600,8 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     this.title = const Value.absent(),
     this.levelRaw = const Value.absent(),
     this.recommendationRaw = const Value.absent(),
+    this.visualObservation = const Value.absent(),
+    this.seismicObservationsJson = const Value.absent(),
     required String sourceLabel,
     required String freshness,
     this.isCurrent = const Value.absent(),
@@ -1333,6 +1626,8 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     Expression<String>? title,
     Expression<String>? levelRaw,
     Expression<String>? recommendationRaw,
+    Expression<String>? visualObservation,
+    Expression<String>? seismicObservationsJson,
     Expression<String>? sourceLabel,
     Expression<String>? freshness,
     Expression<bool>? isCurrent,
@@ -1351,6 +1646,9 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
       if (title != null) 'title': title,
       if (levelRaw != null) 'level_raw': levelRaw,
       if (recommendationRaw != null) 'recommendation_raw': recommendationRaw,
+      if (visualObservation != null) 'visual_observation': visualObservation,
+      if (seismicObservationsJson != null)
+        'seismic_observations_json': seismicObservationsJson,
       if (sourceLabel != null) 'source_label': sourceLabel,
       if (freshness != null) 'freshness': freshness,
       if (isCurrent != null) 'is_current': isCurrent,
@@ -1371,6 +1669,8 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     Value<String?>? title,
     Value<String?>? levelRaw,
     Value<String?>? recommendationRaw,
+    Value<String?>? visualObservation,
+    Value<String?>? seismicObservationsJson,
     Value<String>? sourceLabel,
     Value<String>? freshness,
     Value<bool>? isCurrent,
@@ -1389,6 +1689,9 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
       title: title ?? this.title,
       levelRaw: levelRaw ?? this.levelRaw,
       recommendationRaw: recommendationRaw ?? this.recommendationRaw,
+      visualObservation: visualObservation ?? this.visualObservation,
+      seismicObservationsJson:
+          seismicObservationsJson ?? this.seismicObservationsJson,
       sourceLabel: sourceLabel ?? this.sourceLabel,
       freshness: freshness ?? this.freshness,
       isCurrent: isCurrent ?? this.isCurrent,
@@ -1424,6 +1727,14 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
     }
     if (recommendationRaw.present) {
       map['recommendation_raw'] = Variable<String>(recommendationRaw.value);
+    }
+    if (visualObservation.present) {
+      map['visual_observation'] = Variable<String>(visualObservation.value);
+    }
+    if (seismicObservationsJson.present) {
+      map['seismic_observations_json'] = Variable<String>(
+        seismicObservationsJson.value,
+      );
     }
     if (sourceLabel.present) {
       map['source_label'] = Variable<String>(sourceLabel.value);
@@ -1465,6 +1776,8 @@ class PublicReportsCompanion extends UpdateCompanion<PublicReport> {
           ..write('title: $title, ')
           ..write('levelRaw: $levelRaw, ')
           ..write('recommendationRaw: $recommendationRaw, ')
+          ..write('visualObservation: $visualObservation, ')
+          ..write('seismicObservationsJson: $seismicObservationsJson, ')
           ..write('sourceLabel: $sourceLabel, ')
           ..write('freshness: $freshness, ')
           ..write('isCurrent: $isCurrent, ')
@@ -13425,6 +13738,28 @@ class $RoadReportDraftsTable extends RoadReportDrafts
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _photoBase64Meta = const VerificationMeta(
+    'photoBase64',
+  );
+  @override
+  late final GeneratedColumn<String> photoBase64 = GeneratedColumn<String>(
+    'photo_base64',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _graphVersionMeta = const VerificationMeta(
+    'graphVersion',
+  );
+  @override
+  late final GeneratedColumn<int> graphVersion = GeneratedColumn<int>(
+    'graph_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _observedAtUtcMeta = const VerificationMeta(
     'observedAtUtc',
   );
@@ -13472,6 +13807,8 @@ class $RoadReportDraftsTable extends RoadReportDrafts
     direction,
     profile,
     note,
+    photoBase64,
+    graphVersion,
     observedAtUtc,
     createdAtUtc,
     lastErrorCode,
@@ -13580,6 +13917,24 @@ class $RoadReportDraftsTable extends RoadReportDrafts
         note.isAcceptableOrUnknown(data['note']!, _noteMeta),
       );
     }
+    if (data.containsKey('photo_base64')) {
+      context.handle(
+        _photoBase64Meta,
+        photoBase64.isAcceptableOrUnknown(
+          data['photo_base64']!,
+          _photoBase64Meta,
+        ),
+      );
+    }
+    if (data.containsKey('graph_version')) {
+      context.handle(
+        _graphVersionMeta,
+        graphVersion.isAcceptableOrUnknown(
+          data['graph_version']!,
+          _graphVersionMeta,
+        ),
+      );
+    }
     if (data.containsKey('observed_at_utc')) {
       context.handle(
         _observedAtUtcMeta,
@@ -13664,6 +14019,14 @@ class $RoadReportDraftsTable extends RoadReportDrafts
         DriftSqlType.string,
         data['${effectivePrefix}note'],
       ),
+      photoBase64: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}photo_base64'],
+      ),
+      graphVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}graph_version'],
+      ),
       observedAtUtc: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}observed_at_utc'],
@@ -13697,6 +14060,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
   final String direction;
   final String profile;
   final String? note;
+  final String? photoBase64;
+  final int? graphVersion;
   final DateTime observedAtUtc;
   final DateTime createdAtUtc;
   final String? lastErrorCode;
@@ -13712,6 +14077,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
     required this.direction,
     required this.profile,
     this.note,
+    this.photoBase64,
+    this.graphVersion,
     required this.observedAtUtc,
     required this.createdAtUtc,
     this.lastErrorCode,
@@ -13731,6 +14098,12 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
     map['profile'] = Variable<String>(profile);
     if (!nullToAbsent || note != null) {
       map['note'] = Variable<String>(note);
+    }
+    if (!nullToAbsent || photoBase64 != null) {
+      map['photo_base64'] = Variable<String>(photoBase64);
+    }
+    if (!nullToAbsent || graphVersion != null) {
+      map['graph_version'] = Variable<int>(graphVersion);
     }
     map['observed_at_utc'] = Variable<DateTime>(observedAtUtc);
     map['created_at_utc'] = Variable<DateTime>(createdAtUtc);
@@ -13753,6 +14126,12 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
       direction: Value(direction),
       profile: Value(profile),
       note: note == null && nullToAbsent ? const Value.absent() : Value(note),
+      photoBase64: photoBase64 == null && nullToAbsent
+          ? const Value.absent()
+          : Value(photoBase64),
+      graphVersion: graphVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(graphVersion),
       observedAtUtc: Value(observedAtUtc),
       createdAtUtc: Value(createdAtUtc),
       lastErrorCode: lastErrorCode == null && nullToAbsent
@@ -13778,6 +14157,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
       direction: serializer.fromJson<String>(json['direction']),
       profile: serializer.fromJson<String>(json['profile']),
       note: serializer.fromJson<String?>(json['note']),
+      photoBase64: serializer.fromJson<String?>(json['photoBase64']),
+      graphVersion: serializer.fromJson<int?>(json['graphVersion']),
       observedAtUtc: serializer.fromJson<DateTime>(json['observedAtUtc']),
       createdAtUtc: serializer.fromJson<DateTime>(json['createdAtUtc']),
       lastErrorCode: serializer.fromJson<String?>(json['lastErrorCode']),
@@ -13798,6 +14179,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
       'direction': serializer.toJson<String>(direction),
       'profile': serializer.toJson<String>(profile),
       'note': serializer.toJson<String?>(note),
+      'photoBase64': serializer.toJson<String?>(photoBase64),
+      'graphVersion': serializer.toJson<int?>(graphVersion),
       'observedAtUtc': serializer.toJson<DateTime>(observedAtUtc),
       'createdAtUtc': serializer.toJson<DateTime>(createdAtUtc),
       'lastErrorCode': serializer.toJson<String?>(lastErrorCode),
@@ -13816,6 +14199,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
     String? direction,
     String? profile,
     Value<String?> note = const Value.absent(),
+    Value<String?> photoBase64 = const Value.absent(),
+    Value<int?> graphVersion = const Value.absent(),
     DateTime? observedAtUtc,
     DateTime? createdAtUtc,
     Value<String?> lastErrorCode = const Value.absent(),
@@ -13831,6 +14216,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
     direction: direction ?? this.direction,
     profile: profile ?? this.profile,
     note: note.present ? note.value : this.note,
+    photoBase64: photoBase64.present ? photoBase64.value : this.photoBase64,
+    graphVersion: graphVersion.present ? graphVersion.value : this.graphVersion,
     observedAtUtc: observedAtUtc ?? this.observedAtUtc,
     createdAtUtc: createdAtUtc ?? this.createdAtUtc,
     lastErrorCode: lastErrorCode.present
@@ -13854,6 +14241,12 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
       direction: data.direction.present ? data.direction.value : this.direction,
       profile: data.profile.present ? data.profile.value : this.profile,
       note: data.note.present ? data.note.value : this.note,
+      photoBase64: data.photoBase64.present
+          ? data.photoBase64.value
+          : this.photoBase64,
+      graphVersion: data.graphVersion.present
+          ? data.graphVersion.value
+          : this.graphVersion,
       observedAtUtc: data.observedAtUtc.present
           ? data.observedAtUtc.value
           : this.observedAtUtc,
@@ -13880,6 +14273,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
           ..write('direction: $direction, ')
           ..write('profile: $profile, ')
           ..write('note: $note, ')
+          ..write('photoBase64: $photoBase64, ')
+          ..write('graphVersion: $graphVersion, ')
           ..write('observedAtUtc: $observedAtUtc, ')
           ..write('createdAtUtc: $createdAtUtc, ')
           ..write('lastErrorCode: $lastErrorCode')
@@ -13900,6 +14295,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
     direction,
     profile,
     note,
+    photoBase64,
+    graphVersion,
     observedAtUtc,
     createdAtUtc,
     lastErrorCode,
@@ -13919,6 +14316,8 @@ class RoadReportDraft extends DataClass implements Insertable<RoadReportDraft> {
           other.direction == this.direction &&
           other.profile == this.profile &&
           other.note == this.note &&
+          other.photoBase64 == this.photoBase64 &&
+          other.graphVersion == this.graphVersion &&
           other.observedAtUtc == this.observedAtUtc &&
           other.createdAtUtc == this.createdAtUtc &&
           other.lastErrorCode == this.lastErrorCode);
@@ -13936,6 +14335,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
   final Value<String> direction;
   final Value<String> profile;
   final Value<String?> note;
+  final Value<String?> photoBase64;
+  final Value<int?> graphVersion;
   final Value<DateTime> observedAtUtc;
   final Value<DateTime> createdAtUtc;
   final Value<String?> lastErrorCode;
@@ -13952,6 +14353,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
     this.direction = const Value.absent(),
     this.profile = const Value.absent(),
     this.note = const Value.absent(),
+    this.photoBase64 = const Value.absent(),
+    this.graphVersion = const Value.absent(),
     this.observedAtUtc = const Value.absent(),
     this.createdAtUtc = const Value.absent(),
     this.lastErrorCode = const Value.absent(),
@@ -13969,6 +14372,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
     required String direction,
     required String profile,
     this.note = const Value.absent(),
+    this.photoBase64 = const Value.absent(),
+    this.graphVersion = const Value.absent(),
     required DateTime observedAtUtc,
     required DateTime createdAtUtc,
     this.lastErrorCode = const Value.absent(),
@@ -13997,6 +14402,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
     Expression<String>? direction,
     Expression<String>? profile,
     Expression<String>? note,
+    Expression<String>? photoBase64,
+    Expression<int>? graphVersion,
     Expression<DateTime>? observedAtUtc,
     Expression<DateTime>? createdAtUtc,
     Expression<String>? lastErrorCode,
@@ -14014,6 +14421,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
       if (direction != null) 'direction': direction,
       if (profile != null) 'profile': profile,
       if (note != null) 'note': note,
+      if (photoBase64 != null) 'photo_base64': photoBase64,
+      if (graphVersion != null) 'graph_version': graphVersion,
       if (observedAtUtc != null) 'observed_at_utc': observedAtUtc,
       if (createdAtUtc != null) 'created_at_utc': createdAtUtc,
       if (lastErrorCode != null) 'last_error_code': lastErrorCode,
@@ -14033,6 +14442,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
     Value<String>? direction,
     Value<String>? profile,
     Value<String?>? note,
+    Value<String?>? photoBase64,
+    Value<int?>? graphVersion,
     Value<DateTime>? observedAtUtc,
     Value<DateTime>? createdAtUtc,
     Value<String?>? lastErrorCode,
@@ -14050,6 +14461,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
       direction: direction ?? this.direction,
       profile: profile ?? this.profile,
       note: note ?? this.note,
+      photoBase64: photoBase64 ?? this.photoBase64,
+      graphVersion: graphVersion ?? this.graphVersion,
       observedAtUtc: observedAtUtc ?? this.observedAtUtc,
       createdAtUtc: createdAtUtc ?? this.createdAtUtc,
       lastErrorCode: lastErrorCode ?? this.lastErrorCode,
@@ -14093,6 +14506,12 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
     if (note.present) {
       map['note'] = Variable<String>(note.value);
     }
+    if (photoBase64.present) {
+      map['photo_base64'] = Variable<String>(photoBase64.value);
+    }
+    if (graphVersion.present) {
+      map['graph_version'] = Variable<int>(graphVersion.value);
+    }
     if (observedAtUtc.present) {
       map['observed_at_utc'] = Variable<DateTime>(observedAtUtc.value);
     }
@@ -14122,6 +14541,8 @@ class RoadReportDraftsCompanion extends UpdateCompanion<RoadReportDraft> {
           ..write('direction: $direction, ')
           ..write('profile: $profile, ')
           ..write('note: $note, ')
+          ..write('photoBase64: $photoBase64, ')
+          ..write('graphVersion: $graphVersion, ')
           ..write('observedAtUtc: $observedAtUtc, ')
           ..write('createdAtUtc: $createdAtUtc, ')
           ..write('lastErrorCode: $lastErrorCode, ')
@@ -14207,6 +14628,9 @@ typedef $$PublicVolcanoesTableCreateCompanionBuilder =
       Value<double?> latitude,
       Value<double?> longitude,
       Value<String?> latestLevelRaw,
+      Value<DateTime?> activitySinceUtc,
+      Value<DateTime?> activityCheckedAtUtc,
+      Value<DateTime?> activityValidUntilUtc,
       required DateTime cachedAtUtc,
       Value<int> rowid,
     });
@@ -14220,6 +14644,9 @@ typedef $$PublicVolcanoesTableUpdateCompanionBuilder =
       Value<double?> latitude,
       Value<double?> longitude,
       Value<String?> latestLevelRaw,
+      Value<DateTime?> activitySinceUtc,
+      Value<DateTime?> activityCheckedAtUtc,
+      Value<DateTime?> activityValidUntilUtc,
       Value<DateTime> cachedAtUtc,
       Value<int> rowid,
     });
@@ -14270,6 +14697,21 @@ class $$PublicVolcanoesTableFilterComposer
 
   ColumnFilters<String> get latestLevelRaw => $composableBuilder(
     column: $table.latestLevelRaw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get activitySinceUtc => $composableBuilder(
+    column: $table.activitySinceUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get activityCheckedAtUtc => $composableBuilder(
+    column: $table.activityCheckedAtUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get activityValidUntilUtc => $composableBuilder(
+    column: $table.activityValidUntilUtc,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -14328,6 +14770,21 @@ class $$PublicVolcanoesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<DateTime> get activitySinceUtc => $composableBuilder(
+    column: $table.activitySinceUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get activityCheckedAtUtc => $composableBuilder(
+    column: $table.activityCheckedAtUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get activityValidUntilUtc => $composableBuilder(
+    column: $table.activityValidUntilUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get cachedAtUtc => $composableBuilder(
     column: $table.cachedAtUtc,
     builder: (column) => ColumnOrderings(column),
@@ -14368,6 +14825,21 @@ class $$PublicVolcanoesTableAnnotationComposer
 
   GeneratedColumn<String> get latestLevelRaw => $composableBuilder(
     column: $table.latestLevelRaw,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get activitySinceUtc => $composableBuilder(
+    column: $table.activitySinceUtc,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get activityCheckedAtUtc => $composableBuilder(
+    column: $table.activityCheckedAtUtc,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get activityValidUntilUtc => $composableBuilder(
+    column: $table.activityValidUntilUtc,
     builder: (column) => column,
   );
 
@@ -14422,6 +14894,9 @@ class $$PublicVolcanoesTableTableManager
                 Value<double?> latitude = const Value.absent(),
                 Value<double?> longitude = const Value.absent(),
                 Value<String?> latestLevelRaw = const Value.absent(),
+                Value<DateTime?> activitySinceUtc = const Value.absent(),
+                Value<DateTime?> activityCheckedAtUtc = const Value.absent(),
+                Value<DateTime?> activityValidUntilUtc = const Value.absent(),
                 Value<DateTime> cachedAtUtc = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => PublicVolcanoesCompanion(
@@ -14433,6 +14908,9 @@ class $$PublicVolcanoesTableTableManager
                 latitude: latitude,
                 longitude: longitude,
                 latestLevelRaw: latestLevelRaw,
+                activitySinceUtc: activitySinceUtc,
+                activityCheckedAtUtc: activityCheckedAtUtc,
+                activityValidUntilUtc: activityValidUntilUtc,
                 cachedAtUtc: cachedAtUtc,
                 rowid: rowid,
               ),
@@ -14446,6 +14924,9 @@ class $$PublicVolcanoesTableTableManager
                 Value<double?> latitude = const Value.absent(),
                 Value<double?> longitude = const Value.absent(),
                 Value<String?> latestLevelRaw = const Value.absent(),
+                Value<DateTime?> activitySinceUtc = const Value.absent(),
+                Value<DateTime?> activityCheckedAtUtc = const Value.absent(),
+                Value<DateTime?> activityValidUntilUtc = const Value.absent(),
                 required DateTime cachedAtUtc,
                 Value<int> rowid = const Value.absent(),
               }) => PublicVolcanoesCompanion.insert(
@@ -14457,6 +14938,9 @@ class $$PublicVolcanoesTableTableManager
                 latitude: latitude,
                 longitude: longitude,
                 latestLevelRaw: latestLevelRaw,
+                activitySinceUtc: activitySinceUtc,
+                activityCheckedAtUtc: activityCheckedAtUtc,
+                activityValidUntilUtc: activityValidUntilUtc,
                 cachedAtUtc: cachedAtUtc,
                 rowid: rowid,
               ),
@@ -14503,6 +14987,8 @@ typedef $$PublicReportsTableCreateCompanionBuilder =
       Value<String?> title,
       Value<String?> levelRaw,
       Value<String?> recommendationRaw,
+      Value<String?> visualObservation,
+      Value<String?> seismicObservationsJson,
       required String sourceLabel,
       required String freshness,
       Value<bool> isCurrent,
@@ -14522,6 +15008,8 @@ typedef $$PublicReportsTableUpdateCompanionBuilder =
       Value<String?> title,
       Value<String?> levelRaw,
       Value<String?> recommendationRaw,
+      Value<String?> visualObservation,
+      Value<String?> seismicObservationsJson,
       Value<String> sourceLabel,
       Value<String> freshness,
       Value<bool> isCurrent,
@@ -14574,6 +15062,16 @@ class $$PublicReportsTableFilterComposer
 
   ColumnFilters<String> get recommendationRaw => $composableBuilder(
     column: $table.recommendationRaw,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get visualObservation => $composableBuilder(
+    column: $table.visualObservation,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get seismicObservationsJson => $composableBuilder(
+    column: $table.seismicObservationsJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -14662,6 +15160,16 @@ class $$PublicReportsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get visualObservation => $composableBuilder(
+    column: $table.visualObservation,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get seismicObservationsJson => $composableBuilder(
+    column: $table.seismicObservationsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get sourceLabel => $composableBuilder(
     column: $table.sourceLabel,
     builder: (column) => ColumnOrderings(column),
@@ -14739,6 +15247,16 @@ class $$PublicReportsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get visualObservation => $composableBuilder(
+    column: $table.visualObservation,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get seismicObservationsJson => $composableBuilder(
+    column: $table.seismicObservationsJson,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get sourceLabel => $composableBuilder(
     column: $table.sourceLabel,
     builder: (column) => column,
@@ -14812,6 +15330,8 @@ class $$PublicReportsTableTableManager
                 Value<String?> title = const Value.absent(),
                 Value<String?> levelRaw = const Value.absent(),
                 Value<String?> recommendationRaw = const Value.absent(),
+                Value<String?> visualObservation = const Value.absent(),
+                Value<String?> seismicObservationsJson = const Value.absent(),
                 Value<String> sourceLabel = const Value.absent(),
                 Value<String> freshness = const Value.absent(),
                 Value<bool> isCurrent = const Value.absent(),
@@ -14829,6 +15349,8 @@ class $$PublicReportsTableTableManager
                 title: title,
                 levelRaw: levelRaw,
                 recommendationRaw: recommendationRaw,
+                visualObservation: visualObservation,
+                seismicObservationsJson: seismicObservationsJson,
                 sourceLabel: sourceLabel,
                 freshness: freshness,
                 isCurrent: isCurrent,
@@ -14848,6 +15370,8 @@ class $$PublicReportsTableTableManager
                 Value<String?> title = const Value.absent(),
                 Value<String?> levelRaw = const Value.absent(),
                 Value<String?> recommendationRaw = const Value.absent(),
+                Value<String?> visualObservation = const Value.absent(),
+                Value<String?> seismicObservationsJson = const Value.absent(),
                 required String sourceLabel,
                 required String freshness,
                 Value<bool> isCurrent = const Value.absent(),
@@ -14865,6 +15389,8 @@ class $$PublicReportsTableTableManager
                 title: title,
                 levelRaw: levelRaw,
                 recommendationRaw: recommendationRaw,
+                visualObservation: visualObservation,
+                seismicObservationsJson: seismicObservationsJson,
                 sourceLabel: sourceLabel,
                 freshness: freshness,
                 isCurrent: isCurrent,
@@ -20688,6 +21214,8 @@ typedef $$RoadReportDraftsTableCreateCompanionBuilder =
       required String direction,
       required String profile,
       Value<String?> note,
+      Value<String?> photoBase64,
+      Value<int?> graphVersion,
       required DateTime observedAtUtc,
       required DateTime createdAtUtc,
       Value<String?> lastErrorCode,
@@ -20706,6 +21234,8 @@ typedef $$RoadReportDraftsTableUpdateCompanionBuilder =
       Value<String> direction,
       Value<String> profile,
       Value<String?> note,
+      Value<String?> photoBase64,
+      Value<int?> graphVersion,
       Value<DateTime> observedAtUtc,
       Value<DateTime> createdAtUtc,
       Value<String?> lastErrorCode,
@@ -20773,6 +21303,16 @@ class $$RoadReportDraftsTableFilterComposer
 
   ColumnFilters<String> get note => $composableBuilder(
     column: $table.note,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get photoBase64 => $composableBuilder(
+    column: $table.photoBase64,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get graphVersion => $composableBuilder(
+    column: $table.graphVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -20856,6 +21396,16 @@ class $$RoadReportDraftsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get photoBase64 => $composableBuilder(
+    column: $table.photoBase64,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get graphVersion => $composableBuilder(
+    column: $table.graphVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get observedAtUtc => $composableBuilder(
     column: $table.observedAtUtc,
     builder: (column) => ColumnOrderings(column),
@@ -20917,6 +21467,16 @@ class $$RoadReportDraftsTableAnnotationComposer
 
   GeneratedColumn<String> get note =>
       $composableBuilder(column: $table.note, builder: (column) => column);
+
+  GeneratedColumn<String> get photoBase64 => $composableBuilder(
+    column: $table.photoBase64,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get graphVersion => $composableBuilder(
+    column: $table.graphVersion,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<DateTime> get observedAtUtc => $composableBuilder(
     column: $table.observedAtUtc,
@@ -20982,6 +21542,8 @@ class $$RoadReportDraftsTableTableManager
                 Value<String> direction = const Value.absent(),
                 Value<String> profile = const Value.absent(),
                 Value<String?> note = const Value.absent(),
+                Value<String?> photoBase64 = const Value.absent(),
+                Value<int?> graphVersion = const Value.absent(),
                 Value<DateTime> observedAtUtc = const Value.absent(),
                 Value<DateTime> createdAtUtc = const Value.absent(),
                 Value<String?> lastErrorCode = const Value.absent(),
@@ -20998,6 +21560,8 @@ class $$RoadReportDraftsTableTableManager
                 direction: direction,
                 profile: profile,
                 note: note,
+                photoBase64: photoBase64,
+                graphVersion: graphVersion,
                 observedAtUtc: observedAtUtc,
                 createdAtUtc: createdAtUtc,
                 lastErrorCode: lastErrorCode,
@@ -21016,6 +21580,8 @@ class $$RoadReportDraftsTableTableManager
                 required String direction,
                 required String profile,
                 Value<String?> note = const Value.absent(),
+                Value<String?> photoBase64 = const Value.absent(),
+                Value<int?> graphVersion = const Value.absent(),
                 required DateTime observedAtUtc,
                 required DateTime createdAtUtc,
                 Value<String?> lastErrorCode = const Value.absent(),
@@ -21032,6 +21598,8 @@ class $$RoadReportDraftsTableTableManager
                 direction: direction,
                 profile: profile,
                 note: note,
+                photoBase64: photoBase64,
+                graphVersion: graphVersion,
                 observedAtUtc: observedAtUtc,
                 createdAtUtc: createdAtUtc,
                 lastErrorCode: lastErrorCode,

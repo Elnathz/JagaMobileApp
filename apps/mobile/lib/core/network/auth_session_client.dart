@@ -151,6 +151,28 @@ class AuthSessionClient {
     return guard.evaluateAndAdvance(_nowUtc(), fromServer: false);
   }
 
+  /// Re-verifies an authenticated session's device lease online after process
+  /// restart so private scope and offline Ed25519 signing unlock using
+  /// server-signed lease claims instead of untrusted device wall clock.
+  Future<StoredSession?> reverifyOnlineLease(SessionState expected) async {
+    final generation = _generation;
+    final provisioned = await scopedRequest(expected, (freshSession) async {
+      return _provision(
+        freshSession,
+        deviceLabel: null,
+        generation: generation,
+      );
+    });
+    _requireCurrent(generation);
+    if (provisioned.deviceId == null || provisioned.keyId == null) {
+      return null;
+    }
+    await _clockGuard?.evaluateAndAdvance(_nowUtc(), fromServer: true);
+    assertSessionPersistable(provisioned);
+    await _commitSession(generation, provisioned);
+    return provisioned;
+  }
+
   Future<AppResult<void>> changePassword({
     required String currentPassword,
     required String newPassword,

@@ -84,6 +84,13 @@ class PublicCache {
                   latitude: Value(volcano.latitude),
                   longitude: Value(volcano.longitude),
                   latestLevelRaw: Value(volcano.latestLevelRaw),
+                  activitySinceUtc: Value(volcano.activitySinceUtc?.toUtc()),
+                  activityCheckedAtUtc: Value(
+                    volcano.activityCheckedAtUtc?.toUtc(),
+                  ),
+                  activityValidUntilUtc: Value(
+                    volcano.activityValidUntilUtc?.toUtc(),
+                  ),
                   cachedAtUtc: cached,
                 ),
               );
@@ -104,6 +111,10 @@ class PublicCache {
                   title: Value(report.title),
                   levelRaw: Value(report.levelRaw),
                   recommendationRaw: Value(report.recommendationRaw),
+                  visualObservation: Value(report.visualObservation),
+                  seismicObservationsJson: Value(
+                    jsonEncode(report.seismicObservations),
+                  ),
                   issuedAtUtc: Value(report.issuedAtUtc?.toUtc()),
                   updatedAtUtc: Value(report.updatedAtUtc?.toUtc()),
                   fetchedAtUtc: Value(report.fetchedAtUtc?.toUtc()),
@@ -301,6 +312,28 @@ class PublicCache {
     });
   }
 
+  Future<List<ReportVersionView>> readVolcanoHistory(
+    String volcanoId,
+    DataMode dataMode,
+  ) async {
+    final query = _db.select(_db.publicReports)
+      ..where(
+        (row) =>
+            row.volcanoId.equals(volcanoId) &
+            row.dataMode.equals(dataMode.wireName) &
+            row.isCurrent.equals(false),
+      )
+      ..orderBy([
+        (row) => OrderingTerm.desc(row.issuedAtUtc),
+        (row) => OrderingTerm.desc(row.versionSeq),
+      ])
+      ..limit(20);
+    return (await query.get())
+        .map(_toReportView)
+        .whereType<ReportVersionView>()
+        .toList(growable: false);
+  }
+
   Future<DateTime?> lastWriteUtc() async {
     final row =
         await (_db.select(_db.publicVolcanoes)
@@ -375,6 +408,9 @@ class PublicCache {
       latitude: row.latitude,
       longitude: row.longitude,
       latestLevelRaw: row.latestLevelRaw,
+      activitySinceUtc: row.activitySinceUtc?.toUtc(),
+      activityCheckedAtUtc: row.activityCheckedAtUtc?.toUtc(),
+      activityValidUntilUtc: row.activityValidUntilUtc?.toUtc(),
     );
   }
 
@@ -454,6 +490,12 @@ class PublicCache {
       title: row.title,
       levelRaw: row.levelRaw,
       recommendationRaw: row.recommendationRaw,
+      visualObservation: row.visualObservation,
+      seismicObservations: row.seismicObservationsJson == null
+          ? const []
+          : (jsonDecode(row.seismicObservationsJson!) as List<dynamic>)
+                .whereType<String>()
+                .toList(growable: false),
       issuedAtUtc: row.issuedAtUtc?.toUtc(),
       updatedAtUtc: row.updatedAtUtc?.toUtc(),
       fetchedAtUtc: row.fetchedAtUtc?.toUtc(),
@@ -505,6 +547,7 @@ class PublicCache {
       'source_ref': graph.sourceRef,
       'mode': graph.mode.wireName,
       'data_mode': graph.dataMode.wireName,
+      'observations': graph.observations.map((item) => item.toJson()).toList(),
       'nodes': graph.nodes
           .map(
             (n) => <String, dynamic>{
@@ -584,12 +627,16 @@ class PublicCache {
   Future<RoadGraphSnapshotView?> readRoadGraphSnapshot({
     required AppMode mode,
     required DataMode dataMode,
+    String? communityId,
   }) async {
     final row =
         await (_db.select(_db.publicRoadGraphs)..where(
               (t) =>
                   t.mode.equals(mode.wireName) &
-                  t.dataMode.equals(dataMode.wireName),
+                  t.dataMode.equals(dataMode.wireName) &
+                  (communityId == null
+                      ? const Constant(true)
+                      : t.communityId.equals(communityId)),
             ))
             .getSingleOrNull();
     if (row == null) return null;
@@ -685,6 +732,10 @@ class PublicCache {
         nodes: List<RoadNodeView>.unmodifiable(nodes),
         segments: List<RoadSegmentView>.unmodifiable(segments),
         destinations: List<RoadDestinationView>.unmodifiable(destinations),
+        observations: (map['observations'] as List<dynamic>? ?? const [])
+            .cast<Map<String, dynamic>>()
+            .map(RoadObservationView.fromJson)
+            .toList(growable: false),
       );
     } catch (_) {
       return null;
@@ -698,6 +749,7 @@ class PublicCache {
     required CreateRoadReportCommand command,
     required String segmentLabel,
     String? lastErrorCode,
+    String? sealedPhoto,
   }) async {
     await _db
         .into(_db.roadReportDrafts)
@@ -711,9 +763,11 @@ class PublicCache {
             segmentId: command.segmentId,
             segmentLabel: segmentLabel,
             category: command.category.wireName,
-            direction: (command.direction ?? RoadDirection.twoWay).wireName,
-            profile: (command.profile ?? RoadTravelProfile.walk).wireName,
+            direction: command.direction?.wireName ?? '',
+            profile: command.profile?.wireName ?? '',
             note: Value(command.note),
+            photoBase64: Value.absentIfNull(sealedPhoto),
+            graphVersion: Value(command.graphVersion),
             observedAtUtc: command.observedAtUtc.toUtc(),
             createdAtUtc: DateTime.now().toUtc(),
             lastErrorCode: Value(lastErrorCode),
@@ -755,21 +809,19 @@ class PublicCache {
         .map(
           (row) => RoadReportView(
             reportId: row.draftId,
-            graphVersion: 0,
+            graphVersion: row.graphVersion ?? 0,
             segmentId: row.segmentId,
             segmentLabel: row.segmentLabel,
             category: RoadReportCategory.values.firstWhere(
               (c) => c.wireName == row.category,
               orElse: () => RoadReportCategory.other,
             ),
-            direction: RoadDirection.values.firstWhere(
-              (d) => d.wireName == row.direction,
-              orElse: () => RoadDirection.twoWay,
-            ),
-            profile: RoadTravelProfile.values.firstWhere(
-              (p) => p.wireName == row.profile,
-              orElse: () => RoadTravelProfile.walk,
-            ),
+            direction: RoadDirection.values
+                .where((d) => d.wireName == row.direction)
+                .firstOrNull,
+            profile: RoadTravelProfile.values
+                .where((p) => p.wireName == row.profile)
+                .firstOrNull,
             observedAtUtc: row.observedAtUtc.toUtc(),
             receivedAtUtc: row.createdAtUtc.toUtc(),
             state: RoadReportState.pending,

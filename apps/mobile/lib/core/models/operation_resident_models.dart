@@ -186,6 +186,8 @@ class TaskView {
     required this.status,
     required this.version,
     this.requestId,
+    this.assigneeMembershipId,
+    this.assigneeLabel,
     this.assignedToMe = true,
     this.hasPendingLocalUpdate = false,
   });
@@ -198,6 +200,8 @@ class TaskView {
   final String status;
   final int version;
   final String? requestId;
+  final String? assigneeMembershipId;
+  final String? assigneeLabel;
   final bool assignedToMe;
   final bool hasPendingLocalUpdate;
 }

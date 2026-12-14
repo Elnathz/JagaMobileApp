@@ -3,6 +3,29 @@ import 'dart:typed_data';
 import '../errors/app_result.dart';
 import '../models/models.dart';
 
+abstract interface class RoadObservationRepository {
+  Future<AppResult<void>> corroborateRoadObservation(String reportId);
+  Future<AppResult<Uint8List>> fetchRoadObservationPhoto(String reportId);
+  Future<AppResult<void>> discardRoadObservationDraft(String draftId);
+}
+
+abstract interface class VolcanoInformationRepository {
+  Future<AppResult<VolcanoNotices>> readVolcanoNotices(String volcanoId);
+  Future<List<ReportVersionView>> readVolcanoHistory(String volcanoId);
+  Future<AppResult<({String? area, String? volcano, String? advice})>>
+  checkVolcanicPoint(double latitude, double longitude);
+}
+
+abstract interface class FamilyRosterRepository {
+  Future<AppResult<void>> reviewFamilyRequest(String requestId, bool accept);
+  Future<AppResult<List<FamilyNameChangeRequest>>> listFamilyRequests({
+    String? householdId,
+  });
+  Future<AppResult<FamilyNameChangeRequest>> createFamilyRequest(
+    FamilyNameChangeRequest request,
+  );
+}
+
 /// Normative contract between Mobile Presentation (`features/`) and
 /// Mobile Systems Core (`core/`).
 ///
@@ -22,6 +45,10 @@ abstract interface class JagaRepository {
     required String newPassword,
   });
   Future<AppResult<BootstrapSnapshot>> bootstrap({AppMode? mode});
+
+  /// Re-verifies an authenticated device lease online after cold start or clock
+  /// uncertainty without forcing a full credential re-login.
+  Future<AppResult<SessionState>> reverifySession();
 
   // --- Guest / Public Catalog (available without login) ---
   Stream<List<VolcanoView>> watchPublicVolcanoes();

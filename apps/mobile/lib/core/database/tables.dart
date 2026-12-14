@@ -12,6 +12,9 @@ class PublicVolcanoes extends Table {
   RealColumn get latitude => real().nullable()();
   RealColumn get longitude => real().nullable()();
   TextColumn get latestLevelRaw => text().nullable()();
+  DateTimeColumn get activitySinceUtc => dateTime().nullable()();
+  DateTimeColumn get activityCheckedAtUtc => dateTime().nullable()();
+  DateTimeColumn get activityValidUntilUtc => dateTime().nullable()();
   DateTimeColumn get cachedAtUtc => dateTime()();
 
   @override
@@ -27,6 +30,8 @@ class PublicReports extends Table {
   TextColumn get title => text().nullable()();
   TextColumn get levelRaw => text().nullable()();
   TextColumn get recommendationRaw => text().nullable()();
+  TextColumn get visualObservation => text().nullable()();
+  TextColumn get seismicObservationsJson => text().nullable()();
   TextColumn get sourceLabel => text()();
   TextColumn get freshness => text()();
   BoolColumn get isCurrent => boolean().withDefault(const Constant(true))();
@@ -360,6 +365,8 @@ class RoadReportDrafts extends Table {
   TextColumn get direction => text()();
   TextColumn get profile => text()();
   TextColumn get note => text().nullable()();
+  TextColumn get photoBase64 => text().nullable()();
+  IntColumn get graphVersion => integer().nullable()();
   DateTimeColumn get observedAtUtc => dateTime()();
   DateTimeColumn get createdAtUtc => dateTime()();
   TextColumn get lastErrorCode => text().nullable()();

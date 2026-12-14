@@ -1,6 +1,11 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
@@ -33,7 +38,7 @@ class QrRelayScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Estafet QR Offline')),
+      appBar: AppBar(title: const Text('Kirim catatan lewat QR')),
       body: QrRelayPanel(
         controller: controller,
         initialTab: initialTab,
@@ -68,6 +73,7 @@ class QrRelayPanel extends StatefulWidget {
 class _QrRelayPanelState extends State<QrRelayPanel> {
   late QrRelayTab _tab = widget.initialTab;
   final _manualInputCtrl = TextEditingController();
+  final _qrImageKey = GlobalKey();
   String? _exportedEnvelope;
   EventLocalReceipt? _exportedReceipt;
   QrPreview? _inspectedPreview;
@@ -132,6 +138,81 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
     });
   }
 
+  Future<void> _shareTrainingQr() async {
+    if (!widget.controller.canExportQr ||
+        !(widget.controller.isDrillMode || widget.controller.isFixtureMode)) {
+      return;
+    }
+    final boundary = _qrImageKey.currentContext?.findRenderObject();
+    if (boundary is! RenderRepaintBoundary) return;
+    try {
+      final image = await boundary.toImage(pixelRatio: 3);
+      try {
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        if (!mounted ||
+            bytes == null ||
+            !widget.controller.canExportQr ||
+            !(widget.controller.isDrillMode ||
+                widget.controller.isFixtureMode)) {
+          return;
+        }
+        await Share.shareXFiles(
+          [
+            XFile.fromData(
+              bytes.buffer.asUint8List(),
+              mimeType: 'image/png',
+              name: 'jaga-qr-latihan.png',
+            ),
+          ],
+          fileNameOverrides: const ['jaga-qr-latihan.png'],
+        );
+      } finally {
+        image.dispose();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _errorMessage = 'Gambar QR belum bisa dibagikan. Coba lagi.',
+        );
+      }
+    }
+  }
+
+  Future<void> _scanQrImage() async {
+    if (!widget.controller.canImportQr) return;
+    final scanner = MobileScannerController(autoStart: false);
+    try {
+      final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (!mounted || file == null) return;
+      final capture = await scanner.analyzeImage(
+        file.path,
+        formats: const [BarcodeFormat.qrCode],
+      );
+      final value = capture?.barcodes
+          .map((barcode) => barcode.rawValue)
+          .nonNulls
+          .firstOrNull;
+      if (!mounted) return;
+      if (value == null) {
+        setState(
+          () => _errorMessage =
+              'Gambar ini tidak memuat kode QR yang bisa dibaca.',
+        );
+        return;
+      }
+      await _inspectEnvelope(value);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'Gambar belum bisa dibuka. Coba pilih gambar lain.',
+        );
+      }
+    } finally {
+      await scanner.dispose();
+    }
+  }
+
   Future<void> _importPreview(QrPreview preview) async {
     final receipt = await widget.controller.importRelayedQr(preview);
     if (!mounted) return;
@@ -142,7 +223,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
         _manualInputCtrl.clear();
         _feedbackMessage = receipt.wasDuplicate
             ? 'Catatan ini sudah tersimpan di perangkat Anda.'
-            : 'Catatan estafet tersimpan di perangkat, menunggu dikirim ke server.';
+            : 'Catatan tersimpan di HP. Kirim saat tersambung kembali.';
       } else {
         _errorMessage =
             widget.controller.lastError ??
@@ -182,7 +263,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
                 const SizedBox(height: 10),
               ],
               if (widget.showHeaderTitle) ...[
-                Text('Estafet QR Offline', style: tt.headlineMedium),
+                Text('Kirim catatan lewat QR', style: tt.headlineMedium),
                 const SizedBox(height: 4),
               ],
               Text(
@@ -285,25 +366,30 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
           color: c.warningText,
         ),
       ),
-      if (_exportedEnvelope != null && _exportedReceipt != null) ...[
+      if (controller.canExportQr &&
+          _exportedEnvelope != null &&
+          _exportedReceipt != null) ...[
         const SizedBox(height: 14),
         JagaSectionCard(
           key: const ValueKey('qr-export-card'),
           child: Column(
             children: [
               // High-contrast white quiet zone ensures scanability in both light and dark modes.
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: c.borderControl),
-                ),
-                child: QrImageView(
-                  data: _exportedEnvelope!,
-                  version: QrVersions.auto,
-                  size: 216,
-                  backgroundColor: Colors.white,
+              RepaintBoundary(
+                key: _qrImageKey,
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: c.borderControl),
+                  ),
+                  child: QrImageView(
+                    data: _exportedEnvelope!,
+                    version: QrVersions.auto,
+                    size: 216,
+                    backgroundColor: Colors.white,
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -314,17 +400,24 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Kode catatan #${_shortCode(_exportedReceipt!.eventId)} · ${formatUtcTimestamp(_exportedReceipt!.savedAtUtc)}',
+                'Dicatat ${formatUtcTimestamp(_exportedReceipt!.savedAtUtc)}',
                 style: tt.bodySmall,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 6),
-              JagaStatusDot(
-                label:
-                    'Belum dikirim ke server · Simpan hingga sinkronisasi selesai',
-                color: c.warningText,
+              JagaStatusDot(label: 'Belum diterima JAGA', color: c.warningText),
+              const SizedBox(height: 6),
+              Text(
+                'Tunjukkan kode ini ke petugas yang akan membawa catatan ke tempat bersinyal.',
+                style: tt.bodySmall,
               ),
               const SizedBox(height: 12),
+              if (controller.isDrillMode || controller.isFixtureMode)
+                TextButton.icon(
+                  onPressed: _shareTrainingQr,
+                  icon: const Icon(Icons.ios_share),
+                  label: const Text('Bagikan gambar QR latihan'),
+                ),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton(
@@ -345,7 +438,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
       ],
       const SizedBox(height: 14),
       Text(
-        'Catatan Siap Diestafet (${exportables.length})',
+        'Catatan yang bisa dibawa (${exportables.length})',
         style: tt.titleMedium,
       ),
       const SizedBox(height: 8),
@@ -353,7 +446,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
         JagaSectionCard(
           key: const ValueKey('qr-export-disabled-card'),
           child: Text(
-            'Ekspor QR dinonaktifkan saat akses privat terkunci atau peran tidak berwenang.',
+            'Akun ini belum bisa menampilkan kode QR catatan.',
             style: tt.bodyMedium,
           ),
         )
@@ -382,7 +475,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
                 Text(localEventTypeLabel(receipt.type), style: tt.titleMedium),
                 const SizedBox(height: 2),
                 Text(
-                  'Kode #${_shortCode(receipt.eventId)} · ${formatUtcTimestamp(receipt.savedAtUtc)}',
+                  'Dicatat ${formatUtcTimestamp(receipt.savedAtUtc)}',
                   style: tt.bodySmall,
                 ),
                 const SizedBox(height: 10),
@@ -428,7 +521,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Izin & Pemindaian Kamera', style: tt.titleMedium),
+            Text('Pindai kode dari petugas lain', style: tt.titleMedium),
             const SizedBox(height: 6),
             Text(
               'Kamera dipakai hanya untuk memindai kode QR estafet dari petugas lain. Tidak ada foto atau video yang disimpan.',
@@ -477,6 +570,18 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
                   label: const Text('Buka pemindai kamera'),
                 ),
               ),
+            if (controller.isDrillMode || controller.isFixtureMode) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const ValueKey('qr-pick-training-image-button'),
+                  onPressed: _scanQrImage,
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('Pilih gambar QR latihan'),
+                ),
+              ),
+            ],
           ],
         ),
       ),

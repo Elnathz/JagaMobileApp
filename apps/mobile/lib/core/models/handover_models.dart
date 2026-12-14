@@ -53,6 +53,9 @@ class HandoverRecordView {
     this.operationId,
     this.siteId,
     this.incomingActorId,
+    this.incomingActorLabel,
+    this.targetActorLabel,
+    this.targetDeviceLabel,
     this.manifestItems = const <HandoverManifestItem>[],
     this.unresolvedCaseIds = const <String>[],
   });
@@ -75,6 +78,9 @@ class HandoverRecordView {
   final String? operationId;
   final String? siteId;
   final String? incomingActorId;
+  final String? incomingActorLabel;
+  final String? targetActorLabel;
+  final String? targetDeviceLabel;
   final List<HandoverManifestItem> manifestItems;
   final List<String> unresolvedCaseIds;
 }
@@ -93,6 +99,11 @@ class CreateHandoverCommand {
     this.operationId,
     this.siteId,
     this.incomingActorId,
+    this.incomingActorLabel,
+    this.targetActorId,
+    this.targetActorLabel,
+    this.targetDeviceId,
+    this.targetDeviceLabel,
     this.pendingManifestItems = const <HandoverManifestItem>[],
     this.unresolvedCaseIds = const <String>[],
   });
@@ -109,6 +120,11 @@ class CreateHandoverCommand {
   final String? operationId;
   final String? siteId;
   final String? incomingActorId;
+  final String? incomingActorLabel;
+  final String? targetActorId;
+  final String? targetActorLabel;
+  final String? targetDeviceId;
+  final String? targetDeviceLabel;
   final List<HandoverManifestItem> pendingManifestItems;
   final List<String> unresolvedCaseIds;
 }

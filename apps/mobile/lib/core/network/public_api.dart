@@ -129,8 +129,13 @@ class PublicApi {
       coordsVerified: coordsVerified,
       latitude: latitude,
       longitude: longitude,
-      // The volcano endpoint carries no activity level; it is never inferred here.
-      latestLevelRaw: null,
+      latestLevelRaw: _optionalString(row, 'latest_level_raw'),
+      activitySinceUtc: switch (_optionalString(row, 'activity_since')) {
+        final date? => DateTime.tryParse('${date}T00:00:00Z'),
+        _ => null,
+      },
+      activityCheckedAtUtc: _optionalDate(row, 'activity_checked_at'),
+      activityValidUntilUtc: _optionalDate(row, 'activity_valid_until'),
     );
   }
 
@@ -159,6 +164,11 @@ class PublicApi {
       title: _optionalString(row, 'title'),
       levelRaw: _optionalString(row, 'level_raw'),
       recommendationRaw: _optionalString(row, 'recommendation_raw'),
+      visualObservation: _optionalString(row, 'visual_observation'),
+      seismicObservations:
+          (row['seismic_observations'] as List<dynamic>? ?? const [])
+              .whereType<String>()
+              .toList(growable: false),
       issuedAtUtc: _optionalDate(row, 'issued_at'),
       updatedAtUtc: _optionalDate(row, 'updated_at'),
       fetchedAtUtc: _optionalDate(row, 'fetched_at'),
