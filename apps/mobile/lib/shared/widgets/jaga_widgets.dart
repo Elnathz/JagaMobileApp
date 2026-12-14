@@ -1047,3 +1047,272 @@ class JagaInboxHeaderButton extends StatelessWidget {
     );
   }
 }
+
+/// Ringkasan "Gunung Terdekat" dan "Kondisi Gunung" untuk Beranda Warga & Tamu.
+class JagaVolcanoConditionSection extends StatefulWidget {
+  const JagaVolcanoConditionSection({
+    super.key,
+    required this.volcanoes,
+    required this.reports,
+    required this.onSelectVolcano,
+    required this.onOpenMap,
+  });
+
+  final List<VolcanoView> volcanoes;
+  final List<ReportVersionView> reports;
+  final void Function(VolcanoView volcano, ReportVersionView? report)
+  onSelectVolcano;
+  final VoidCallback onOpenMap;
+
+  @override
+  State<JagaVolcanoConditionSection> createState() =>
+      _JagaVolcanoConditionSectionState();
+}
+
+class _JagaVolcanoConditionSectionState
+    extends State<JagaVolcanoConditionSection> {
+  bool _showAll = false;
+
+  static int _levelRank(String? raw) {
+    final lower = (raw ?? '').toLowerCase();
+    if (lower.contains('awas') || lower.contains('level iv')) return 4;
+    if (lower.contains('siaga') || lower.contains('level iii')) return 3;
+    if (lower.contains('waspada') || lower.contains('level ii')) return 2;
+    if (lower.contains('normal') || lower.contains('level i')) return 1;
+    return 0;
+  }
+
+  static (Color bg, Color fg) _levelColors(JagaColors c, String? raw) {
+    final rank = _levelRank(raw);
+    if (rank == 4) return (c.dangerTint, c.dangerText);
+    if (rank == 3 || rank == 2) return (c.warningTint, c.warningText);
+    if (rank == 1) return (c.brandTint, c.primary);
+    return (c.neutralTint, c.textSecondary);
+  }
+
+  ReportVersionView? _reportFor(VolcanoView volcano) {
+    for (final r in widget.reports) {
+      if (r.volcanoId == volcano.id) return r;
+    }
+    return null;
+  }
+
+  VolcanoView? _nearestVolcano() {
+    if (widget.volcanoes.isEmpty) return null;
+    final withDist = widget.volcanoes
+        .where((v) => v.distanceKm != null)
+        .toList();
+    if (withDist.isNotEmpty) {
+      withDist.sort((a, b) => a.distanceKm!.compareTo(b.distanceKm!));
+      return withDist.first;
+    }
+    for (final v in widget.volcanoes) {
+      if (_levelRank(v.latestLevelRaw) >= 2) return v;
+    }
+    return widget.volcanoes.first;
+  }
+
+  List<VolcanoView> _sortedVolcanoes() {
+    final list = List<VolcanoView>.of(widget.volcanoes);
+    list.sort((a, b) {
+      final rankCmp = _levelRank(
+        b.latestLevelRaw,
+      ).compareTo(_levelRank(a.latestLevelRaw));
+      if (rankCmp != 0) return rankCmp;
+      if (a.distanceKm != null && b.distanceKm != null) {
+        return a.distanceKm!.compareTo(b.distanceKm!);
+      }
+      if (a.distanceKm != null) return -1;
+      if (b.distanceKm != null) return 1;
+      return a.name.compareTo(b.name);
+    });
+    return list;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final nearest = _nearestVolcano();
+    if (nearest == null) {
+      return const SizedBox.shrink();
+    }
+
+    final nearestReport = _reportFor(nearest);
+    final nearestLevel =
+        nearest.latestLevelRaw ??
+        nearestReport?.levelRaw ??
+        'Status belum tersedia';
+    final (nearBg, nearFg) = _levelColors(c, nearestLevel);
+
+    final sorted = _sortedVolcanoes();
+    final visible = _showAll ? sorted : sorted.take(4).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        JagaSectionCard(
+          key: const ValueKey('beranda-gunung-terdekat-card'),
+          padding: const EdgeInsets.all(16),
+          radius: 20,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.near_me_outlined, size: 18, color: c.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Gunung Terdekat',
+                      style: tt.labelLarge?.copyWith(color: c.primary),
+                    ),
+                  ),
+                  if (nearest.distanceKm != null)
+                    Text(
+                      '${nearest.distanceKm!.toStringAsFixed(1)} km',
+                      style: tt.labelMedium?.copyWith(color: c.textSecondary),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(nearest.name, style: tt.titleLarge),
+                        const SizedBox(height: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: nearBg,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            nearestLevel,
+                            style: tt.labelSmall?.copyWith(
+                              color: nearFg,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    onPressed: nearest.distanceKm == null
+                        ? widget.onOpenMap
+                        : () => widget.onSelectVolcano(nearest, nearestReport),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 44),
+                    ),
+                    child: Text(
+                      nearest.distanceKm == null ? 'Buka Peta' : 'Detail',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        JagaSectionCard(
+          key: const ValueKey('beranda-kondisi-gunung-card'),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          radius: 20,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Text('Kondisi Gunung', style: tt.titleMedium)),
+                  Text(
+                    '${sorted.length} gunung',
+                    style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              for (var i = 0; i < visible.length; i++) ...[
+                if (i > 0) Divider(color: c.borderHairline, height: 1),
+                Builder(
+                  builder: (context) {
+                    final v = visible[i];
+                    final r = _reportFor(v);
+                    final lvl =
+                        v.latestLevelRaw ?? r?.levelRaw ?? 'Belum tersedia';
+                    final (bg, fg) = _levelColors(c, lvl);
+                    return InkWell(
+                      onTap: () => widget.onSelectVolcano(v, r),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(v.name, style: tt.titleSmall),
+                                  if (v.distanceKm != null)
+                                    Text(
+                                      '${v.distanceKm!.toStringAsFixed(1)} km dari lokasi',
+                                      style: tt.bodySmall?.copyWith(
+                                        color: c.textSecondary,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: bg,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                lvl,
+                                style: tt.labelSmall?.copyWith(
+                                  color: fg,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+              if (sorted.length > 4) ...[
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton(
+                    onPressed: () => setState(() => _showAll = !_showAll),
+                    child: Text(
+                      _showAll
+                          ? 'Tampilkan lebih sedikit'
+                          : 'Lihat semua (${sorted.length} gunung)',
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -214,6 +214,29 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
               ),
             ),
           const SizedBox(height: 16),
+          if (volcanoes.isNotEmpty) ...[
+            JagaVolcanoConditionSection(
+              volcanoes: volcanoes,
+              reports: widget.controller.currentReports,
+              onOpenMap: () => widget.onSwitchTab(1),
+              onSelectVolcano: (volcano, selectedReport) {
+                if (selectedReport != null) {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      ReportDetailScreen(
+                        controller: widget.controller,
+                        report: selectedReport,
+                      ),
+                    ),
+                  );
+                } else {
+                  widget.onSwitchTab(1);
+                }
+              },
+            ),
+            const SizedBox(height: 16),
+          ],
           JagaSectionCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             radius: 22,

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
@@ -212,60 +213,73 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               if (hasOfficialReport)
-                                Flexible(
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.primary.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
                                   child: Text(
                                     'Pembaruan ke-${currentReport.versionSeq}',
-                                    style: tt.labelLarge?.copyWith(
+                                    style: tt.labelMedium?.copyWith(
                                       color: c.primary,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                 ),
-                              Text(
-                                freshnessLabel(
-                                  hasOfficialReport
-                                      ? currentReport.freshness
-                                      : FreshnessState.unavailable,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
                                 ),
-                                style: tt.bodySmall,
+                                decoration: BoxDecoration(
+                                  color: c.neutralTint,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: c.borderHairline),
+                                ),
+                                child: Text(
+                                  freshnessLabel(
+                                    hasOfficialReport
+                                        ? currentReport.freshness
+                                        : FreshnessState.unavailable,
+                                  ),
+                                  style: tt.labelSmall?.copyWith(
+                                    color: c.textSecondary,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 12),
                           Text(
                             currentReport.volcanoName,
                             style: tt.headlineMedium,
                           ),
                           if (currentReport.title != null) ...[
-                            const SizedBox(height: 4),
-                            Text(currentReport.title!, style: tt.bodyMedium),
+                            const SizedBox(height: 6),
+                            _ReportSummaryBlock(
+                              rawTitle: currentReport.title!,
+                            ),
                           ],
-                          const SizedBox(height: 12),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: c.neutralTint,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: c.borderHairline),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Status aktivitas', style: tt.bodySmall),
-                                const SizedBox(height: 4),
-                                Text(levelText, style: tt.titleMedium),
-                              ],
-                            ),
+                          const SizedBox(height: 14),
+                          _ActivityStatusBanner(
+                            levelText: levelText,
+                            isLive: isLive,
                           ),
                           if (recommendation != null) ...[
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 18),
                             Text('Arahan dan Imbauan', style: tt.titleMedium),
-                            const SizedBox(height: 8),
-                            Text(recommendation, style: tt.bodyMedium),
+                            const SizedBox(height: 10),
+                            _RecommendationList(text: recommendation),
                           ],
                           const SizedBox(height: 14),
                           SizedBox(
@@ -443,6 +457,245 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _ReportSummaryBlock extends StatelessWidget {
+  const _ReportSummaryBlock({required this.rawTitle});
+
+  final String rawTitle;
+
+  static final RegExp _urlPattern = RegExp(r'https?://\S+');
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final match = _urlPattern.firstMatch(rawTitle);
+    final url = match?.group(0);
+    final cleanText = rawTitle
+        .replaceAll(_urlPattern, '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (cleanText.isNotEmpty)
+          Text(
+            cleanText,
+            style: tt.bodyMedium?.copyWith(
+              color: c.textSecondary,
+              height: 1.45,
+            ),
+          ),
+        if (url != null) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () async {
+                final uri = Uri.tryParse(url);
+                if (uri != null) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              },
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                minimumSize: const Size(48, 40),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.open_in_new_rounded, size: 16),
+              label: const Text('Lihat sumber asli di MAGMA'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ActivityStatusBanner extends StatelessWidget {
+  const _ActivityStatusBanner({
+    required this.levelText,
+    required this.isLive,
+  });
+
+  final String levelText;
+  final bool isLive;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final lower = levelText.toLowerCase();
+    final isHigh = lower.contains('awas') || lower.contains('level iv');
+    final isAlert =
+        lower.contains('siaga') ||
+        lower.contains('level iii') ||
+        lower.contains('waspada') ||
+        lower.contains('level ii');
+
+    final bgColor = !isLive
+        ? c.neutralTint
+        : isHigh
+        ? c.dangerTint
+        : isAlert
+        ? c.warningTint
+        : c.neutralTint;
+    final accentColor = !isLive
+        ? c.textSecondary
+        : isHigh
+        ? c.dangerText
+        : isAlert
+        ? c.warningText
+        : c.primary;
+    final icon = isHigh
+        ? Icons.warning_amber_rounded
+        : isAlert
+        ? Icons.info_outline_rounded
+        : Icons.verified_outlined;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isHigh || isAlert
+              ? accentColor.withValues(alpha: 0.35)
+              : c.borderHairline,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: accentColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: accentColor, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Status aktivitas',
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  levelText,
+                  style: tt.titleMedium?.copyWith(
+                    color: isHigh || isAlert ? accentColor : null,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RecommendationList extends StatelessWidget {
+  const _RecommendationList({required this.text});
+
+  final String text;
+
+  static List<String> _splitPoints(String raw) {
+    final normalized = raw.trim();
+    if (normalized.isEmpty) return const [];
+    final matches = RegExp(r'\(\d+\)\s*').allMatches(normalized).toList();
+    if (matches.length < 2) {
+      return [normalized];
+    }
+    final items = <String>[];
+    for (var i = 0; i < matches.length; i++) {
+      final start = matches[i].end;
+      final end = i + 1 < matches.length ? matches[i + 1].start : normalized.length;
+      final chunk = normalized.substring(start, end).trim();
+      if (chunk.isNotEmpty) {
+        items.add(chunk);
+      }
+    }
+    return items.isEmpty ? [normalized] : items;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final points = _splitPoints(text);
+
+    if (points.length <= 1) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: c.neutralTint,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: c.borderHairline),
+        ),
+        child: Text(text, style: tt.bodyMedium?.copyWith(height: 1.5)),
+      );
+    }
+
+    return Column(
+      children: [
+        for (var i = 0; i < points.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: c.neutralTint,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: c.borderHairline),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 24,
+                  height: 24,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: c.primary.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Text(
+                    '${i + 1}',
+                    style: tt.labelSmall?.copyWith(
+                      color: c.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    points[i],
+                    style: tt.bodyMedium?.copyWith(height: 1.45),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

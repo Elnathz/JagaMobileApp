@@ -556,6 +556,29 @@ class _WargaHomeTab extends StatelessWidget {
               ),
             ),
           ],
+          if (controller.publicVolcanoes.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            JagaVolcanoConditionSection(
+              volcanoes: controller.publicVolcanoes,
+              reports: controller.currentReports,
+              onOpenMap: () => onSwitchTab(1),
+              onSelectVolcano: (volcano, selectedReport) {
+                if (selectedReport != null) {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      ReportDetailScreen(
+                        controller: controller,
+                        report: selectedReport,
+                      ),
+                    ),
+                  );
+                } else {
+                  onSwitchTab(1);
+                }
+              },
+            ),
+          ],
           const SizedBox(height: 12),
           if (!controller.isPrivateScopeLocked) ...[
             InkWell(
