@@ -8,8 +8,9 @@ import '../../shared/widgets/jaga_widgets.dart';
 /// WBS 3.15 / UI46: Shift and lost-device handover screen.
 ///
 /// Surfaces outgoing pending sync items and unresolved work without sharing any
-/// secrets or passwords, enforces mode isolation (operational vs drill), and
-/// gates incoming acknowledgement by authorized coordinator/posko roles.
+/// secrets or passwords, enforces mode isolation (operational vs drill),
+/// enforces role hierarchy (e.g., RT/Posko/Relawan cannot grant Desa role),
+/// and identifies explicit outgoing/incoming actors and lost-device owners.
 class ShiftHandoverScreen extends StatefulWidget {
   const ShiftHandoverScreen({super.key, required this.controller});
 
@@ -21,39 +22,31 @@ class ShiftHandoverScreen extends StatefulWidget {
 
 class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
   HandoverKind _kind = HandoverKind.shiftChange;
-  String? _selectedRecipientAccountId;
-  String? _selectedTargetAccountId;
-  String? _fallbackRoleLabel;
+  String? _selectedIncomingRole;
+  String? _selectedIncomingActorId;
+  String? _selectedLostDeviceOwnerId;
+  String? _selectedSiteId;
+  final TextEditingController _incomingNameCtrl = TextEditingController();
   final TextEditingController _siteCtrl = TextEditingController(
-    text: 'Posko Balai Desa',
+    text: 'Posko Balai Desa Tanjungreka',
   );
   final TextEditingController _noteCtrl = TextEditingController();
   String? _feedback;
   bool _feedbackIsError = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.refreshHandoverRecipients();
+  }
+
+  @override
   void dispose() {
+    _incomingNameCtrl.dispose();
     _siteCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
   }
-
-  List<String> _fallbackRoleOptionsFor(UserRole role) => switch (role) {
-    UserRole.koordinatorDesa => const <String>[
-      'Koordinator Desa',
-      'Koordinator RT',
-      'Petugas Posko',
-      'Relawan Lapangan',
-    ],
-    UserRole.koordinatorRt => const <String>[
-      'Koordinator RT',
-      'Petugas Posko',
-      'Relawan Lapangan',
-    ],
-    UserRole.petugasPosko ||
-    UserRole.relawan => const <String>['Petugas Posko', 'Relawan Lapangan'],
-    _ => const <String>['Petugas Posko'],
-  };
 
   String _roleCeilingHint(UserRole role) => switch (role) {
     UserRole.koordinatorDesa =>
@@ -65,61 +58,219 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
     _ => '',
   };
 
-  Future<void> _submitHandover() async {
-    final controller = widget.controller;
-    final recipients = controller.allowedHandoverRecipients;
-    final selectedRecipient =
-        recipients
-            .where((r) => r.accountId == _selectedRecipientAccountId)
+  List<String> _allowedIncomingRoles(UserRole currentRole) => switch (currentRole) {
+    UserRole.relawan => const <String>['Relawan Pengganti', 'Petugas Posko'],
+    UserRole.petugasPosko => const <String>[
+      'Petugas Posko',
+      'Relawan Pengganti',
+      'Koordinator RT',
+    ],
+    UserRole.koordinatorRt => const <String>[
+      'Koordinator RT',
+      'Petugas Posko',
+      'Relawan Pengganti',
+    ],
+    UserRole.koordinatorDesa => const <String>[
+      'Koordinator Desa',
+      'Koordinator RT',
+      'Petugas Posko',
+      'Relawan Pengganti',
+    ],
+    _ => const <String>['Petugas Posko'],
+  };
+
+  bool _isAllowedCandidateRole(UserRole currentRole, UserRole candidateRole) {
+    if (candidateRole == UserRole.warga || candidateRole == UserRole.guest) {
+      return false;
+    }
+    return switch (currentRole) {
+      UserRole.relawan =>
+        candidateRole == UserRole.relawan ||
+            candidateRole == UserRole.petugasPosko,
+      UserRole.petugasPosko =>
+        candidateRole == UserRole.petugasPosko ||
+            candidateRole == UserRole.relawan ||
+            candidateRole == UserRole.koordinatorRt,
+      UserRole.koordinatorRt => candidateRole != UserRole.koordinatorDesa,
+      UserRole.koordinatorDesa => true,
+      _ => false,
+    };
+  }
+
+  String _roleLabel(UserRole role) => switch (role) {
+    UserRole.koordinatorDesa => 'Koordinator Desa',
+    UserRole.koordinatorRt => 'Koordinator RT',
+    UserRole.petugasPosko => 'Petugas Posko',
+    UserRole.relawan => 'Relawan Pengganti',
+    _ => 'Petugas',
+  };
+
+  String _currentActorDisplay(AppController controller) {
+    final accId = controller.session.accountId;
+    final fromRoster = controller.managedAccounts
+        .where((a) => a.accountId == accId)
+        .firstOrNull;
+    if (fromRoster != null) {
+      return '${displayHumanAccountName(fromRoster.username, roleHint: fromRoster.role)} (${fromRoster.areaLabel})';
+    }
+    return '${controller.roleDisplayName} (Akun aktif saat ini)';
+  }
+
+  List<({String id, String label, UserRole role, String roleLabel})>
+  _buildRecipientCandidates(AppController controller) {
+    final selfId = controller.session.accountId;
+    final currentRole = controller.session.role;
+    final currentArea = controller.session.areaId;
+    final candidates =
+        <({String id, String label, UserRole role, String roleLabel})>[];
+    final seenIds = <String>{};
+
+    for (final rec in controller.handoverRecipients) {
+      if (rec.accountId == selfId) continue;
+      if (!_isAllowedCandidateRole(currentRole, rec.role)) continue;
+      if (currentRole == UserRole.koordinatorRt &&
+          currentArea != null &&
+          rec.areaId != null &&
+          rec.areaId != currentArea) {
+        continue;
+      }
+      if (seenIds.add(rec.accountId)) {
+        candidates.add((
+          id: rec.accountId,
+          label:
+              '${displayHumanAccountName(rec.username, roleHint: rec.role)} · ${rec.areaLabel}',
+          role: rec.role,
+          roleLabel: _roleLabel(rec.role),
+        ));
+      }
+    }
+
+    for (final acc in controller.managedAccounts) {
+      if (acc.disabled || acc.accountId == selfId) continue;
+      if (!_isAllowedCandidateRole(currentRole, acc.role)) continue;
+      if (currentRole == UserRole.koordinatorRt &&
+          currentArea != null &&
+          acc.areaId != null &&
+          acc.areaId != currentArea) {
+        continue;
+      }
+      if (seenIds.add(acc.accountId)) {
+        candidates.add((
+          id: acc.accountId,
+          label:
+              '${displayHumanAccountName(acc.username, roleHint: acc.role)} · ${acc.areaLabel}',
+          role: acc.role,
+          roleLabel: _roleLabel(acc.role),
+        ));
+      }
+    }
+
+    for (final v in controller.volunteerCandidates) {
+      if (v.membershipId == selfId || !seenIds.add(v.membershipId)) continue;
+      candidates.add((
+        id: v.membershipId,
+        label: '${displayHumanAccountName(v.displayLabel)} · ${v.areaLabel}',
+        role: UserRole.relawan,
+        roleLabel: 'Relawan Pengganti',
+      ));
+    }
+
+    return candidates;
+  }
+
+  String _resolveActorText(
+    AppController controller, {
+    required String? accountId,
+    required String fallback,
+  }) {
+    if (accountId != null && accountId.isNotEmpty) {
+      final rec = controller.handoverRecipients
+          .where((r) => r.accountId == accountId)
+          .firstOrNull;
+      if (rec != null) {
+        return displayHumanAccountName(rec.username, roleHint: rec.role);
+      }
+      final acc = controller.managedAccounts
+          .where((a) => a.accountId == accountId)
+          .firstOrNull;
+      if (acc != null) {
+        return displayHumanAccountName(acc.username, roleHint: acc.role);
+      }
+      final vol = controller.volunteerCandidates
+          .where((v) => v.membershipId == accountId)
+          .firstOrNull;
+      if (vol != null) {
+        return displayHumanAccountName(vol.displayLabel);
+      }
+    }
+    return displayHumanAccountName(fallback);
+  }
+
+  Future<void> _submitHandover(
+    AppController controller,
+    String activeRole,
+    List<({String id, String label, UserRole role, String roleLabel})>
+    candidates,
+  ) async {
+    final chosenRecipient =
+        candidates
+            .where((c) => c.id == _selectedIncomingActorId)
             .firstOrNull ??
-        (recipients.isNotEmpty ? recipients.first : null);
+        candidates.where((c) => c.roleLabel == activeRole).firstOrNull ??
+        candidates.firstOrNull;
+    final typedName = _incomingNameCtrl.text.trim();
+    final incomingLabel = chosenRecipient != null
+        ? chosenRecipient.label
+        : typedName.isNotEmpty
+        ? '$typedName ($activeRole)'
+        : activeRole;
 
-    final fallbackOptions = _fallbackRoleOptionsFor(controller.session.role);
-    final roleLabel = selectedRecipient != null
-        ? controller.roleLabelFor(selectedRecipient.role)
-        : (_fallbackRoleLabel != null &&
-                  fallbackOptions.contains(_fallbackRoleLabel)
-              ? _fallbackRoleLabel!
-              : fallbackOptions.first);
+    final lostOwnerLabel = _resolveActorText(
+      controller,
+      accountId: _selectedLostDeviceOwnerId ?? controller.session.accountId,
+      fallback: _currentActorDisplay(controller),
+    );
+    final rawNote = _noteCtrl.text.trim();
+    final effectiveNote = _kind == HandoverKind.lostDevice && rawNote.isNotEmpty
+        ? 'Perangkat milik $lostOwnerLabel: $rawNote'
+        : (rawNote.isEmpty ? null : rawNote);
 
-    final revocableTargets = controller.revocableAccessTargets;
-    final selectedTarget =
-        revocableTargets
-            .where((t) => t.accountId == _selectedTargetAccountId)
-            .firstOrNull ??
-        (revocableTargets.isNotEmpty ? revocableTargets.first : null);
-
-    final targetActorLabel =
-        _kind == HandoverKind.lostDevice && selectedTarget != null
-        ? '${controller.accountDisplayLabel(selectedTarget)} (${controller.roleLabelFor(selectedTarget.role)})'
-        : null;
+    final fallbackSiteId =
+        _selectedSiteId ??
+        (controller.activeOperation == null
+            ? controller.publicSites
+                  .where((s) => s.kind == SiteKind.shelter)
+                  .map((s) => s.id)
+                  .firstOrNull
+            : null);
 
     final created = await controller.createHandover(
       kind: _kind,
-      incomingRoleLabel: roleLabel,
-      incomingActorId: selectedRecipient?.accountId,
-      incomingActorLabel: selectedRecipient != null
-          ? '${controller.accountDisplayLabel(selectedRecipient)} (${controller.roleLabelFor(selectedRecipient.role)})'
-          : null,
+      incomingRoleLabel: incomingLabel,
+      incomingActorId: chosenRecipient?.id,
+      incomingActorLabel: chosenRecipient?.label,
       targetActorId: _kind == HandoverKind.lostDevice
-          ? selectedTarget?.accountId
+          ? (_selectedLostDeviceOwnerId ?? controller.session.accountId)
           : null,
-      targetActorLabel: targetActorLabel,
+      targetActorLabel: _kind == HandoverKind.lostDevice
+          ? lostOwnerLabel
+          : null,
       siteOrAreaLabel: _siteCtrl.text,
-      note: _noteCtrl.text,
+      note: effectiveNote,
+      siteId: fallbackSiteId,
     );
     if (!mounted) return;
     setState(() {
       if (created != null) {
         _feedbackIsError = false;
         _noteCtrl.clear();
+        _incomingNameCtrl.clear();
         _feedback = _kind == HandoverKind.lostDevice
-            ? 'Laporan perangkat hilang untuk ${targetActorLabel ?? "perangkat terkait"} tercatat. Sinkronkan atau estafetkan QR sebelum mencabut akses perangkat.'
-            : 'Catatan serah terima ke ${created.incomingActorLabel ?? created.incomingRoleLabel} tersimpan, menunggu konfirmasi penerima jaga.';
+            ? 'Laporan perangkat hilang milik $lostOwnerLabel tercatat. Sinkronkan atau estafetkan QR sebelum mencabut akses perangkat.'
+            : 'Catatan serah terima tersimpan, menunggu konfirmasi $incomingLabel.';
       } else {
         _feedbackIsError = true;
-        _feedback =
-            widget.controller.lastError ?? 'Serah terima gagal diproses.';
+        _feedback = controller.lastError ?? 'Serah terima gagal diproses.';
       }
     });
   }
@@ -131,7 +282,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
       if (updated != null) {
         _feedbackIsError = false;
         _feedback =
-            'Serah terima dari ${updated.outgoingActorLabel} telah dikonfirmasi.';
+            'Serah terima dari ${displayHumanAccountName(updated.outgoingActorLabel)} telah dikonfirmasi.';
       } else {
         _feedbackIsError = true;
         _feedback =
@@ -151,6 +302,31 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
         final controller = widget.controller;
         final handovers = controller.scopedHandovers;
         final unresolvedCount = controller.unresolvedHandoverWorkCount;
+        final allowedRoles = _allowedIncomingRoles(controller.session.role);
+        final activeRole =
+            (_selectedIncomingRole != null &&
+                allowedRoles.contains(_selectedIncomingRole))
+            ? _selectedIncomingRole!
+            : allowedRoles.first;
+        final candidates = _buildRecipientCandidates(controller);
+        final shelters = controller.publicSites
+            .where((s) => s.kind == SiteKind.shelter)
+            .toList(growable: false);
+        final outgoingDisplay = _currentActorDisplay(controller);
+
+        final lostDeviceOwners =
+            <({String id, String label})>[
+              (
+                id: controller.session.accountId ?? 'self',
+                label: 'Perangkat saya ($outgoingDisplay)',
+              ),
+              for (final cand in candidates)
+                (id: cand.id, label: 'Perangkat milik ${cand.label}'),
+            ];
+        final activeLostOwnerId =
+            lostDeviceOwners.any((o) => o.id == _selectedLostDeviceOwnerId)
+            ? _selectedLostDeviceOwnerId!
+            : lostDeviceOwners.first.id;
 
         return Scaffold(
           appBar: AppBar(title: const Text('Serah Terima Jaga & Perangkat')),
@@ -219,7 +395,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Sinkronkan atau estafetkan lewat QR sebelum mencabut akses perangkat. Pemulihan catatan yang belum tersinkron dari perangkat hilang tidak dijamin.',
+                      'Sinkronkan atau estafetkan lewat QR sebelum mencabut akses perangkat. Batas serah terima mengikuti wewenang peran sehingga hanya Koordinator Desa yang dapat menunjuk pengganti Koordinator Desa.',
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 6),
@@ -243,6 +419,31 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         _roleCeilingHint(controller.session.role),
                         key: const ValueKey('handover-role-ceiling-hint'),
                         style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: c.surfaceSecondary,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: c.borderHairline),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Petugas yang diganti (Pengirim)',
+                              style: tt.labelMedium,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              outgoingDisplay,
+                              key: const ValueKey('handover-outgoing-actor'),
+                              style: tt.bodyMedium,
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 10),
                       Wrap(
@@ -280,162 +481,126 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      Builder(
-                        builder: (context) {
-                          final outgoingText =
-                              controller.accountNameForId(
-                                controller.session.accountId,
-                              ) ??
-                              controller.roleDisplayName;
-                          final recipients =
-                              controller.allowedHandoverRecipients;
-                          final effectiveRecipientId =
-                              recipients.any(
-                                (r) =>
-                                    r.accountId == _selectedRecipientAccountId,
-                              )
-                              ? _selectedRecipientAccountId
-                              : (recipients.isNotEmpty
-                                    ? recipients.first.accountId
-                                    : null);
-                          final fallbackOptions = _fallbackRoleOptionsFor(
-                            controller.session.role,
-                          );
-                          final effectiveFallbackRole =
-                              fallbackOptions.contains(_fallbackRoleLabel)
-                              ? _fallbackRoleLabel!
-                              : fallbackOptions.first;
-                          final revocableTargets =
-                              controller.revocableAccessTargets;
-                          final effectiveTargetId =
-                              revocableTargets.any(
-                                (t) => t.accountId == _selectedTargetAccountId,
-                              )
-                              ? _selectedTargetAccountId
-                              : (revocableTargets.isNotEmpty
-                                    ? revocableTargets.first.accountId
-                                    : null);
-
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.surfaceSecondary,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: c.borderControl),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Petugas yang diganti (keluar)',
-                                      style: tt.labelSmall?.copyWith(
-                                        color: c.textSecondary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      outgoingText,
-                                      key: const ValueKey(
-                                        'handover-outgoing-actor',
-                                      ),
-                                      style: tt.titleSmall,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              if (recipients.isNotEmpty)
-                                DropdownButtonFormField<String>(
-                                  key: const ValueKey(
-                                    'handover-incoming-actor',
-                                  ),
-                                  initialValue: effectiveRecipientId,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Petugas pengganti (penerima)',
-                                  ),
-                                  items: [
-                                    for (final acc in recipients)
-                                      DropdownMenuItem(
-                                        value: acc.accountId,
-                                        child: Text(
-                                          '${controller.accountDisplayLabel(acc)} · ${controller.roleLabelFor(acc.role)}',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                  ],
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      setState(
-                                        () => _selectedRecipientAccountId = v,
-                                      );
-                                    }
-                                  },
-                                )
-                              else
-                                DropdownButtonFormField<String>(
-                                  key: const ValueKey('handover-incoming-role'),
-                                  initialValue: effectiveFallbackRole,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Peran penerima jaga',
-                                  ),
-                                  items: [
-                                    for (final role in fallbackOptions)
-                                      DropdownMenuItem(
-                                        value: role,
-                                        child: Text(role),
-                                      ),
-                                  ],
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      setState(() => _fallbackRoleLabel = v);
-                                    }
-                                  },
-                                ),
-                              if (_kind == HandoverKind.lostDevice &&
-                                  revocableTargets.isNotEmpty) ...[
-                                const SizedBox(height: 12),
-                                DropdownButtonFormField<String>(
-                                  key: const ValueKey(
-                                    'handover-revoke-target-actor',
-                                  ),
-                                  initialValue: effectiveTargetId,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText:
-                                        'Pemilik perangkat yang hilang / dicabut aksesnya',
-                                  ),
-                                  items: [
-                                    for (final acc in revocableTargets)
-                                      DropdownMenuItem(
-                                        value: acc.accountId,
-                                        child: Text(
-                                          '${controller.accountDisplayLabel(acc)} · ${controller.roleLabelFor(acc.role)}'
-                                          '${acc.accountId == controller.session.accountId ? " (Anda)" : ""}',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                  ],
-                                  onChanged: (v) {
-                                    if (v != null) {
-                                      setState(
-                                        () => _selectedTargetAccountId = v,
-                                      );
-                                    }
-                                  },
-                                ),
-                              ],
-                            ],
-                          );
+                      DropdownButtonFormField<String>(
+                        key: const ValueKey('handover-incoming-role'),
+                        initialValue: activeRole,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Peran penerima jaga (sesuai wewenang)',
+                        ),
+                        items: [
+                          for (final role in allowedRoles)
+                            DropdownMenuItem(value: role, child: Text(role)),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setState(() => _selectedIncomingRole = v);
+                          }
                         },
                       ),
+                      const SizedBox(height: 12),
+                      if (candidates.isNotEmpty)
+                        DropdownButtonFormField<String>(
+                          key: const ValueKey('handover-incoming-actor'),
+                          initialValue:
+                              candidates.any(
+                                (cand) => cand.id == _selectedIncomingActorId,
+                              )
+                              ? _selectedIncomingActorId
+                              : (candidates
+                                        .where(
+                                          (cand) =>
+                                              cand.roleLabel == activeRole,
+                                        )
+                                        .map((cand) => cand.id)
+                                        .firstOrNull ??
+                                    candidates.first.id),
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Nama petugas pengganti (spesifik)',
+                            hintText: 'Pilih petugas pengganti di wilayah',
+                          ),
+                          items: [
+                            for (final cand in candidates)
+                              DropdownMenuItem(
+                                value: cand.id,
+                                child: Text(cand.label),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            final picked = candidates
+                                .where((cand) => cand.id == v)
+                                .firstOrNull;
+                            setState(() {
+                              _selectedIncomingActorId = v;
+                              if (picked != null &&
+                                  allowedRoles.contains(picked.roleLabel)) {
+                                _selectedIncomingRole = picked.roleLabel;
+                              }
+                            });
+                          },
+                        )
+                      else
+                        TextField(
+                          key: const ValueKey('handover-incoming-name-field'),
+                          controller: _incomingNameCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Nama petugas pengganti (spesifik)',
+                            hintText: 'Misalnya: Raka (Petugas Posko Siang)',
+                          ),
+                        ),
+                      if (_kind == HandoverKind.lostDevice) ...[
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          key: const ValueKey('handover-lost-device-owner'),
+                          initialValue: activeLostOwnerId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText:
+                                'Pemilik perangkat hilang / dicabut aksesnya',
+                          ),
+                          items: [
+                            for (final o in lostDeviceOwners)
+                              DropdownMenuItem(
+                                value: o.id,
+                                child: Text(o.label),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _selectedLostDeviceOwnerId = v);
+                            }
+                          },
+                        ),
+                      ],
+                      if (shelters.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          initialValue: _selectedSiteId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Pilih posko terdaftar (opsional)',
+                          ),
+                          items: [
+                            for (final s in shelters)
+                              DropdownMenuItem(
+                                value: s.id,
+                                child: Text(displaySiteName(s.name)),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            final site = shelters
+                                .where((s) => s.id == v)
+                                .firstOrNull;
+                            setState(() {
+                              _selectedSiteId = v;
+                              if (site != null) {
+                                _siteCtrl.text = displaySiteName(site.name);
+                              }
+                            });
+                          },
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       TextField(
                         key: const ValueKey('handover-site-field'),
@@ -451,7 +616,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         maxLines: 3,
                         decoration: InputDecoration(
                           labelText: _kind == HandoverKind.lostDevice
-                              ? 'Catatan perangkat hilang & langkah cabut akses'
+                              ? 'Alasan perangkat hilang & langkah cabut akses'
                               : 'Catatan serah terima tugas dan warga',
                           hintText:
                               'Misalnya: 2 permintaan belum selesai, lanjutkan cek posko timur.',
@@ -491,7 +656,13 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         width: double.infinity,
                         child: ElevatedButton.icon(
                           key: const ValueKey('handover-submit-button'),
-                          onPressed: controller.isBusy ? null : _submitHandover,
+                          onPressed: controller.isBusy
+                              ? null
+                              : () => _submitHandover(
+                                  controller,
+                                  activeRole,
+                                  candidates,
+                                ),
                           icon: Icon(
                             _kind == HandoverKind.lostDevice
                                 ? Icons.phonelink_erase_outlined
@@ -557,12 +728,12 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '${item.kind.label} · ${item.siteOrAreaLabel}',
+                          '${item.kind.label} · ${displaySiteName(item.siteOrAreaLabel)}',
                           style: tt.titleMedium,
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Diganti: ${controller.accountNameForId(item.outgoingAccountId) ?? item.outgoingActorLabel}',
+                          'Diganti: ${_resolveActorText(controller, accountId: item.outgoingAccountId, fallback: item.outgoingActorLabel)}',
                           style: tt.bodyMedium,
                         ),
                         Text(
@@ -587,7 +758,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                           const SizedBox(height: 6),
                           JagaStatusDot(
                             label:
-                                'Perlu pencabutan akses perangkat dan verifikasi ulang sesi',
+                                'Perlu pencabutan akses perangkat dan verifikasi ulang sesi pemilik perangkat',
                             color: c.dangerText,
                           ),
                         ],
@@ -598,7 +769,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         if (item.acknowledgedAtUtc != null) ...[
                           const SizedBox(height: 6),
                           Text(
-                            'Diterima oleh ${item.acknowledgedByLabel ?? "Petugas"} pada ${formatUtcTimestamp(item.acknowledgedAtUtc!)}',
+                            'Diterima oleh ${displayHumanAccountName(item.acknowledgedByLabel ?? "Petugas")} pada ${formatUtcTimestamp(item.acknowledgedAtUtc!)}',
                             style: tt.bodySmall?.copyWith(color: c.successText),
                           ),
                         ],

@@ -121,6 +121,8 @@ class AppController extends ChangeNotifier {
   List<HouseholdView> _households = const <HouseholdView>[];
   List<ResidentView> _residents = const <ResidentView>[];
   List<ManagedAccountView> _managedAccounts = const <ManagedAccountView>[];
+  List<HandoverRecipientView> _handoverRecipients =
+      const <HandoverRecipientView>[];
   List<TaskView> _tasks = const <TaskView>[];
   List<HelpRequestView> _helpRequests = const <HelpRequestView>[];
   DashboardView _dashboard = const DashboardView(
@@ -146,11 +148,14 @@ class AppController extends ChangeNotifier {
   );
   List<InboxItemView> _inbox = const <InboxItemView>[];
   final List<EventLocalReceipt> _recentReceipts = <EventLocalReceipt>[];
+  final Map<String, String> _receiptSummaries = <String, String>{};
+  final Set<String> _confirmedAssistanceTaskIds = <String>{};
   final Map<String, String> _pendingAdminKeys = <String, String>{};
 
   static const _roadUuid = Uuid();
   RoadGraphSnapshotView? _roadGraph;
   List<RoadReportView> _roadReports = const <RoadReportView>[];
+  List<RoadReportView> _communityRoadReports = const <RoadReportView>[];
   final List<RoadReportView> _roadReportDrafts = <RoadReportView>[];
   String? _loadedRoadDraftNamespace;
   int _roadDraftLoadEpoch = 0;
@@ -167,6 +172,7 @@ class AppController extends ChangeNotifier {
   CsvImportCommitResult? _lastCsvCommit;
   StreamSubscription<RoadGraphSnapshotView?>? _roadGraphSub;
   StreamSubscription<List<RoadReportView>>? _roadReportsSub;
+  StreamSubscription<List<RoadReportView>>? _communityRoadReportsSub;
   AppMode? _boundRoadMode;
   String? _lastFailureCode;
 
@@ -292,7 +298,6 @@ class AppController extends ChangeNotifier {
   bool get supportsRoadReports => repository.supportsRoadReports;
   RoadGraphSnapshotView? get roadGraph => _roadGraph;
   List<RoadReportView> get roadReports => _roadReports;
-
   bool get canCorroborateRoadObservation =>
       isAuthenticated &&
       !isPrivateScopeLocked &&
@@ -321,6 +326,8 @@ class AppController extends ChangeNotifier {
         .dataOrNull;
   }
 
+  List<RoadReportView> get communityRoadReports => _communityRoadReports;
+  bool get canEndorseRoadReports => isAuthenticated && !isPrivateScopeLocked;
   CorridorRouteView? get activeRoute => _activeRoute;
   bool get routeInvalidated => _routeInvalidated;
   bool get isCalculatingRoute => _isCalculatingRoute;
@@ -386,8 +393,28 @@ class AppController extends ChangeNotifier {
   bool get canRecordContingencyObservation =>
       !isPrivateScopeLocked &&
       _session.isAuthenticated &&
-      _session.role != UserRole.warga &&
-      _session.role != UserRole.guest;
+      (_session.role == UserRole.koordinatorDesa ||
+          _session.role == UserRole.koordinatorRt ||
+          _session.capabilities.contains('contingency_record'));
+
+  bool isTaskAssistanceConfirmed(TaskView task) {
+    if (_confirmedAssistanceTaskIds.contains(task.id)) return true;
+    final st = task.status.toUpperCase();
+    if (st == 'REVIEWED' || st == 'CANCELLED') {
+      return true;
+    }
+    if (task.subjectKind == 'household') {
+      return _households.any(
+        (h) =>
+            h.id == task.subjectId &&
+            (h.acknowledgedCurrentCycle || h.hasPendingLocalAck),
+      );
+    }
+    return false;
+  }
+
+  String? receiptSummaryFor(EventLocalReceipt receipt) =>
+      receipt.summaryLabel ?? _receiptSummaries[receipt.eventId];
   List<ReviewCaseView> get scopedReviews =>
       List<ReviewCaseView>.unmodifiable(_reviews);
   List<VisitorView> get scopedVisitors =>
@@ -841,6 +868,7 @@ class AppController extends ChangeNotifier {
     _routeInvalidated = false;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
+    _communityRoadReportsSub?.cancel();
     _roadGraphSub = repository.watchRoadGraph(targetMode).listen((value) {
       if (_boundRoadMode == targetMode) {
         _roadGraph = value;
@@ -858,6 +886,14 @@ class AppController extends ChangeNotifier {
         notifyListeners();
       }
     });
+    _communityRoadReportsSub = repository
+        .watchCommunityRoadReports(targetMode)
+        .listen((value) {
+          if (_boundRoadMode == targetMode) {
+            _communityRoadReports = value;
+            notifyListeners();
+          }
+        });
   }
 
   void _rebindHandoverStreamIfNeeded() {
@@ -986,18 +1022,26 @@ class AppController extends ChangeNotifier {
       if (_boundOutboxReceiptsKey == nextKey) {
         _recentReceipts
           ..clear()
-          ..addAll(value);
+          ..addAll(
+            value.map((r) => r.withSummary(_receiptSummaries[r.eventId])),
+          );
         notifyListeners();
       }
     });
   }
 
-  void _upsertRecentReceipt(EventLocalReceipt receipt) {
+  void _upsertRecentReceipt(EventLocalReceipt receipt, {String? summaryLabel}) {
+    if (summaryLabel != null && summaryLabel.trim().isNotEmpty) {
+      _receiptSummaries[receipt.eventId] = summaryLabel.trim();
+    }
+    final enriched = receipt.withSummary(
+      summaryLabel ?? _receiptSummaries[receipt.eventId],
+    );
     final idx = _recentReceipts.indexWhere((r) => r.eventId == receipt.eventId);
     if (idx >= 0) {
-      _recentReceipts[idx] = receipt;
+      _recentReceipts[idx] = enriched;
     } else {
-      _recentReceipts.insert(0, receipt);
+      _recentReceipts.insert(0, enriched);
     }
   }
 
@@ -1056,6 +1100,8 @@ class AppController extends ChangeNotifier {
           _isDrillMode = false;
           _passwordChangedLocally = false;
           _recentReceipts.clear();
+          _receiptSummaries.clear();
+          _confirmedAssistanceTaskIds.clear();
           _pendingAdminKeys.clear();
           _lastSyncResult = null;
           _roadReportDrafts.clear();
@@ -1149,6 +1195,8 @@ class AppController extends ChangeNotifier {
           _isDrillMode = false;
           _passwordChangedLocally = false;
           _recentReceipts.clear();
+          _receiptSummaries.clear();
+          _confirmedAssistanceTaskIds.clear();
           _pendingAdminKeys.clear();
           _lastSyncResult = null;
           _roadDraftLoadEpoch++;
@@ -1454,7 +1502,20 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          final hhCode = _households
+              .where((h) => h.id == targetHouseholdId)
+              .map((h) => h.localCode)
+              .firstOrNull;
+          final methodLabel = confirmationMethod == 'assisted'
+              ? 'Konfirmasi terbantu'
+              : 'Konfirmasi penerimaan';
+          final summary = hhCode != null
+              ? '$methodLabel · $hhCode'
+              : methodLabel;
+          if (taskId != null && confirmationMethod == 'assisted') {
+            _confirmedAssistanceTaskIds.add(taskId);
+          }
+          _upsertRecentReceipt(receipt, summaryLabel: summary);
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1493,7 +1554,21 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          final subjLabel = subjectKind == SubjectKind.resident
+              ? _residents
+                    .where((r) => r.id == subjectId)
+                    .map((r) => r.displayName)
+                    .firstOrNull
+              : _households
+                    .where((h) => h.id == subjectId)
+                    .map((h) => h.localCode)
+                    .firstOrNull;
+          _upsertRecentReceipt(
+            receipt,
+            summaryLabel: subjLabel != null
+                ? 'Permintaan bantuan · $subjLabel'
+                : 'Permintaan bantuan warga',
+          );
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1525,7 +1600,10 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          _upsertRecentReceipt(
+            receipt,
+            summaryLabel: 'Mulai tugas · ${task.subjectLabel}',
+          );
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1561,7 +1639,10 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          _upsertRecentReceipt(
+            receipt,
+            summaryLabel: 'Hasil tugas ($outcomeCode) · ${task.subjectLabel}',
+          );
           return true;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -1623,7 +1704,11 @@ class AppController extends ChangeNotifier {
         );
         switch (result) {
           case AppSuccess<EventLocalReceipt>(data: final receipt):
-            _upsertRecentReceipt(receipt);
+            _upsertRecentReceipt(
+              receipt,
+              summaryLabel:
+                  'Verifikasi posko · ${resident.displayName} · ${selectedSite?.name ?? "Posko"}',
+            );
             recorded++;
           case AppError<EventLocalReceipt>(failure: final failure):
             _lastError = failure.userMessage;
@@ -1635,6 +1720,73 @@ class AppController extends ChangeNotifier {
       return recorded;
     } catch (_) {
       _lastError = 'Catatan kedatangan gagal disimpan.';
+      return recorded;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Allows field volunteers without `verify_whereabouts` grant to record
+  /// initial arrival observations for posko officers to review and verify.
+  Future<int> reportPoskoArrival({
+    required String siteId,
+    required List<String> residentIds,
+  }) async {
+    if (residentIds.isEmpty) return 0;
+    final op = _activeOperation;
+    if (op == null) {
+      _lastError = 'Belum ada operasi evakuasi aktif untuk pencatatan posko.';
+      notifyListeners();
+      return 0;
+    }
+    final selectedSite = _sites.where((s) => s.id == siteId).firstOrNull;
+    if (selectedSite?.kind != SiteKind.shelter) {
+      _lastError = 'Pilih posko pengungsian tujuan terlebih dahulu.';
+      notifyListeners();
+      return 0;
+    }
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+    var recorded = 0;
+    try {
+      for (final residentId in residentIds) {
+        final resident = _residents
+            .where((r) => r.id == residentId)
+            .firstOrNull;
+        if (resident == null) {
+          _lastError = 'Data warga tidak ditemukan pada cakupan akun ini.';
+          continue;
+        }
+        final result = await repository.enqueueWhereaboutsReport(
+          WhereaboutsReportCommand(
+            operationId: op.id,
+            residentId: resident.id,
+            statusCode: 'REPORTED_IN_TRANSIT',
+            reportMethod: 'volunteer_field',
+            siteId: siteId,
+            mode: activeAppMode,
+          ),
+        );
+        switch (result) {
+          case AppSuccess<EventLocalReceipt>(data: final receipt):
+            _upsertRecentReceipt(
+              receipt,
+              summaryLabel:
+                  'Lapor kehadiran awal · ${resident.displayName} · ${selectedSite?.name ?? "Posko"}',
+            );
+            recorded++;
+          case AppError<EventLocalReceipt>(failure: final failure):
+            _lastError = failure.userMessage;
+        }
+      }
+      return recorded;
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      return recorded;
+    } catch (_) {
+      _lastError = 'Catatan kehadiran awal gagal disimpan.';
       return recorded;
     } finally {
       _isBusy = false;
@@ -2290,7 +2442,10 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          _upsertRecentReceipt(
+            receipt,
+            summaryLabel: 'Verifikasi keberadaan · ${resident.displayName}',
+          );
           return receipt;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -2466,6 +2621,7 @@ class AppController extends ChangeNotifier {
     RoadTravelProfile? profile,
     String? note,
     String? photoBase64,
+    String? photoDataUrl,
     String? existingIdempotencyKey,
     int? draftGraphVersion,
   }) async {
@@ -2485,6 +2641,7 @@ class AppController extends ChangeNotifier {
     final namespace = _validatedRoadDraftNamespace;
     final cleanNote = note?.trim();
     final graphVersion = draftGraphVersion ?? graph.graphVersion;
+    final cleanPhoto = photoDataUrl?.trim();
 
     _isBusy = true;
     _lastError = null;
@@ -2503,6 +2660,7 @@ class AppController extends ChangeNotifier {
           observedAtUtc: observedAtUtc.toUtc(),
           note: cleanNote?.isEmpty == true ? null : cleanNote,
           photoBase64: photoBase64,
+          photoDataUrl: cleanPhoto?.isEmpty == true ? null : cleanPhoto,
         ),
       );
       switch (result) {
@@ -2695,6 +2853,48 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Persetujuan kolektif (>= 2 warga/relawan/posko) untuk laporan jalan.
+  Future<EndorseRoadReportResult?> endorseRoadReport(
+    RoadReportView report,
+  ) async {
+    if (!canEndorseRoadReports) {
+      _lastError =
+          'Masuk terlebih dahulu untuk memberi persetujuan kondisi jalan.';
+      _lastFailureCode = 'UNAUTHENTICATED';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    try {
+      final result = await repository.endorseRoadReport(
+        reportId: report.reportId,
+        mode: activeAppMode,
+      );
+      switch (result) {
+        case AppSuccess<EndorseRoadReportResult>(data: final updated):
+          return updated;
+        case AppError<EndorseRoadReportResult>(failure: final failure):
+          _lastError = failure.userMessage;
+          _lastFailureCode = failure.code;
+          return null;
+      }
+    } on AppFailure catch (failure) {
+      _lastError = failure.userMessage;
+      _lastFailureCode = failure.code;
+      return null;
+    } catch (_) {
+      _lastError = 'Persetujuan kondisi jalan gagal dikirim.';
+      _lastFailureCode = 'UNEXPECTED';
+      return null;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   /// WBS 3.19 / UI54: Authorized verification / rejection / reopen decision
   /// with CAS (`expected_version` & `expected_routing_revision`) + idempotent retry.
   Future<VerifyRoadReportResult?> verifyRoadReport({
@@ -2780,6 +2980,24 @@ class AppController extends ChangeNotifier {
       return null;
     } finally {
       _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  List<HandoverRecipientView> get handoverRecipients => _handoverRecipients;
+
+  Future<void> refreshHandoverRecipients() async {
+    if (!isAuthenticated || isPrivateScopeLocked || _session.role == UserRole.warga) {
+      if (_handoverRecipients.isNotEmpty) {
+        _handoverRecipients = const <HandoverRecipientView>[];
+        notifyListeners();
+      }
+      return;
+    }
+    final result = await repository.fetchHandoverRecipients();
+    if (_disposed) return;
+    if (result case AppSuccess<List<HandoverRecipientView>>(data: final rows)) {
+      _handoverRecipients = List<HandoverRecipientView>.unmodifiable(rows);
       notifyListeners();
     }
   }
@@ -3412,7 +3630,10 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          _upsertRecentReceipt(
+            receipt,
+            summaryLabel: 'Catatan tamu posko · $cleanCode',
+          );
           return receipt;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -3483,7 +3704,10 @@ class AppController extends ChangeNotifier {
       );
       switch (result) {
         case AppSuccess<EventLocalReceipt>(data: final receipt):
-          _upsertRecentReceipt(receipt);
+          _upsertRecentReceipt(
+            receipt,
+            summaryLabel: 'Darurat sementara · $cleanRef ($cleanCode)',
+          );
           return receipt;
         case AppError<EventLocalReceipt>(failure: final failure):
           _lastError = failure.userMessage;
@@ -4053,6 +4277,7 @@ class AppController extends ChangeNotifier {
     _disposed = true;
     _roadGraphSub?.cancel();
     _roadReportsSub?.cancel();
+    _communityRoadReportsSub?.cancel();
     _handoverSub?.cancel();
     _phaseSub?.cancel();
     _recoveryCasesSub?.cancel();

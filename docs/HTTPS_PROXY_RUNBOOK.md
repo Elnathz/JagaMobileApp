@@ -21,6 +21,8 @@ Output adalah `apps/mobile/build/app/outputs/flutter-apk/app-release.apk` dan sa
 
 ---
 
+Compose memberi setiap container alias sesuai nama servicenya. Karena Pulih memakai `api` dan `web`, skrip deploy dan rollback menghubungkan backend lewat `docker network connect --alias jaga-api`, dan Compose landing page memakai nama service `jaga-web`. Sebelum migrasi landing page lama, jalankan service baru dan periksa health serta unduhan. Setelah service baru sehat, hentikan container lama `jaga-web-web-1` jika masih ada. Hindari `--remove-orphans` agar penghentian hanya menyasar container yang sudah diperiksa.
+
 ## 1. Fakta Preflight VPS Target (13 Des 2026)
 
 - Host target sudah menjalankan container **`pulih-caddy-1`** yang mem-publish port `80` dan `443` pada network `pulih_edge` (`bridge`, `internal=false`) dan `pulih_pulih_internal`.

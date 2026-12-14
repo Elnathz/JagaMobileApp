@@ -2515,3 +2515,144 @@ async fn reporter_cannot_self_approve_own_road_report_but_distinct_reviewer_succ
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn t_iqbal_road_photo_and_two_endorsements_auto_verify() {
+    let temp = TempDb::create().await;
+    let app = build_router(AppState::new(temp.pool.clone(), MagmaMode::Fixture));
+    let fix = seed_corridor_fixture(&temp.pool, &app).await;
+
+    // Invalid photo format rejected
+    let (st, bad_photo) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T09:10:00Z",
+            "photo_data_url": "https://example.com/not-inline.jpg"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid photo format rejected: {bad_photo}"
+    );
+
+    // Citizen submits road report with compressed JPEG data URL
+    let sample_photo = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
+    let (st, created) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/road-reports",
+        Some(&fix.resident_token),
+        Some(Uuid::new_v4()),
+        Some(json!({
+            "mode": "operational",
+            "graph_version": 1,
+            "segment_id": fix.op_seg_ab,
+            "category": "CLOSED",
+            "observed_at": "2026-12-11T09:11:00Z",
+            "note": "Jembatan tertutup material lahar",
+            "photo_data_url": sample_photo
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create with photo: {created}");
+    assert_eq!(created["data"]["photo_data_url"], sample_photo);
+    assert_eq!(created["data"]["endorsement_count"], 0);
+    assert_eq!(created["data"]["required_endorsements"], 2);
+    let report_id = created["data"]["report_id"].as_str().unwrap();
+
+    // Community endpoint exposes unverified report to volunteer while private verify queue stays 403
+    let (st, community_list) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/road-reports/community?mode=operational",
+        Some(&fix.vol_token),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "community feed visible before verification: {community_list}"
+    );
+    assert_eq!(
+        community_list["data"]["items"][0]["report_id"], report_id,
+        "new pending report visible in community feed"
+    );
+
+    // Self-endorsement blocked
+    let (st, self_endorse) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{report_id}/endorse"),
+        Some(&fix.resident_token),
+        None,
+        Some(json!({"mode": "operational"})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "self-endorse blocked: {self_endorse}"
+    );
+    assert_eq!(self_endorse["error"]["code"], "SELF_APPROVAL_FORBIDDEN");
+
+    // 1st endorsement (volunteer) -> stays PENDING (1/2), duplicate repeat stays 1/2
+    let (st, first_endorse) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{report_id}/endorse"),
+        Some(&fix.vol_token),
+        None,
+        Some(json!({"mode": "operational"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "1st endorse: {first_endorse}");
+    assert_eq!(first_endorse["data"]["report"]["state"], "PENDING");
+    assert_eq!(first_endorse["data"]["report"]["endorsement_count"], 1);
+    assert_eq!(first_endorse["data"]["routing_revision"], 1);
+
+    let (st, dup_endorse) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{report_id}/endorse"),
+        Some(&fix.vol_token),
+        None,
+        Some(json!({"mode": "operational"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dup_endorse["data"]["report"]["endorsement_count"], 1);
+
+    // 2nd endorsement (RT coordinator) -> reaches 2/2, auto-VERIFIED + activates CLOSED restriction
+    let (st, second_endorse) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/road-reports/{report_id}/endorse"),
+        Some(&fix.rt_coord_token),
+        None,
+        Some(json!({"mode": "operational"})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "2nd endorse auto-verifies: {second_endorse}"
+    );
+    assert_eq!(second_endorse["data"]["report"]["state"], "VERIFIED");
+    assert_eq!(second_endorse["data"]["report"]["endorsement_count"], 2);
+    assert_eq!(second_endorse["data"]["routing_revision"], 2);
+    assert_eq!(second_endorse["data"]["restriction"]["state"], "CLOSED");
+
+    temp.cleanup().await;
+}

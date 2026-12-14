@@ -148,22 +148,61 @@ class _RecoveryLifecycleScreenState extends State<RecoveryLifecycleScreen> {
                 )
               else ...[
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: context.jaga.surfaceSecondary,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: context.jaga.borderHairline),
+                    ),
+                    child: Row(
                       children: [
                         for (var i = 0; i < tabs.length; i++)
-                          ChoiceChip(
-                            key: tabs[i].key,
-                            label: Text(tabs[i].label),
-                            selected: activeTab == i,
-                            materialTapTargetSize: MaterialTapTargetSize.padded,
-                            onSelected: (_) {
-                              setState(() => _selectedTab = i);
-                            },
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                right: i < tabs.length - 1 ? 4 : 0,
+                              ),
+                              child: Material(
+                                color: activeTab == i
+                                    ? context.jaga.primary
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(12),
+                                child: InkWell(
+                                  key: tabs[i].key,
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () => setState(() => _selectedTab = i),
+                                  child: Container(
+                                    constraints: const BoxConstraints(
+                                      minHeight: 42,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 8,
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      tabs[i].label,
+                                      maxLines: 2,
+                                      textAlign: TextAlign.center,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium
+                                          ?.copyWith(
+                                            color: activeTab == i
+                                                ? context.jaga.primaryOnColor
+                                                : context.jaga.textSecondary,
+                                            fontWeight: activeTab == i
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                       ],
                     ),
@@ -601,24 +640,45 @@ class _RecoveryCasesTab extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ChoiceChip(
-              key: const ValueKey('recovery-filter-all'),
-              label: Text('Semua (${allCases.length})'),
-              selected: statusFilter == null,
-              onSelected: (_) => onFilterChanged(null),
-            ),
-            for (final st in RecoveryCaseStatus.values)
-              ChoiceChip(
-                key: ValueKey('recovery-filter-${st.wireName}'),
-                label: Text(st.label),
-                selected: statusFilter == st,
-                onSelected: (_) => onFilterChanged(st),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.surfaceSecondary,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: c.borderHairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Saring status kasus', style: tt.labelMedium),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  FilterChip(
+                    key: const ValueKey('recovery-filter-all'),
+                    label: Text('Semua (${allCases.length})'),
+                    selected: statusFilter == null,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => onFilterChanged(null),
+                  ),
+                  for (final st in RecoveryCaseStatus.values)
+                    FilterChip(
+                      key: ValueKey('recovery-filter-${st.wireName}'),
+                      label: Text(
+                        '${st.label} (${allCases.where((e) => e.status == st).length})',
+                      ),
+                      selected: statusFilter == st,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => onFilterChanged(st),
+                    ),
+                ],
               ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: 14),
         if (filtered.isEmpty)
@@ -1039,6 +1099,8 @@ class _RecoveryCaseDetailSheetState extends State<_RecoveryCaseDetailSheet> {
                     ),
                   ],
                   const Divider(height: 24),
+                  _CaseFlowStepper(status: item.status),
+                  const SizedBox(height: 14),
                   Text('Riwayat Tindak Lanjut', style: tt.titleMedium),
                   const SizedBox(height: 8),
                   StreamBuilder<List<RecoveryCaseHistoryEntry>>(
@@ -1129,8 +1191,8 @@ class _OperationEvaluationTabState extends State<_OperationEvaluationTab> {
   }
 
   String _pct(int num, int den) {
-    if (den <= 0) return 'N/A (0 sasaran)';
-    return '$num/$den (${((num * 100) / den).round()}%)';
+    if (den <= 0) return 'Belum ada sasaran';
+    return '$num dari $den (${((num * 100) / den).round()}%)';
   }
 
   @override
@@ -1756,6 +1818,133 @@ class _RecoveryBadgePill extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: 0.28)),
       ),
       child: Text(label, style: tt.labelMedium?.copyWith(color: color)),
+    );
+  }
+}
+
+class _CaseFlowStepper extends StatelessWidget {
+  const _CaseFlowStepper({required this.status});
+
+  final RecoveryCaseStatus status;
+
+  int get _activeStep => switch (status) {
+    RecoveryCaseStatus.open => 0,
+    RecoveryCaseStatus.inProgress => 1,
+    RecoveryCaseStatus.waitingVerification => 2,
+    RecoveryCaseStatus.resolved => 3,
+    RecoveryCaseStatus.closed => 4,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    const steps = <(String title, String subtitle)>[
+      ('1. Kasus dibuka', 'Kebutuhan atau tindak lanjut dicatat'),
+      ('2. Ditangani di lapangan', 'Relawan mengunjungi & membantu warga'),
+      ('3. Menunggu verifikasi', 'Koordinator memeriksa hasil kunjungan'),
+      ('4. Selesai ditangani', 'Tindak lanjut dinyatakan tuntas'),
+      ('5. Kasus ditutup', 'Diarsipkan setelah operasi selesai'),
+    ];
+    final current = _activeStep;
+
+    return Container(
+      key: const ValueKey('ui59-case-flow-stepper'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.surfaceSecondary,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: c.borderHairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Alur Langkah Tindak Lanjut', style: tt.titleSmall),
+          const SizedBox(height: 10),
+          for (var i = 0; i < steps.length; i++) ...[
+            Builder(
+              builder: (context) {
+                final isDone = i < current || (current == 4 && i == 4);
+                final isRunning = i == current && current < 4;
+                final dotColor = isRunning
+                    ? c.primary
+                    : isDone
+                    ? c.successText
+                    : c.textMuted;
+                return Padding(
+                  padding: EdgeInsets.only(bottom: i < steps.length - 1 ? 10 : 0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        isDone
+                            ? Icons.check_circle
+                            : isRunning
+                            ? Icons.play_circle_filled
+                            : Icons.radio_button_unchecked,
+                        size: 20,
+                        color: dotColor,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  steps[i].$1,
+                                  style: tt.labelLarge?.copyWith(
+                                    color: isRunning
+                                        ? c.primary
+                                        : isDone
+                                        ? c.textPrimary
+                                        : c.textMuted,
+                                  ),
+                                ),
+                                if (isRunning)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: c.brandTint,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      'Sedang berjalan',
+                                      style: tt.labelSmall?.copyWith(
+                                        color: c.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            Text(
+                              steps[i].$2,
+                              style: tt.bodySmall?.copyWith(
+                                color: isRunning || isDone
+                                    ? c.textSecondary
+                                    : c.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

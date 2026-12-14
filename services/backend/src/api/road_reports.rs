@@ -26,6 +26,8 @@ const VALID_DIRECTIONS: &[&str] = &["ONE_WAY", "TWO_WAY"];
 const VALID_VERIFY_DECISIONS: &[&str] =
     &["CLOSED", "LIMITED", "UNKNOWN", "OPEN_REVIEWED", "REJECTED"];
 const MAX_ROAD_PHOTO_BYTES: usize = 150 * 1024;
+const REQUIRED_COMMUNITY_ENDORSEMENTS: i64 = 2;
+const MAX_PHOTO_DATA_URL_LEN: usize = 950_000;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRoadReportRequest {
@@ -39,7 +41,10 @@ pub struct CreateRoadReportRequest {
     pub profile: Option<String>,
     pub observed_at: String,
     pub note: Option<String>,
+    #[serde(default)]
     pub photo_base64: Option<String>,
+    #[serde(default)]
+    pub photo_data_url: Option<String>,
 }
 
 fn sanitize_road_photo(encoded: &str) -> Result<Vec<u8>, AppError> {
@@ -107,6 +112,23 @@ pub struct RoadReportDto {
     pub state: String,
     pub version: i64,
     pub note: Option<String>,
+    pub photo_data_url: Option<String>,
+    pub endorsement_count: i64,
+    pub required_endorsements: i64,
+    pub has_own_endorsement: bool,
+    pub is_own_report: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct EndorseRoadReportRequest {
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndorseRoadReportData {
+    pub report: RoadReportDto,
+    pub routing_revision: i64,
+    pub restriction: Option<RoadRestrictionDto>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -247,27 +269,77 @@ struct RoadReportRow {
     state: String,
     version: i64,
     note: Option<String>,
+    photo_data_url: Option<String>,
     verify_idempotency_key: Option<Uuid>,
     verify_request_hash: Option<Vec<u8>>,
     verify_response_snapshot: Option<serde_json::Value>,
 }
 
-impl From<RoadReportRow> for RoadReportDto {
-    fn from(r: RoadReportRow) -> Self {
-        Self {
-            report_id: r.id,
-            graph_version: r.graph_version,
-            segment_id: r.segment_id,
-            category: r.category,
-            direction: r.direction,
-            profile: r.profile,
-            observed_at: format_utc(r.observed_at),
-            received_at: format_utc(r.received_at),
-            state: r.state,
-            version: r.version,
-            note: r.note,
+impl RoadReportRow {
+    fn into_dto(
+        self,
+        viewer_account_id: Uuid,
+        endorsement_count: i64,
+        has_own_endorsement: bool,
+    ) -> RoadReportDto {
+        let is_own_report = self.reporter_account_id == viewer_account_id;
+        RoadReportDto {
+            report_id: self.id,
+            graph_version: self.graph_version,
+            segment_id: self.segment_id,
+            category: self.category,
+            direction: self.direction,
+            profile: self.profile,
+            observed_at: format_utc(self.observed_at),
+            received_at: format_utc(self.received_at),
+            state: self.state,
+            version: self.version,
+            note: self.note,
+            photo_data_url: self.photo_data_url,
+            endorsement_count,
+            required_endorsements: REQUIRED_COMMUNITY_ENDORSEMENTS,
+            has_own_endorsement,
+            is_own_report,
         }
     }
+}
+
+async fn hydrate_road_report_dtos<'e, E: sqlx::PgExecutor<'e>>(
+    exec: E,
+    rows: Vec<RoadReportRow>,
+    viewer_account_id: Uuid,
+) -> Result<Vec<RoadReportDto>, AppError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let stats: Vec<(Uuid, i64, bool)> = sqlx::query_as(
+        r#"
+        SELECT report_id,
+               COUNT(*)::BIGINT AS total,
+               COALESCE(BOOL_OR(account_id = $2), FALSE) AS has_own
+        FROM road_report_endorsements
+        WHERE report_id = ANY($1)
+        GROUP BY report_id
+        "#,
+    )
+    .bind(&ids)
+    .bind(viewer_account_id)
+    .fetch_all(exec)
+    .await?;
+
+    let mut stat_map = std::collections::HashMap::with_capacity(stats.len());
+    for (id, total, has_own) in stats {
+        stat_map.insert(id, (total, has_own));
+    }
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let (total, has_own) = stat_map.get(&row.id).copied().unwrap_or((0, false));
+            row.into_dto(viewer_account_id, total, has_own)
+        })
+        .collect())
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -346,6 +418,7 @@ fn compute_create_report_hash(
     mode: &str,
     req: &CreateRoadReportRequest,
     note_clean: Option<&str>,
+    photo_clean: Option<&str>,
 ) -> [u8; 32] {
     let mut payload = serde_json::json!({
         "category": req.category,
@@ -354,6 +427,7 @@ fn compute_create_report_hash(
         "mode": mode,
         "note": note_clean,
         "observed_at": req.observed_at.trim(),
+        "photo_data_url": photo_clean,
         "profile": req.profile,
         "segment_id": req.segment_id,
     });
@@ -361,6 +435,29 @@ fn compute_create_report_hash(
         payload["photo_base64"] = serde_json::Value::String(photo.clone());
     }
     canonical_hash_sha256(payload.to_string().as_bytes())
+}
+
+fn validate_photo_data_url(raw: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.len() > MAX_PHOTO_DATA_URL_LEN {
+        return Err(AppError::InvalidInput(
+            "Ukuran foto terlalu besar (maksimal 650 KB setelah dikompres).".to_string(),
+        ));
+    }
+    let allowed = [
+        "data:image/jpeg;base64,",
+        "data:image/jpg;base64,",
+        "data:image/png;base64,",
+        "data:image/webp;base64,",
+    ];
+    if !allowed.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        return Err(AppError::InvalidInput(
+            "Format foto harus JPEG, PNG, atau WebP.".to_string(),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 fn compute_verify_hash(
@@ -451,8 +548,10 @@ pub async fn create_road_report(
             "note maksimal 240 karakter.".to_string(),
         ));
     }
+    let photo_clean = validate_photo_data_url(req.photo_data_url.as_deref())?;
 
-    let req_hash = compute_create_report_hash(mode, &req, note_clean.as_deref());
+    let req_hash =
+        compute_create_report_hash(mode, &req, note_clean.as_deref(), photo_clean.as_deref());
     let photo_jpeg = match req.photo_base64.clone() {
         Some(encoded) => Some(
             tokio::task::spawn_blocking(move || sanitize_road_photo(&encoded))
@@ -468,7 +567,7 @@ pub async fn create_road_report(
     let existing = sqlx::query_as::<_, RoadReportRow>(
         r#"
         SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
-               direction, profile, observed_at, received_at, state, version, note,
+               direction, profile, observed_at, received_at, state, version, note, photo_data_url,
                verify_idempotency_key, verify_request_hash, verify_response_snapshot
         FROM road_reports
         WHERE community_id = $1
@@ -485,11 +584,14 @@ pub async fn create_road_report(
 
     if let Some(found) = existing {
         if found.request_hash.as_slice() == req_hash.as_slice() {
+            let mut dtos =
+                hydrate_road_report_dtos(&mut *tx, vec![found], member.account_id).await?;
+            let dto = dtos.remove(0);
             tx.commit().await?;
             return Ok((
                 StatusCode::OK,
                 Json(wrap_response(
-                    RoadReportDto::from(found),
+                    dto,
                     state.magma_mode,
                     Some(member.scope_epoch),
                 )),
@@ -536,11 +638,11 @@ pub async fn create_road_report(
         INSERT INTO road_reports (
             id, community_id, graph_id, mode, graph_version, segment_id,
             reporter_account_id, reporter_membership_id, idempotency_key, request_hash,
-            category, direction, profile, observed_at, state, version, note, photo_jpeg
+            category, direction, profile, observed_at, state, version, note, photo_jpeg, photo_data_url
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING', 1, $15, $16)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING', 1, $15, $16, $17)
         RETURNING id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
-                  direction, profile, observed_at, received_at, state, version, note,
+                  direction, profile, observed_at, received_at, state, version, note, photo_data_url,
                   verify_idempotency_key, verify_request_hash, verify_response_snapshot
         "#,
     )
@@ -560,6 +662,7 @@ pub async fn create_road_report(
     .bind(observed_at)
     .bind(&note_clean)
     .bind(photo_jpeg)
+    .bind(&photo_clean)
     .fetch_one(&mut *tx)
     .await;
 
@@ -571,7 +674,7 @@ pub async fn create_road_report(
             let raced = sqlx::query_as::<_, RoadReportRow>(
                 r#"
                 SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
-                       direction, profile, observed_at, received_at, state, version, note,
+                       direction, profile, observed_at, received_at, state, version, note, photo_data_url,
                        verify_idempotency_key, verify_request_hash, verify_response_snapshot
                 FROM road_reports
                 WHERE community_id = $1
@@ -588,10 +691,12 @@ pub async fn create_road_report(
 
             if let Some(found) = raced {
                 if found.request_hash.as_slice() == req_hash.as_slice() {
+                    let mut dtos =
+                        hydrate_road_report_dtos(&state.db, vec![found], member.account_id).await?;
                     return Ok((
                         StatusCode::OK,
                         Json(wrap_response(
-                            RoadReportDto::from(found),
+                            dtos.remove(0),
                             state.magma_mode,
                             Some(member.scope_epoch),
                         )),
@@ -629,7 +734,7 @@ pub async fn create_road_report(
     Ok((
         StatusCode::CREATED,
         Json(wrap_response(
-            RoadReportDto::from(inserted),
+            inserted.into_dto(member.account_id, 0, false),
             state.magma_mode,
             Some(member.scope_epoch),
         )),
@@ -672,7 +777,7 @@ pub async fn list_road_reports(
     let rows = sqlx::query_as::<_, RoadReportRow>(
         r#"
         SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
-               direction, profile, observed_at, received_at, state, version, note,
+               direction, profile, observed_at, received_at, state, version, note, photo_data_url,
                verify_idempotency_key, verify_request_hash, verify_response_snapshot
         FROM road_reports
         WHERE community_id = $1
@@ -691,11 +796,8 @@ pub async fn list_road_reports(
     .await?;
 
     let has_more = rows.len() as i64 > limit;
-    let items: Vec<RoadReportDto> = rows
-        .into_iter()
-        .take(limit as usize)
-        .map(RoadReportDto::from)
-        .collect();
+    let sliced: Vec<RoadReportRow> = rows.into_iter().take(limit as usize).collect();
+    let items = hydrate_road_report_dtos(&state.db, sliced, member.account_id).await?;
     let next_cursor = if has_more {
         Some((offset + limit).to_string())
     } else {
@@ -706,6 +808,350 @@ pub async fn list_road_reports(
         StatusCode::OK,
         Json(wrap_response(
             RoadReportsPageData { items, next_cursor },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+/// Community-wide visibility endpoint so citizens, volunteers, posko officers,
+/// and RT coordinators can see unverified road closures and collectively endorse them.
+pub async fn list_community_road_reports(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Query(query): Query<ListRoadReportsQuery>,
+) -> Result<(StatusCode, Json<ApiEnvelope<RoadReportsPageData>>), AppError> {
+    let mode = parse_mode(query.mode.as_deref())?;
+    if let Some(st) = query.state.as_deref() {
+        if !matches!(st, "PENDING" | "VERIFIED" | "REJECTED") {
+            return Err(AppError::InvalidInput(
+                "state harus PENDING, VERIFIED, atau REJECTED.".to_string(),
+            ));
+        }
+    }
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = query
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<i64>())
+        .transpose()
+        .map_err(|_| AppError::InvalidInput("cursor tidak valid.".to_string()))?
+        .unwrap_or(0)
+        .max(0);
+
+    let rows = sqlx::query_as::<_, RoadReportRow>(
+        r#"
+        SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
+               direction, profile, observed_at, received_at, state, version, note, photo_data_url,
+               verify_idempotency_key, verify_request_hash, verify_response_snapshot
+        FROM road_reports
+        WHERE community_id = $1
+          AND mode = $2
+          AND ($3::TEXT IS NULL OR state = $3)
+        ORDER BY received_at DESC, id DESC
+        LIMIT $4 OFFSET $5
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(mode)
+    .bind(&query.state)
+    .bind(limit + 1)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let has_more = rows.len() as i64 > limit;
+    let sliced: Vec<RoadReportRow> = rows.into_iter().take(limit as usize).collect();
+    let items = hydrate_road_report_dtos(&state.db, sliced, member.account_id).await?;
+    let next_cursor = if has_more {
+        Some((offset + limit).to_string())
+    } else {
+        None
+    };
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            RoadReportsPageData { items, next_cursor },
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
+/// Collective road-report endorsement by citizens, volunteers, posko officers,
+/// or RT coordinators. Reaching >= 2 independent accounts auto-verifies the report.
+pub async fn endorse_road_report(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(report_id): Path<Uuid>,
+    body: Option<Json<EndorseRoadReportRequest>>,
+) -> Result<(StatusCode, Json<ApiEnvelope<EndorseRoadReportData>>), AppError> {
+    if let Some(Json(req)) = body {
+        if let Some(m) = req.mode.as_deref() {
+            let _ = parse_mode(Some(m))?;
+        }
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let mut report = sqlx::query_as::<_, RoadReportRow>(
+        r#"
+        SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
+               direction, profile, observed_at, received_at, state, version, note, photo_data_url,
+               verify_idempotency_key, verify_request_hash, verify_response_snapshot
+        FROM road_reports
+        WHERE id = $1 AND community_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(report_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    if report.reporter_account_id == member.account_id {
+        return Err(AppError::Forbidden(
+            "SELF_APPROVAL_FORBIDDEN",
+            "Pelapor tidak diizinkan menyetujui laporannya sendiri.".to_string(),
+        ));
+    }
+
+    if report.state == "REJECTED" {
+        return Err(AppError::Conflict(
+            "ROAD_REPORT_ALREADY_RESOLVED",
+            "Laporan jalan ini sudah ditolak oleh koordinator.".to_string(),
+        ));
+    }
+
+    let (current_graph_version, current_routing_revision): (i64, i64) = sqlx::query_as(
+        "SELECT graph_version, routing_revision FROM routing_graphs WHERE id = $1 FOR UPDATE",
+    )
+    .bind(report.graph_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let mut final_routing_revision = current_routing_revision;
+    let mut restriction_dto: Option<RoadRestrictionDto> = None;
+    let mut notify_seq: Option<(i64, String)> = None;
+
+    if report.state == "PENDING" {
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO road_report_endorsements (id, community_id, report_id, account_id)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (report_id, account_id) DO NOTHING
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(member.community_id)
+        .bind(report.id)
+        .bind(member.account_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let total_endorsements: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM road_report_endorsements WHERE report_id = $1",
+        )
+        .bind(report.id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let now = OffsetDateTime::now_utc();
+        if inserted.rows_affected() > 0 && total_endorsements < REQUIRED_COMMUNITY_ENDORSEMENTS {
+            report.version += 1;
+            sqlx::query("UPDATE road_reports SET version = $2 WHERE id = $1")
+                .bind(report.id)
+                .bind(report.version)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        if total_endorsements >= REQUIRED_COMMUNITY_ENDORSEMENTS {
+            if report.graph_version != current_graph_version {
+                return Err(AppError::Conflict(
+                    "GRAPH_VERSION_STALE",
+                    "Laporan berasal dari versi peta jalan lama; buat laporan baru pada peta terbaru."
+                        .to_string(),
+                ));
+            }
+
+            let decision_state = if report.category == "CLOSED" {
+                "CLOSED"
+            } else {
+                "LIMITED"
+            };
+            let reason_clean = format!(
+                "Terverifikasi kolektif oleh {} persetujuan warga/relawan ({}).",
+                total_endorsements, report.category
+            );
+
+            sqlx::query(
+                r#"
+                UPDATE road_restrictions
+                SET active = FALSE
+                WHERE graph_id = $1
+                  AND segment_id = $2
+                  AND direction IS NOT DISTINCT FROM $3
+                  AND profile IS NOT DISTINCT FROM $4
+                  AND active = TRUE
+                "#,
+            )
+            .bind(report.graph_id)
+            .bind(report.segment_id)
+            .bind(&report.direction)
+            .bind(&report.profile)
+            .execute(&mut *tx)
+            .await?;
+
+            let restriction_id = Uuid::new_v4();
+            let saved_restriction = sqlx::query_as::<_, RoadRestrictionRow>(
+                r#"
+                INSERT INTO road_restrictions (
+                    id, community_id, graph_id, mode, segment_id, source_report_id,
+                    direction, profile, state, effective_from, review_due, version,
+                    reason, source_ref, actor_id, active
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, 1, $11, 'CROWD_VERIFIED', $12, TRUE)
+                RETURNING id, segment_id, direction, profile, state, effective_from, review_due,
+                          version, reason, source_ref
+                "#,
+            )
+            .bind(restriction_id)
+            .bind(member.community_id)
+            .bind(report.graph_id)
+            .bind(&report.mode)
+            .bind(report.segment_id)
+            .bind(report.id)
+            .bind(&report.direction)
+            .bind(&report.profile)
+            .bind(decision_state)
+            .bind(now)
+            .bind(&reason_clean)
+            .bind(member.account_id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            final_routing_revision = current_routing_revision + 1;
+            sqlx::query(
+                "UPDATE routing_graphs SET routing_revision = $2, updated_at = $3 WHERE id = $1",
+            )
+            .bind(report.graph_id)
+            .bind(final_routing_revision)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+
+            report.state = "VERIFIED".to_string();
+            report.version += 1;
+            sqlx::query(
+                r#"
+                UPDATE road_reports
+                SET state = 'VERIFIED',
+                    version = $2,
+                    verified_by = $3,
+                    verified_at = $4,
+                    verify_reason = $5
+                WHERE id = $1
+                "#,
+            )
+            .bind(report.id)
+            .bind(report.version)
+            .bind(member.account_id)
+            .bind(now)
+            .bind(&reason_clean)
+            .execute(&mut *tx)
+            .await?;
+
+            let seq = append_community_change_tx(
+                &mut tx,
+                ChangeLogEntry {
+                    community_id: member.community_id,
+                    mode: &report.mode,
+                    entity_kind: "road_restriction",
+                    entity_id: restriction_id,
+                    op: "upsert",
+                    entity_version: Some(final_routing_revision),
+                    scope_area_id: None,
+                },
+            )
+            .await?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO inbox_items (
+                    id, community_id, mode, kind, audience_role, audience_membership_id,
+                    audience_area_id, ref_entity_kind, ref_entity_id, change_seq
+                )
+                VALUES ($1, $2, $3, 'road_restriction', NULL, NULL, NULL, 'road_restriction', $4, $5)
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(member.community_id)
+            .bind(&report.mode)
+            .bind(restriction_id)
+            .bind(seq)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+                VALUES ($1, $2, $3, 'road_report.endorse_verify', 'road_restriction', $4, $5, 'ok')
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(member.community_id)
+            .bind(member.account_id)
+            .bind(restriction_id)
+            .bind(&reason_clean)
+            .execute(&mut *tx)
+            .await?;
+
+            restriction_dto = Some(RoadRestrictionDto::from(saved_restriction));
+            notify_seq = Some((seq, report.mode.clone()));
+        } else {
+            sqlx::query(
+                r#"
+                INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, reason, outcome)
+                VALUES ($1, $2, $3, 'road_report.endorse', 'road_report', $4, 'endorse', 'ok')
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(member.community_id)
+            .bind(member.account_id)
+            .bind(report.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    let mut dtos = hydrate_road_report_dtos(&mut *tx, vec![report], member.account_id).await?;
+    let report_dto = dtos.remove(0);
+    tx.commit().await?;
+
+    if let Some((seq, mode_name)) = notify_seq {
+        state.notify_invalidate(
+            member.community_id,
+            &mode_name,
+            seq,
+            "road_restriction",
+            None,
+        );
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            EndorseRoadReportData {
+                report: report_dto,
+                routing_revision: final_routing_revision,
+                restriction: restriction_dto,
+            },
             state.magma_mode,
             Some(member.scope_epoch),
         )),
@@ -777,7 +1223,7 @@ pub async fn verify_road_report(
     let report = sqlx::query_as::<_, RoadReportRow>(
         r#"
         SELECT id, graph_id, mode, graph_version, segment_id, reporter_account_id, request_hash, category,
-               direction, profile, observed_at, received_at, state, version, note,
+               direction, profile, observed_at, received_at, state, version, note, photo_data_url,
                verify_idempotency_key, verify_request_hash, verify_response_snapshot
         FROM road_reports
         WHERE id = $1 AND community_id = $2

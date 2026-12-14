@@ -130,8 +130,12 @@ class _JagaAppState extends ConsumerState<JagaApp> with WidgetsBindingObserver {
 
       return switch (_controller.session.role) {
         UserRole.warga => WargaShell(controller: _controller),
-        UserRole.relawan => RelawanShell(controller: _controller),
+        UserRole.relawan => RelawanShell(
+          key: const ValueKey('shell-relawan'),
+          controller: _controller,
+        ),
         UserRole.petugasPosko => RelawanShell(
+          key: const ValueKey('shell-petugas-posko'),
           controller: _controller,
           initialTab: 1,
         ),

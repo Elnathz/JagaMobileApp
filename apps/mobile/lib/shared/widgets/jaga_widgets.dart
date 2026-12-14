@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/maps/geo_math.dart';
+import '../../core/maps/position_source.dart';
 import '../../core/models/models.dart';
 import 'jaga_motion.dart';
 
@@ -249,6 +251,57 @@ String displaySiteName(String raw) {
   final cleaned = raw.replaceAll(_fixtureParenPattern, '').trim();
   return cleaned.isEmpty ? raw.trim() : cleaned;
 }
+
+/// Formats account usernames/actor strings into readable Indonesian human
+/// labels without `_demo`, `demo`, `synthetic_`, or raw UUID suffixes.
+String displayHumanAccountName(String raw, {UserRole? roleHint}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    return roleHint == null ? 'Petugas' : _roleHumanLabel(roleHint);
+  }
+  final lower = trimmed.toLowerCase();
+  if (lower == 'koordinator_demo' ||
+      lower == 'koordinator' ||
+      lower == 'koor_desa') {
+    return 'Hendra · Koordinator Desa';
+  }
+  if (lower == 'rt01_first_login_demo' ||
+      lower == 'koor_rt' ||
+      lower == 'koor_rt01') {
+    return 'Agus · Koordinator RT 01';
+  }
+  if (lower == 'relawan_demo' || lower == 'relawan') {
+    return 'Sari · Relawan Lapangan';
+  }
+  if (lower == 'posko' || lower == 'posko_demo') {
+    return 'Raka · Petugas Posko';
+  }
+  if (lower == 'warga_demo' || lower == 'warga') {
+    return 'Teguh · Warga';
+  }
+
+  final cleaned = trimmed
+      .replaceAll(RegExp(r'_demo\b', caseSensitive: false), '')
+      .replaceAll(RegExp(r'\bdemo\b', caseSensitive: false), '')
+      .replaceAll(RegExp(r'synthetic[_-]?', caseSensitive: false), '')
+      .replaceAll(RegExp(r'\s*\([0-9a-fA-F]{8}\)'), '')
+      .replaceAll('_', ' ')
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .trim();
+  if (cleaned.isEmpty) {
+    return roleHint == null ? 'Petugas Terdaftar' : _roleHumanLabel(roleHint);
+  }
+  return cleaned;
+}
+
+String _roleHumanLabel(UserRole role) => switch (role) {
+  UserRole.koordinatorDesa => 'Koordinator Desa',
+  UserRole.koordinatorRt => 'Koordinator RT',
+  UserRole.petugasPosko => 'Petugas Posko',
+  UserRole.relawan => 'Relawan Lapangan',
+  UserRole.warga => 'Warga',
+  UserRole.guest => 'Akses Publik',
+};
 
 bool _isFixtureText(String raw) {
   final lower = raw.trim().toLowerCase();
@@ -751,6 +804,266 @@ class JagaVolcanoCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class JagaNearestVolcanoSection extends StatefulWidget {
+  const JagaNearestVolcanoSection({
+    super.key,
+    required this.report,
+    required this.volcanoes,
+    required this.sites,
+    required this.onRequestLocation,
+    required this.onOpenDetail,
+    required this.onOpenMap,
+    this.compact = false,
+  });
+
+  final ReportVersionView? report;
+  final List<VolcanoView> volcanoes;
+  final List<SiteView> sites;
+  final Future<GeoFixResult> Function() onRequestLocation;
+  final VoidCallback onOpenDetail;
+  final VoidCallback onOpenMap;
+  final bool compact;
+
+  @override
+  State<JagaNearestVolcanoSection> createState() =>
+      _JagaNearestVolcanoSectionState();
+}
+
+class _JagaNearestVolcanoSectionState extends State<JagaNearestVolcanoSection> {
+  GeoFixResult? _lastFix;
+  bool _locating = false;
+
+  Future<void> _measureDistance() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final res = await widget.onRequestLocation();
+      if (!mounted) return;
+      setState(() => _lastFix = res);
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  ({VolcanoView? volcano, double? meters, String sourceNote}) _resolveNearest() {
+    final verifiedVolcanoes = widget.volcanoes
+        .where(
+          (v) =>
+              v.coordsVerified && v.latitude != null && v.longitude != null,
+        )
+        .toList(growable: false);
+
+    final fix = _lastFix?.fix;
+    if (fix != null && verifiedVolcanoes.isNotEmpty) {
+      VolcanoView? best;
+      double? bestMeters;
+      for (final v in verifiedVolcanoes) {
+        final m = haversineMeters(
+          fromLatitude: fix.latitude,
+          fromLongitude: fix.longitude,
+          toLatitude: v.latitude!,
+          toLongitude: v.longitude!,
+        );
+        if (bestMeters == null || m < bestMeters) {
+          bestMeters = m;
+          best = v;
+        }
+      }
+      return (
+        volcano: best,
+        meters: bestMeters,
+        sourceNote: 'Dari lokasi Anda saat ini (garis lurus)',
+      );
+    }
+
+    final refSite = widget.sites
+        .where(
+          (s) =>
+              s.coordsVerified && s.latitude != null && s.longitude != null,
+        )
+        .firstOrNull;
+    if (refSite != null && verifiedVolcanoes.isNotEmpty) {
+      VolcanoView? best;
+      double? bestMeters;
+      for (final v in verifiedVolcanoes) {
+        final m = haversineMeters(
+          fromLatitude: refSite.latitude!,
+          fromLongitude: refSite.longitude!,
+          toLatitude: v.latitude!,
+          toLongitude: v.longitude!,
+        );
+        if (bestMeters == null || m < bestMeters) {
+          bestMeters = m;
+          best = v;
+        }
+      }
+      return (
+        volcano: best,
+        meters: bestMeters,
+        sourceNote: 'Dari ${displaySiteName(refSite.name)} (garis lurus)',
+      );
+    }
+
+    final fallback = verifiedVolcanoes.firstOrNull ?? widget.volcanoes.firstOrNull;
+    final km = fallback?.distanceKm;
+    return (
+      volcano: fallback,
+      meters: km == null ? null : km * 1000.0,
+      sourceNote: 'Koordinat lokasi belum diukur',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    final nearest = _resolveNearest();
+    final distanceKm = nearest.meters == null ? null : nearest.meters! / 1000.0;
+    final report = widget.report;
+
+    if (widget.compact) {
+      final rawLevel = report?.levelRaw?.trim();
+      final levelText =
+          (rawLevel != null && rawLevel.isNotEmpty) ? rawLevel : null;
+      return JagaSectionCard(
+        key: const ValueKey('nearest-volcano-summary-card'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        radius: 16,
+        child: Row(
+          children: [
+            Icon(Icons.terrain_outlined, color: c.primary, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${nearest.volcano?.name ?? report?.volcanoName ?? "Gunung Terpantau"}${levelText != null ? " · $levelText" : ""}',
+                    style: tt.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    nearest.meters != null
+                        ? 'Terdekat ${formatDistanceMeters(nearest.meters)} · ${nearest.sourceNote}'
+                        : nearest.sourceNote,
+                    style: tt.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('nearest-volcano-locate-btn'),
+              tooltip: 'Ukur jarak saya',
+              onPressed: _locating ? null : _measureDistance,
+              icon: const Icon(Icons.my_location, size: 18),
+            ),
+            TextButton(
+              key: const ValueKey('nearest-volcano-open-map-btn'),
+              onPressed: widget.onOpenDetail,
+              child: const Text('Detail'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (report != null) ...[
+          JagaVolcanoCard(
+            report: report,
+            distanceKm: distanceKm,
+            onOpenDetail: widget.onOpenDetail,
+          ),
+          const SizedBox(height: 10),
+        ],
+        JagaSectionCard(
+          key: const ValueKey('nearest-volcano-summary-card'),
+          padding: const EdgeInsets.all(14),
+          radius: 18,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: c.brandTint,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(Icons.terrain_outlined, color: c.primary, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          nearest.volcano != null
+                              ? 'Gunung terdekat: ${nearest.volcano!.name}'
+                              : 'Pantauan Gunung & Peta Wilayah',
+                          style: tt.titleSmall,
+                        ),
+                        Text(
+                          nearest.meters != null
+                              ? '${formatDistanceMeters(nearest.meters)} · ${nearest.sourceNote}'
+                              : nearest.sourceNote,
+                          style: tt.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (_lastFix != null && !_lastFix!.hasFix) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Izin lokasi belum aktif. Gunakan Peta untuk melihat titik gunung & posko secara manual.',
+                  style: tt.bodySmall?.copyWith(color: c.warningText),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey('nearest-volcano-locate-btn'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 42),
+                    ),
+                    onPressed: _locating ? null : _measureDistance,
+                    icon: const Icon(Icons.my_location, size: 17),
+                    label: Text(
+                      _locating ? 'Mengukur jarak...' : 'Ukur jarak saya',
+                    ),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('nearest-volcano-open-map-btn'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(48, 42),
+                    ),
+                    onPressed: widget.onOpenMap,
+                    icon: const Icon(Icons.map_outlined, size: 17),
+                    label: const Text('Buka Peta & Rute'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

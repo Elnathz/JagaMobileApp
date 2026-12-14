@@ -288,9 +288,36 @@ class SyncApi {
         throw _malformed(requestId);
       }
     }
+    final rawCapabilities = serverSession['capabilities'];
+    final capabilities = rawCapabilities is List
+        ? rawCapabilities.whereType<String>().toSet()
+        : session.capabilities;
+    final effectiveRole =
+        session.role == UserRole.relawan &&
+            capabilities.contains('verify_whereabouts')
+        ? UserRole.petugasPosko
+        : session.role;
+    final resolvedSession = SessionState(
+      role: effectiveRole,
+      dataMode: session.dataMode,
+      appMode: session.appMode,
+      accountId: session.accountId,
+      membershipId: session.membershipId,
+      communityId: session.communityId,
+      communityLabel: session.communityLabel,
+      areaId: session.areaId,
+      deviceId: session.deviceId,
+      keyId: session.keyId,
+      leaseId: session.leaseId,
+      scopeEpoch: session.scopeEpoch,
+      mustChangePassword: session.mustChangePassword,
+      leaseStatus: session.leaseStatus,
+      leaseExpiresAtUtc: session.leaseExpiresAtUtc,
+      capabilities: Set<String>.unmodifiable(capabilities),
+    );
     return SyncBootstrap(
       snapshot: BootstrapSnapshot(
-        session: session,
+        session: resolvedSession,
         cursor: cursor,
         serverTimeUtc: _requiredDate(data, 'server_time_utc', requestId),
         dataMode: session.dataMode,

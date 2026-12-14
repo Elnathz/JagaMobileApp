@@ -1365,6 +1365,7 @@ pub struct BootstrapSessionDto {
     pub area_id: Option<Uuid>,
     pub household_id: Option<Uuid>,
     pub scope_epoch: i64,
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2915,6 +2916,24 @@ pub async fn get_bootstrap(
     .fetch_all(&mut *tx)
     .await?;
 
+    let capabilities: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT capability
+        FROM staff_grants
+        WHERE community_id = $1
+          AND membership_id = $2
+          AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > NOW())
+          AND (mode IS NULL OR mode = $3)
+        ORDER BY capability ASC
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(member.membership_id)
+    .bind(&mode)
+    .fetch_all(&mut *tx)
+    .await?;
+
     tx.commit().await?;
 
     let cursor = encode_cursor(&mode, epoch, member.scope_epoch, last_seq);
@@ -2940,6 +2959,7 @@ pub async fn get_bootstrap(
                     area_id: member.area_id,
                     household_id: member.household_id,
                     scope_epoch: member.scope_epoch,
+                    capabilities,
                 },
                 counts: BootstrapCountsDto {
                     open_help_requests,
