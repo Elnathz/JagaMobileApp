@@ -3528,6 +3528,61 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  final Map<AppMode, List<FamilyNameChangeRequest>> _familyNameRequestsByMode =
+      <AppMode, List<FamilyNameChangeRequest>>{};
+  final Map<String, String> _roadReportPhotoPaths = <String, String>{};
+
+  List<FamilyNameChangeRequest> get familyNameRequests =>
+      List<FamilyNameChangeRequest>.unmodifiable(
+        _familyNameRequestsByMode[activeAppMode] ??
+            const <FamilyNameChangeRequest>[],
+      );
+
+  String? roadReportPhotoPath(String reportId) =>
+      _roadReportPhotoPaths[reportId];
+
+  void attachRoadReportPhoto(String reportId, String filePath) {
+    final trimmed = filePath.trim();
+    if (reportId.trim().isEmpty || trimmed.isEmpty) return;
+    _roadReportPhotoPaths[reportId] = trimmed;
+    notifyListeners();
+  }
+
+  Future<bool> submitFamilyNameChange({
+    String? residentId,
+    String? currentName,
+    required String proposedName,
+    String? ageBand,
+    String? reason,
+  }) async {
+    final cleanName = proposedName.trim();
+    if (cleanName.length < 2) {
+      _lastError = 'Masukkan nama lengkap minimal 2 huruf.';
+      _lastFailureCode = 'INVALID_INPUT';
+      notifyListeners();
+      return false;
+    }
+    final req = FamilyNameChangeRequest(
+      id: _roadUuid.v4(),
+      residentId: residentId,
+      currentName: currentName?.trim(),
+      proposedName: cleanName,
+      ageBand: ageBand?.trim(),
+      reason: reason?.trim().isEmpty == true ? null : reason?.trim(),
+      submittedAtUtc: DateTime.now().toUtc(),
+      isAddNew: residentId == null,
+    );
+    final list = _familyNameRequestsByMode.putIfAbsent(
+      activeAppMode,
+      () => <FamilyNameChangeRequest>[],
+    );
+    list.insert(0, req);
+    _lastError = null;
+    _lastFailureCode = null;
+    notifyListeners();
+    return true;
+  }
+
   void clearCsvPreview() {
     _csvPreview = null;
     _lastCsvCommit = null;
@@ -3553,4 +3608,26 @@ class AppController extends ChangeNotifier {
     }
     super.dispose();
   }
+}
+
+class FamilyNameChangeRequest {
+  const FamilyNameChangeRequest({
+    required this.id,
+    this.residentId,
+    this.currentName,
+    required this.proposedName,
+    this.ageBand,
+    this.reason,
+    required this.submittedAtUtc,
+    required this.isAddNew,
+  });
+
+  final String id;
+  final String? residentId;
+  final String? currentName;
+  final String proposedName;
+  final String? ageBand;
+  final String? reason;
+  final DateTime submittedAtUtc;
+  final bool isAddNew;
 }

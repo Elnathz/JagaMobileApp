@@ -181,18 +181,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
         hh_ids.push((hh_id, area_id, code.clone()));
 
+        const SEED_RESIDENT_NAMES: [&str; 24] = [
+            "Bayu Pratama",
+            "Siti Aminah",
+            "Budi Santoso",
+            "Dewi Lestari",
+            "Agus Salim",
+            "Rina Wijaya",
+            "Dimas Saputra",
+            "Nisa Rahmawati",
+            "Fajar Nugroho",
+            "Wulan Sari",
+            "Hadi Wijaya",
+            "Ratna Kusuma",
+            "Teguh Santoso",
+            "Fitri Handayani",
+            "Rizki Ramadhan",
+            "Intan Permata",
+            "Yoga Pratama",
+            "Nanda Putri",
+            "Bima Putra",
+            "Ayu Lestari",
+            "Ari Wibowo",
+            "Maya Puspita",
+            "Raka Mahendra",
+            "Lina Marlina",
+        ];
+
         for j in 1..=2usize {
             let r_idx = (i - 1) * 2 + j;
             let r_id = fixture_uuid("0200", r_idx)?;
             res_ids.push((r_id, hh_id, area_id));
             let age_band = if r_idx % 4 == 0 { "ELDERLY" } else { "ADULT" };
+            let resident_name = SEED_RESIDENT_NAMES[r_idx - 1];
             sqlx::query(
                 "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active, assessed_source) VALUES ($1, $2, $3, $4, $5, TRUE, 'synthetic_fixture') ON CONFLICT (id) DO NOTHING",
             )
             .bind(r_id)
             .bind(community_id)
             .bind(hh_id)
-            .bind(format!("Warga Simulasi {r_idx:02}"))
+            .bind(resident_name)
             .bind(age_band)
             .execute(&mut *tx)
             .await?;
