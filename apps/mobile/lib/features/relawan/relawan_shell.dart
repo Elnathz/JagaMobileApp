@@ -42,7 +42,10 @@ class _RelawanShellState extends State<RelawanShell> {
       _VolunteerTasksTab(controller: widget.controller),
       _ShelterRapidCheckInTab(controller: widget.controller),
       _QrOfflineTab(controller: widget.controller),
-      ProfileScreen(controller: widget.controller),
+      ProfileScreen(
+        controller: widget.controller,
+        onBack: () => setState(() => _tabIndex = 0),
+      ),
     ];
 
     return Scaffold(

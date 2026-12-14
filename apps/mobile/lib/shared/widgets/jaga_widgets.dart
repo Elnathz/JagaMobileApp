@@ -1176,47 +1176,46 @@ class _JagaVolcanoConditionSectionState
                 ],
               ),
               const SizedBox(height: 8),
-              Row(
+              Text(nearest.name, style: tt.titleLarge),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(nearest.name, style: tt.titleLarge),
-                        const SizedBox(height: 4),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: nearBg,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            nearestLevel,
-                            style: tt.labelSmall?.copyWith(
-                              color: nearFg,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  OutlinedButton(
-                    onPressed: nearest.distanceKm == null
-                        ? widget.onOpenMap
-                        : () => widget.onSelectVolcano(nearest, nearestReport),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(48, 44),
+                    decoration: BoxDecoration(
+                      color: nearBg,
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      nearest.distanceKm == null ? 'Buka Peta' : 'Detail',
+                      nearestLevel,
+                      style: tt.labelSmall?.copyWith(
+                        color: nearFg,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: nearest.distanceKm == null
+                      ? widget.onOpenMap
+                      : () => widget.onSelectVolcano(nearest, nearestReport),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 44),
+                  ),
+                  child: Text(
+                    nearest.distanceKm == null ? 'Buka Peta' : 'Detail',
+                  ),
+                ),
               ),
             ],
           ),
@@ -1231,7 +1230,9 @@ class _JagaVolcanoConditionSectionState
             children: [
               Row(
                 children: [
-                  Expanded(child: Text('Kondisi Gunung', style: tt.titleMedium)),
+                  Expanded(
+                    child: Text('Kondisi Gunung', style: tt.titleMedium),
+                  ),
                   Text(
                     '${sorted.length} gunung',
                     style: tt.bodySmall?.copyWith(color: c.textSecondary),
@@ -1253,24 +1254,20 @@ class _JagaVolcanoConditionSectionState
                       borderRadius: BorderRadius.circular(12),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(v.name, style: tt.titleSmall),
-                                  if (v.distanceKm != null)
-                                    Text(
-                                      '${v.distanceKm!.toStringAsFixed(1)} km dari lokasi',
-                                      style: tt.bodySmall?.copyWith(
-                                        color: c.textSecondary,
-                                      ),
-                                    ),
-                                ],
+                            Text(v.name, style: tt.titleSmall),
+                            if (v.distanceKm != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                '${v.distanceKm!.toStringAsFixed(1)} km dari lokasi',
+                                style: tt.bodySmall?.copyWith(
+                                  color: c.textSecondary,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
+                            ],
+                            const SizedBox(height: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,

@@ -160,300 +160,311 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
               ),
             ],
           ),
-          body: ListView(
+          body: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-            children: [
-              if (currentReport.dataMode == DataMode.fixture) ...[
-                const JagaSimulationBanner(),
-                const SizedBox(height: 12),
-              ],
-              if (widget.controller.isDrillMode) ...[
-                const JagaDrillBanner(compact: true),
-                const SizedBox(height: 12),
-              ],
-              JagaSectionCard(
-                padding: EdgeInsets.zero,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      height: 148,
-                      width: double.infinity,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Hero(
-                            tag: 'volcano-hero-${currentReport.id}',
-                            child: Image.asset(
-                              'assets/illustrations/hero_merapi_editorial.jpg',
-                              fit: BoxFit.cover,
-                              alignment: const Alignment(0, -0.15),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (currentReport.dataMode == DataMode.fixture) ...[
+                  const JagaSimulationBanner(),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.controller.isDrillMode) ...[
+                  const JagaDrillBanner(compact: true),
+                  const SizedBox(height: 12),
+                ],
+                JagaSectionCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        height: 148,
+                        width: double.infinity,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Hero(
+                              tag: 'volcano-hero-${currentReport.id}',
+                              child: Image.asset(
+                                'assets/illustrations/hero_merapi_editorial.jpg',
+                                fit: BoxFit.cover,
+                                alignment: const Alignment(0, -0.15),
+                              ),
                             ),
-                          ),
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            height: 48,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [c.card.withValues(alpha: 0), c.card],
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              height: 48,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      c.card.withValues(alpha: 0),
+                                      c.card,
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (hasOfficialReport)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (hasOfficialReport)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: c.primary.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      'Pembaruan ke-${currentReport.versionSeq}',
+                                      style: tt.labelMedium?.copyWith(
+                                        color: c.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
                                     vertical: 5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: c.primary.withValues(alpha: 0.12),
+                                    color: c.neutralTint,
                                     borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: c.borderHairline),
                                   ),
                                   child: Text(
-                                    'Pembaruan ke-${currentReport.versionSeq}',
-                                    style: tt.labelMedium?.copyWith(
-                                      color: c.primary,
-                                      fontWeight: FontWeight.w700,
+                                    freshnessLabel(
+                                      hasOfficialReport
+                                          ? currentReport.freshness
+                                          : FreshnessState.unavailable,
+                                    ),
+                                    style: tt.labelSmall?.copyWith(
+                                      color: c.textSecondary,
                                     ),
                                   ),
                                 ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.neutralTint,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: c.borderHairline),
-                                ),
-                                child: Text(
-                                  freshnessLabel(
-                                    hasOfficialReport
-                                        ? currentReport.freshness
-                                        : FreshnessState.unavailable,
-                                  ),
-                                  style: tt.labelSmall?.copyWith(
-                                    color: c.textSecondary,
-                                  ),
-                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              currentReport.volcanoName,
+                              style: tt.headlineMedium,
+                            ),
+                            if (currentReport.title != null) ...[
+                              const SizedBox(height: 6),
+                              _ReportSummaryBlock(
+                                rawTitle: currentReport.title!,
                               ),
                             ],
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            currentReport.volcanoName,
-                            style: tt.headlineMedium,
-                          ),
-                          if (currentReport.title != null) ...[
-                            const SizedBox(height: 6),
-                            _ReportSummaryBlock(
-                              rawTitle: currentReport.title!,
+                            const SizedBox(height: 14),
+                            _ActivityStatusBanner(
+                              levelText: levelText,
+                              isLive: isLive,
                             ),
-                          ],
-                          const SizedBox(height: 14),
-                          _ActivityStatusBanner(
-                            levelText: levelText,
-                            isLive: isLive,
-                          ),
-                          if (recommendation != null) ...[
-                            const SizedBox(height: 18),
-                            Text('Arahan dan Imbauan', style: tt.titleMedium),
-                            const SizedBox(height: 10),
-                            _RecommendationList(text: recommendation),
-                          ],
-                          const SizedBox(height: 14),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton.icon(
-                              onPressed: () async {
-                                await widget.controller.sharePublicReport(
-                                  currentReport,
-                                );
-                              },
-                              icon: const Icon(Icons.share_outlined, size: 18),
-                              label: const Text('Bagikan informasi gunung api'),
-                            ),
-                          ),
-                          JagaSourceFooter(
-                            sourceText: isLive
-                                ? currentReport.sourceLabel
-                                : null,
-                            asOfText: !isLive
-                                ? 'Laporan resmi belum tersedia di JAGA.'
-                                : currentReport.fetchedAtUtc != null
-                                ? 'Data diambil ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
-                                : null,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (isResident && !canAck) ...[
-                const SizedBox(height: 16),
-                JagaSectionCard(
-                  child: Text(
-                    !_ackContextInvalidated && viewedAck == null
-                        ? 'Konfirmasi belum tersedia. Buka kembali laporan jika belum muncul.'
-                        : 'Buka laporan terbaru sebelum mengonfirmasi.',
-                    style: tt.bodyMedium,
-                  ),
-                ),
-              ],
-              if (canAck) ...[
-                const SizedBox(height: 16),
-                JagaSectionCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!confirmed) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.dangerTint,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: c.dangerText.withValues(alpha: 0.4),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.notification_important_outlined,
-                                size: 15,
-                                color: c.dangerText,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'PERLU KONFIRMASI SEGERA',
-                                style: tt.labelSmall?.copyWith(
-                                  color: c.dangerText,
-                                  fontWeight: FontWeight.w700,
+                            if (recommendation != null) ...[
+                              const SizedBox(height: 18),
+                              Text('Arahan dan Imbauan', style: tt.titleMedium),
+                              const SizedBox(height: 10),
+                              _RecommendationList(text: recommendation),
+                            ],
+                            const SizedBox(height: 14),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: () async {
+                                  await widget.controller.sharePublicReport(
+                                    currentReport,
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.share_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text(
+                                  'Bagikan informasi gunung api',
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                      Text(
-                        'Konfirmasi penerimaan informasi',
-                        style: tt.titleMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. $acknowledgementContext',
-                        style: tt.bodyMedium,
-                      ),
-                      const SizedBox(height: 12),
-                      if (confirmed)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: c.warningTint,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: c.warningText.withValues(alpha: 0.35),
                             ),
-                          ),
-                          child: JagaStatusDot(
-                            label: ownHousehold.acknowledgedCurrentCycle
-                                ? 'Sudah dikonfirmasi untuk pembaruan ini'
-                                : 'Tersimpan di HP, menunggu terkirim',
-                            color: c.warningText,
-                          ),
-                        )
-                      else ...[
-                        Text(
-                          'Lewat mana informasi diterima?',
-                          style: tt.labelLarge,
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final item in _ackChannels)
-                              ChoiceChip(
-                                key: ValueKey('ack-channel-${item.$1}'),
-                                label: Text(item.$3),
-                                selected: _selectedChannel == item.$1,
-                                onSelected: (_) => setState(() {
-                                  _selectedChannel = item.$1;
-                                  _selectedMethod = item.$2;
-                                }),
-                              ),
+                            JagaSourceFooter(
+                              sourceText: isLive
+                                  ? currentReport.sourceLabel
+                                  : null,
+                              asOfText: !isLive
+                                  ? 'Laporan resmi belum tersedia di JAGA.'
+                                  : currentReport.fetchedAtUtc != null
+                                  ? 'Data diambil ${formatUtcTimestamp(currentReport.fetchedAtUtc!)}'
+                                  : null,
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 14),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            key: const ValueKey('confirm-ack-button'),
-                            onPressed: widget.controller.isBusy
-                                ? null
-                                : () async {
-                                    if (!context.mounted ||
-                                        _ackContextInvalidated) {
-                                      return;
-                                    }
-                                    final ok = await widget.controller
-                                        .confirmInformationReceipt(
-                                          viewedContext: viewedAck,
-                                          channel: _selectedChannel,
-                                          confirmationMethod: _selectedMethod,
-                                        );
-                                    if (!context.mounted) return;
-                                    if (!ok &&
-                                        widget.controller.lastError != null) {
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            widget.controller.lastError!,
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  },
-                            child: const Text(
-                              'Konfirmasi penerimaan informasi',
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
+                if (isResident && !canAck) ...[
+                  const SizedBox(height: 16),
+                  JagaSectionCard(
+                    child: Text(
+                      !_ackContextInvalidated && viewedAck == null
+                          ? 'Konfirmasi belum tersedia. Buka kembali laporan jika belum muncul.'
+                          : 'Buka laporan terbaru sebelum mengonfirmasi.',
+                      style: tt.bodyMedium,
+                    ),
+                  ),
+                ],
+                if (canAck) ...[
+                  const SizedBox(height: 16),
+                  JagaSectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!confirmed) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.dangerTint,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: c.dangerText.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.notification_important_outlined,
+                                  size: 15,
+                                  color: c.dangerText,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'PERLU KONFIRMASI SEGERA',
+                                  style: tt.labelSmall?.copyWith(
+                                    color: c.dangerText,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                        Text(
+                          'Konfirmasi penerimaan informasi',
+                          style: tt.titleMedium,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Konfirmasi ini menandakan keluarga sudah menerima informasi, bukan tanda sudah aman atau sudah tiba di posko. $acknowledgementContext',
+                          style: tt.bodyMedium,
+                        ),
+                        const SizedBox(height: 12),
+                        if (confirmed)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: c.warningTint,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: c.warningText.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: JagaStatusDot(
+                              label: ownHousehold.acknowledgedCurrentCycle
+                                  ? 'Sudah dikonfirmasi untuk pembaruan ini'
+                                  : 'Tersimpan di HP, menunggu terkirim',
+                              color: c.warningText,
+                            ),
+                          )
+                        else ...[
+                          Text(
+                            'Lewat mana informasi diterima?',
+                            style: tt.labelLarge,
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final item in _ackChannels)
+                                ChoiceChip(
+                                  key: ValueKey('ack-channel-${item.$1}'),
+                                  label: Text(item.$3),
+                                  selected: _selectedChannel == item.$1,
+                                  onSelected: (_) => setState(() {
+                                    _selectedChannel = item.$1;
+                                    _selectedMethod = item.$2;
+                                  }),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton(
+                              key: const ValueKey('confirm-ack-button'),
+                              onPressed: widget.controller.isBusy
+                                  ? null
+                                  : () async {
+                                      if (!context.mounted ||
+                                          _ackContextInvalidated) {
+                                        return;
+                                      }
+                                      final ok = await widget.controller
+                                          .confirmInformationReceipt(
+                                            viewedContext: viewedAck,
+                                            channel: _selectedChannel,
+                                            confirmationMethod: _selectedMethod,
+                                          );
+                                      if (!context.mounted) return;
+                                      if (!ok &&
+                                          widget.controller.lastError != null) {
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              widget.controller.lastError!,
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    },
+                              child: const Text(
+                                'Konfirmasi penerimaan informasi',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         );
       },
@@ -520,10 +531,7 @@ class _ReportSummaryBlock extends StatelessWidget {
 }
 
 class _ActivityStatusBanner extends StatelessWidget {
-  const _ActivityStatusBanner({
-    required this.levelText,
-    required this.isLive,
-  });
+  const _ActivityStatusBanner({required this.levelText, required this.isLive});
 
   final String levelText;
   final bool isLive;
@@ -625,7 +633,9 @@ class _RecommendationList extends StatelessWidget {
     final items = <String>[];
     for (var i = 0; i < matches.length; i++) {
       final start = matches[i].end;
-      final end = i + 1 < matches.length ? matches[i + 1].start : normalized.length;
+      final end = i + 1 < matches.length
+          ? matches[i + 1].start
+          : normalized.length;
       final chunk = normalized.substring(start, end).trim();
       if (chunk.isNotEmpty) {
         items.add(chunk);

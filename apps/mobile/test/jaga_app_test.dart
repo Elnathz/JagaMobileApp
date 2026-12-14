@@ -1439,7 +1439,7 @@ void main() {
         expect(find.text('Permintaan Pendampingan'), findsOneWidget);
 
         // Open report detail for WBS 2.04 public share & multichannel ack
-        await tester.drag(find.byType(ListView).first, const Offset(0, 500));
+        await tester.drag(find.byType(ListView).first, const Offset(0, 1200));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('Lihat detail laporan'));
         await tester.tap(find.text('Lihat detail laporan'));
