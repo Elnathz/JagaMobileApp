@@ -977,6 +977,12 @@ class HttpJagaRepository implements JagaRepository {
     );
     await _scopedCache.install(session, snapshot, assertCurrent: assertActive);
     assertActive();
+    final resolved = snapshot.snapshot.session;
+    if (resolved.role != _session.role ||
+        resolved.capabilities.length != _session.capabilities.length ||
+        !resolved.capabilities.containsAll(_session.capabilities)) {
+      _emitSession(resolved);
+    }
     return snapshot;
   }
 
@@ -2546,7 +2552,8 @@ class HttpJagaRepository implements JagaRepository {
   bool _hasRecoveryCaseAuthority(SessionState session) =>
       session.role == UserRole.koordinatorDesa ||
       session.role == UserRole.koordinatorRt ||
-      (session.role == UserRole.relawan &&
+      ((session.role == UserRole.relawan ||
+              session.role == UserRole.petugasPosko) &&
           session.capabilities.any(
             (c) =>
                 c == 'manage_recovery' ||
@@ -2557,7 +2564,8 @@ class HttpJagaRepository implements JagaRepository {
   bool _hasEvaluationAuthority(SessionState session) =>
       session.role == UserRole.koordinatorDesa ||
       session.role == UserRole.koordinatorRt ||
-      (session.role == UserRole.relawan &&
+      ((session.role == UserRole.relawan ||
+              session.role == UserRole.petugasPosko) &&
           session.capabilities.any(
             (c) => c == 'manage_recovery' || c == 'manage_operation',
           ));
