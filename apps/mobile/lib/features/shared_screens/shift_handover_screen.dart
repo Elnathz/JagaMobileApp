@@ -35,6 +35,12 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
   bool _feedbackIsError = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.refreshHandoverRecipients();
+  }
+
+  @override
   void dispose() {
     _incomingNameCtrl.dispose();
     _siteCtrl.dispose();
@@ -109,6 +115,26 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
         <({String id, String label, UserRole role, String roleLabel})>[];
     final seenIds = <String>{};
 
+    for (final rec in controller.handoverRecipients) {
+      if (rec.accountId == selfId) continue;
+      if (!_isAllowedCandidateRole(currentRole, rec.role)) continue;
+      if (currentRole == UserRole.koordinatorRt &&
+          currentArea != null &&
+          rec.areaId != null &&
+          rec.areaId != currentArea) {
+        continue;
+      }
+      if (seenIds.add(rec.accountId)) {
+        candidates.add((
+          id: rec.accountId,
+          label:
+              '${displayHumanAccountName(rec.username, roleHint: rec.role)} · ${rec.areaLabel}',
+          role: rec.role,
+          roleLabel: _roleLabel(rec.role),
+        ));
+      }
+    }
+
     for (final acc in controller.managedAccounts) {
       if (acc.disabled || acc.accountId == selfId) continue;
       if (!_isAllowedCandidateRole(currentRole, acc.role)) continue;
@@ -148,6 +174,12 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
     required String fallback,
   }) {
     if (accountId != null && accountId.isNotEmpty) {
+      final rec = controller.handoverRecipients
+          .where((r) => r.accountId == accountId)
+          .firstOrNull;
+      if (rec != null) {
+        return displayHumanAccountName(rec.username, roleHint: rec.role);
+      }
       final acc = controller.managedAccounts
           .where((a) => a.accountId == accountId)
           .firstOrNull;
@@ -170,9 +202,12 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
     List<({String id, String label, UserRole role, String roleLabel})>
     candidates,
   ) async {
-    final chosenRecipient = candidates
-        .where((c) => c.id == _selectedIncomingActorId)
-        .firstOrNull;
+    final chosenRecipient =
+        candidates
+            .where((c) => c.id == _selectedIncomingActorId)
+            .firstOrNull ??
+        candidates.where((c) => c.roleLabel == activeRole).firstOrNull ??
+        candidates.firstOrNull;
     final typedName = _incomingNameCtrl.text.trim();
     final incomingLabel = chosenRecipient != null
         ? chosenRecipient.label
@@ -190,13 +225,22 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
         ? 'Perangkat milik $lostOwnerLabel: $rawNote'
         : (rawNote.isEmpty ? null : rawNote);
 
+    final fallbackSiteId =
+        _selectedSiteId ??
+        (controller.activeOperation == null
+            ? controller.publicSites
+                  .where((s) => s.kind == SiteKind.shelter)
+                  .map((s) => s.id)
+                  .firstOrNull
+            : null);
+
     final created = await controller.createHandover(
       kind: _kind,
       incomingRoleLabel: incomingLabel,
       siteOrAreaLabel: _siteCtrl.text,
       note: effectiveNote,
       incomingActorId: chosenRecipient?.id,
-      siteId: _selectedSiteId,
+      siteId: fallbackSiteId,
     );
     if (!mounted) return;
     setState(() {
@@ -415,7 +459,14 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                                 (cand) => cand.id == _selectedIncomingActorId,
                               )
                               ? _selectedIncomingActorId
-                              : null,
+                              : (candidates
+                                        .where(
+                                          (cand) =>
+                                              cand.roleLabel == activeRole,
+                                        )
+                                        .map((cand) => cand.id)
+                                        .firstOrNull ??
+                                    candidates.first.id),
                           isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'Nama petugas pengganti (spesifik)',

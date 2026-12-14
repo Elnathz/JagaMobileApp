@@ -4136,6 +4136,42 @@ class FakeJagaRepository implements JagaRepository {
   );
 
   @override
+  Future<AppResult<List<HandoverRecipientView>>> fetchHandoverRecipients() =>
+      guardIo(() async {
+        if (!_canReadPrivateScope || _session.role == UserRole.warga) {
+          return const <HandoverRecipientView>[];
+        }
+        final selfId = _session.accountId;
+        final isDesa = _session.role == UserRole.koordinatorDesa;
+        final isRt = _session.role == UserRole.koordinatorRt;
+        return _managedAccounts
+            .where((a) {
+              if (a.disabled || a.accountId == selfId) return false;
+              if (a.role == UserRole.warga || a.role == UserRole.guest) {
+                return false;
+              }
+              if (!isDesa && a.role == UserRole.koordinatorDesa) return false;
+              if (isRt &&
+                  _session.areaId != null &&
+                  a.areaId != null &&
+                  a.areaId != _session.areaId) {
+                return false;
+              }
+              return true;
+            })
+            .map(
+              (a) => HandoverRecipientView(
+                accountId: a.accountId,
+                username: a.username,
+                role: a.role,
+                areaId: a.areaId,
+                areaLabel: a.areaLabel ?? 'Posko / Lintas RT',
+              ),
+            )
+            .toList(growable: false);
+      });
+
+  @override
   Future<AppResult<HandoverRecordView>> createHandover(
     CreateHandoverCommand command,
   ) => guardIo(() async {

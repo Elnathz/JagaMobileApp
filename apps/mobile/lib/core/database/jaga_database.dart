@@ -72,6 +72,12 @@ class JagaDatabase extends _$JagaDatabase {
   );
 
   static QueryExecutor _openDefaultConnection() {
-    return driftDatabase(name: 'jaga_v05_local');
+    return driftDatabase(
+      name: 'jaga_v05_local',
+      web: DriftWebOptions(
+        sqlite3Wasm: Uri.parse('sqlite3.wasm'),
+        driftWorker: Uri.parse('drift_worker.js'),
+      ),
+    );
   }
 }

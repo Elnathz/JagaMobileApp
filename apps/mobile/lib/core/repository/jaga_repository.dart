@@ -130,6 +130,8 @@ abstract interface class JagaRepository {
   // --- Shift & Device Handover (WBS 3.15 / UI46 / FR29) ---
   bool get supportsHandovers => false;
   Stream<List<HandoverRecordView>> watchHandovers(AppMode mode);
+  Future<AppResult<List<HandoverRecipientView>>> fetchHandoverRecipients() async =>
+      const AppSuccess<List<HandoverRecipientView>>(<HandoverRecipientView>[]);
   Future<AppResult<HandoverRecordView>> createHandover(
     CreateHandoverCommand command,
   );

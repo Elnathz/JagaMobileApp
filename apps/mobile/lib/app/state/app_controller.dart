@@ -120,6 +120,8 @@ class AppController extends ChangeNotifier {
   List<HouseholdView> _households = const <HouseholdView>[];
   List<ResidentView> _residents = const <ResidentView>[];
   List<ManagedAccountView> _managedAccounts = const <ManagedAccountView>[];
+  List<HandoverRecipientView> _handoverRecipients =
+      const <HandoverRecipientView>[];
   List<TaskView> _tasks = const <TaskView>[];
   List<HelpRequestView> _helpRequests = const <HelpRequestView>[];
   DashboardView _dashboard = const DashboardView(
@@ -2660,6 +2662,24 @@ class AppController extends ChangeNotifier {
       return null;
     } finally {
       _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  List<HandoverRecipientView> get handoverRecipients => _handoverRecipients;
+
+  Future<void> refreshHandoverRecipients() async {
+    if (!isAuthenticated || isPrivateScopeLocked || _session.role == UserRole.warga) {
+      if (_handoverRecipients.isNotEmpty) {
+        _handoverRecipients = const <HandoverRecipientView>[];
+        notifyListeners();
+      }
+      return;
+    }
+    final result = await repository.fetchHandoverRecipients();
+    if (_disposed) return;
+    if (result case AppSuccess<List<HandoverRecipientView>>(data: final rows)) {
+      _handoverRecipients = List<HandoverRecipientView>.unmodifiable(rows);
       notifyListeners();
     }
   }

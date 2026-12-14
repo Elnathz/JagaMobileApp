@@ -348,6 +348,10 @@ class _RecordingRepo implements JagaRepository {
   );
 
   @override
+  Future<AppResult<List<HandoverRecipientView>>> fetchHandoverRecipients() =>
+      inner.fetchHandoverRecipients();
+
+  @override
   bool get supportsGovernance => inner.supportsGovernance;
 
   @override

@@ -33,8 +33,8 @@ use crate::{
         devices::{get_device_trust, provision_device, revoke_device},
         governance::{
             ack_handover, create_handover, create_paper_transcription, list_contingency_journals,
-            list_followup_cases, list_handovers, list_review_cases, map_contingency_journal,
-            resolve_review_case,
+            list_followup_cases, list_handover_recipients, list_handovers, list_review_cases,
+            map_contingency_journal, resolve_review_case,
         },
         health::{health, ready},
         operations::{
@@ -195,6 +195,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/handovers",
             get(list_handovers).post(create_handover),
+        )
+        .route(
+            "/api/v1/handovers/recipients",
+            get(list_handover_recipients),
         )
         .route("/api/v1/handovers/{id}/ack", post(ack_handover))
         .route("/api/v1/followups", get(list_followup_cases))

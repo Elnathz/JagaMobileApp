@@ -2233,6 +2233,26 @@ class HttpJagaRepository implements JagaRepository {
       );
 
   @override
+  Future<AppResult<List<HandoverRecipientView>>> fetchHandoverRecipients() =>
+      guardIo(() async {
+        final revision = _sessionRevision;
+        final session = _session;
+        _requirePrivateScope(session, revision);
+        if (session.role == UserRole.warga) {
+          return const <HandoverRecipientView>[];
+        }
+        final rows = await _withBearerRetry(
+          (token) => _handoversApi.fetchHandoverRecipients(
+            accessToken: token,
+            expectedDataMode: session.dataMode,
+            expectedScopeEpoch: session.scopeEpoch,
+          ),
+        );
+        _requireRevision(revision);
+        return rows;
+      });
+
+  @override
   Future<AppResult<HandoverRecordView>> createHandover(
     CreateHandoverCommand command,
   ) => guardIo(() async {

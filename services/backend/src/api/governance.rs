@@ -2576,6 +2576,124 @@ pub async fn list_handovers(
     ))
 }
 
+#[derive(Debug, Serialize)]
+pub struct HandoverRecipientDto {
+    pub account_id: Uuid,
+    pub username: String,
+    pub role_kind: String,
+    pub area_id: Option<Uuid>,
+    pub area_label: String,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct HandoverRecipientRow {
+    account_id: Uuid,
+    username_norm: String,
+    role: String,
+    area_id: Option<Uuid>,
+    area_name: Option<String>,
+    has_posko_grant: bool,
+}
+
+pub async fn list_handover_recipients(
+    State(state): State<AppState>,
+    member: ActiveMember,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<HandoverRecipientDto>>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Warga tidak memiliki akses daftar penerima serah terima.".to_string(),
+        ));
+    }
+
+    let is_desa = member.is_desa_coordinator();
+    let is_rt = member.is_rt_coordinator();
+    let rt_area_id = if is_rt { member.area_id } else { None };
+
+    let rows = sqlx::query_as::<_, HandoverRecipientRow>(
+        r#"
+        SELECT
+            m.account_id,
+            a.username_norm,
+            m.role,
+            m.area_id,
+            ar.label AS area_name,
+            EXISTS(
+                SELECT 1
+                FROM staff_grants g
+                WHERE g.community_id = m.community_id
+                  AND g.membership_id = m.id
+                  AND g.capability = 'verify_whereabouts'
+                  AND g.revoked_at IS NULL
+                  AND (g.expires_at IS NULL OR g.expires_at > NOW())
+            ) AS has_posko_grant
+        FROM memberships m
+        JOIN accounts a ON a.id = m.account_id
+        LEFT JOIN areas ar ON ar.id = m.area_id AND ar.community_id = m.community_id
+        WHERE m.community_id = $1
+          AND m.active = TRUE
+          AND a.disabled = FALSE
+          AND m.account_id <> $2
+          AND m.role IN ('coordinator', 'volunteer')
+          AND ($3::bool OR NOT (m.role = 'coordinator' AND m.area_id IS NULL))
+          AND (NOT $4::bool OR m.area_id IS NULL OR m.area_id = $5)
+        ORDER BY
+            CASE
+                WHEN m.role = 'coordinator' AND m.area_id IS NULL THEN 1
+                WHEN m.role = 'coordinator' THEN 2
+                ELSE 3
+            END,
+            a.username_norm ASC
+        LIMIT 100
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(member.account_id)
+    .bind(is_desa)
+    .bind(is_rt)
+    .bind(rt_area_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let dtos = rows
+        .into_iter()
+        .map(|row| {
+            let role_kind = if row.role == "coordinator" && row.area_id.is_none() {
+                "koordinator_desa"
+            } else if row.role == "coordinator" {
+                "koordinator_rt"
+            } else if row.has_posko_grant {
+                "petugas_posko"
+            } else {
+                "relawan"
+            };
+            let area_label = row.area_name.unwrap_or_else(|| {
+                if role_kind == "koordinator_desa" {
+                    "Seluruh Wilayah Desa".to_string()
+                } else {
+                    "Posko / Lintas RT".to_string()
+                }
+            });
+            HandoverRecipientDto {
+                account_id: row.account_id,
+                username: row.username_norm,
+                role_kind: role_kind.to_string(),
+                area_id: row.area_id,
+                area_label,
+            }
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
 pub async fn create_handover(
     State(state): State<AppState>,
     member: ActiveMember,
