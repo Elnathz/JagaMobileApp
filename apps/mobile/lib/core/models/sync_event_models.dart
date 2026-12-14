@@ -52,6 +52,7 @@ class EventLocalReceipt {
     required this.status,
     required this.savedAtUtc,
     this.bodySha256Hex,
+    this.summaryLabel,
   });
 
   final String eventId;
@@ -59,6 +60,16 @@ class EventLocalReceipt {
   final OutboxStatus status;
   final DateTime savedAtUtc;
   final String? bodySha256Hex;
+  final String? summaryLabel;
+
+  EventLocalReceipt withSummary(String? summary) => EventLocalReceipt(
+    eventId: eventId,
+    type: type,
+    status: status,
+    savedAtUtc: savedAtUtc,
+    bodySha256Hex: bodySha256Hex,
+    summaryLabel: summary ?? summaryLabel,
+  );
 }
 
 class SyncRunResult {

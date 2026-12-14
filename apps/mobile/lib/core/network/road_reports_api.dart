@@ -189,6 +189,39 @@ class RoadReportsApi {
         .toList(growable: false);
   }
 
+  Future<List<RoadReportView>> fetchCommunityRoadReports({
+    required AppMode mode,
+    required String accessToken,
+    required DataMode expectedDataMode,
+    int? expectedScopeEpoch,
+    Map<String, String> segmentLabels = const <String, String>{},
+  }) async {
+    final envelope = await _client.get(
+      '/api/v1/road-reports/community',
+      query: {'mode': mode.wireName, 'limit': 100},
+      accessToken: accessToken,
+    );
+    WireJson.assertEnvelopeScope(
+      envelope,
+      expectedDataMode: expectedDataMode,
+      expectedScopeEpoch: expectedScopeEpoch,
+    );
+
+    final reqId = envelope.requestId;
+    final data = WireJson.asMap(envelope.data, requestId: reqId);
+    final items = WireJson.asMapList(data['items'], requestId: reqId);
+    return items
+        .map(
+          (row) => _toRoadReportView(
+            row,
+            mode: mode,
+            segmentLabels: segmentLabels,
+            requestId: reqId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
   Future<RoadReportView> submitRoadReport({
     required CreateRoadReportCommand command,
     required String accessToken,
@@ -197,6 +230,7 @@ class RoadReportsApi {
     Map<String, String> segmentLabels = const <String, String>{},
   }) async {
     final trimmedNote = command.note?.trim();
+    final trimmedPhoto = command.photoDataUrl?.trim();
     final envelope = await _client.post(
       '/api/v1/road-reports',
       accessToken: accessToken,
@@ -211,6 +245,8 @@ class RoadReportsApi {
         if (command.profile != null) 'profile': command.profile!.wireName,
         'observed_at': command.observedAtUtc.toUtc().toIso8601String(),
         if (trimmedNote != null && trimmedNote.isNotEmpty) 'note': trimmedNote,
+        if (trimmedPhoto != null && trimmedPhoto.isNotEmpty)
+          'photo_data_url': trimmedPhoto,
       },
     );
     WireJson.assertEnvelopeScope(
@@ -226,6 +262,56 @@ class RoadReportsApi {
       segmentLabels: segmentLabels,
       isOwnReport: true,
       requestId: reqId,
+    );
+  }
+
+  Future<EndorseRoadReportResult> endorseRoadReport({
+    required String reportId,
+    required AppMode mode,
+    required String accessToken,
+    required DataMode expectedDataMode,
+    int? expectedScopeEpoch,
+    Map<String, String> segmentLabels = const <String, String>{},
+  }) async {
+    final envelope = await _client.post(
+      '/api/v1/road-reports/$reportId/endorse',
+      accessToken: accessToken,
+      body: <String, Object?>{'mode': mode.wireName},
+    );
+    WireJson.assertEnvelopeScope(
+      envelope,
+      expectedDataMode: expectedDataMode,
+      expectedScopeEpoch: expectedScopeEpoch,
+    );
+    final reqId = envelope.requestId;
+    final data = WireJson.asMap(envelope.data, requestId: reqId);
+    final reportMap = WireJson.asMap(data['report'], requestId: reqId);
+    final routingRevision = WireJson.requiredInt(
+      data,
+      'routing_revision',
+      requestId: reqId,
+    );
+    final rawRestriction = data['restriction'];
+    RoadRestrictionStatus? restrictionStatus;
+    String? reason;
+    if (rawRestriction != null) {
+      final resMap = WireJson.asMap(rawRestriction, requestId: reqId);
+      restrictionStatus = _parseRestrictionStatus(
+        WireJson.requiredString(resMap, 'state', requestId: reqId),
+        requestId: reqId,
+      );
+      reason = WireJson.optionalString(resMap, 'reason', requestId: reqId);
+    }
+    return EndorseRoadReportResult(
+      report: _toRoadReportView(
+        reportMap,
+        mode: mode,
+        segmentLabels: segmentLabels,
+        requestId: reqId,
+      ),
+      routingRevision: routingRevision,
+      restrictionStatus: restrictionStatus,
+      reason: reason,
     );
   }
 
@@ -362,6 +448,17 @@ class RoadReportsApi {
     );
     final version = WireJson.requiredInt(row, 'version', requestId: requestId);
     final note = WireJson.optionalString(row, 'note', requestId: requestId);
+    final photoDataUrl = WireJson.optionalString(
+      row,
+      'photo_data_url',
+      requestId: requestId,
+    );
+    final endorsementCount =
+        (row['endorsement_count'] as num?)?.toInt() ?? 0;
+    final requiredEndorsements =
+        (row['required_endorsements'] as num?)?.toInt() ?? 2;
+    final hasOwnEndorsement = row['has_own_endorsement'] == true;
+    final rowIsOwn = row['is_own_report'] == true;
 
     return RoadReportView(
       reportId: reportId,
@@ -381,7 +478,11 @@ class RoadReportsApi {
       version: version,
       mode: mode,
       note: note,
-      isOwnReport: isOwnReport,
+      photoDataUrl: photoDataUrl,
+      endorsementCount: endorsementCount,
+      requiredEndorsements: requiredEndorsements,
+      hasOwnEndorsement: hasOwnEndorsement,
+      isOwnReport: isOwnReport || rowIsOwn,
     );
   }
 

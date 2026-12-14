@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../errors/app_failure.dart';
 import '../errors/app_result.dart';
 import '../models/models.dart';
 
@@ -95,8 +96,20 @@ abstract interface class JagaRepository {
   // --- Corridor Road Reports & Verification (v0.6 / WBS 3.19) ---
   Stream<RoadGraphSnapshotView?> watchRoadGraph(AppMode mode);
   Stream<List<RoadReportView>> watchRoadReports(AppMode mode);
+  Stream<List<RoadReportView>> watchCommunityRoadReports(AppMode mode) =>
+      watchRoadReports(mode);
   Future<AppResult<RoadReportView>> submitRoadReport(
     CreateRoadReportCommand command,
+  );
+  Future<AppResult<EndorseRoadReportResult>> endorseRoadReport({
+    required String reportId,
+    required AppMode mode,
+  }) async => AppError<EndorseRoadReportResult>(
+    AppFailure(
+      kind: AppFailureKind.unavailable,
+      code: 'ENDPOINT_UNAVAILABLE',
+      userMessage: 'Persetujuan laporan jalan belum tersedia pada mode ini.',
+    ),
   );
   Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(
     VerifyRoadReportCommand command,

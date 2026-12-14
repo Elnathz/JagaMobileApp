@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
@@ -10,13 +14,29 @@ enum _RoadQueueFilter { all, pending, verified, rejected }
 String roadReportStateLabel(
   RoadReportState state, {
   bool isLocalDraft = false,
+  int? endorsementCount,
+  int requiredEndorsements = 2,
 }) {
   if (isLocalDraft) return 'Draf tersimpan di HP';
   return switch (state) {
-    RoadReportState.pending => 'Menunggu tinjauan',
+    RoadReportState.pending =>
+      endorsementCount != null
+          ? 'Belum Terverifikasi ($endorsementCount/$requiredEndorsements persetujuan)'
+          : 'Belum Terverifikasi',
     RoadReportState.verified => 'Sudah diverifikasi',
     RoadReportState.rejected => 'Ditolak',
   };
+}
+
+Uint8List? _decodeRoadPhotoBytes(String? dataUrl) {
+  if (dataUrl == null || dataUrl.isEmpty) return null;
+  final comma = dataUrl.indexOf(',');
+  if (comma == -1) return null;
+  try {
+    return base64Decode(dataUrl.substring(comma + 1));
+  } catch (_) {
+    return null;
+  }
 }
 
 String roadRestrictionLabel(RoadRestrictionStatus? status) => switch (status) {
@@ -104,8 +124,10 @@ class RoadReviewCard extends StatelessWidget {
     this.segmentStatus,
     this.segmentReviewDueUtc,
     this.canReview = false,
+    this.canEndorse = false,
     this.isBusy = false,
     this.onReview,
+    this.onEndorse,
     this.onRetryDraft,
     this.onDiscardDraft,
   });
@@ -114,8 +136,10 @@ class RoadReviewCard extends StatelessWidget {
   final RoadRestrictionStatus? segmentStatus;
   final DateTime? segmentReviewDueUtc;
   final bool canReview;
+  final bool canEndorse;
   final bool isBusy;
   final VoidCallback? onReview;
+  final VoidCallback? onEndorse;
   final VoidCallback? onRetryDraft;
   final VoidCallback? onDiscardDraft;
 
@@ -123,6 +147,7 @@ class RoadReviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
+    final photoBytes = _decodeRoadPhotoBytes(report.photoDataUrl);
     final statusColor = report.isLocalDraft
         ? c.warningText
         : switch (report.state) {
@@ -151,6 +176,10 @@ class RoadReviewCard extends StatelessWidget {
                 label: roadReportStateLabel(
                   report.state,
                   isLocalDraft: report.isLocalDraft,
+                  endorsementCount: report.state == RoadReportState.pending
+                      ? report.endorsementCount
+                      : null,
+                  requiredEndorsements: report.requiredEndorsements,
                 ),
                 color: statusColor,
               ),
@@ -188,11 +217,47 @@ class RoadReviewCard extends StatelessWidget {
               child: Text(report.note!, style: tt.bodyMedium),
             ),
           ],
+          if (photoBytes != null) ...[
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () => showDialog<void>(
+                context: context,
+                builder: (dialogCtx) => Dialog(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ClipRRect(
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(12),
+                        ),
+                        child: Image.memory(photoBytes, fit: BoxFit.contain),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.of(dialogCtx).pop(),
+                        child: const Text('Tutup foto'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              borderRadius: BorderRadius.circular(12),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.memory(
+                  photoBytes,
+                  key: ValueKey('road-report-photo-${report.reportId}'),
+                  height: 150,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          ],
           if (report.verifyReason != null &&
               report.verifyReason!.trim().isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
-              'Catatan petugas: ${report.verifyReason!}',
+              'Catatan verifikasi: ${report.verifyReason!}',
               style: tt.bodySmall?.copyWith(color: c.textPrimary),
             ),
           ],
@@ -208,8 +273,15 @@ class RoadReviewCard extends StatelessWidget {
               report.state == RoadReportState.pending) ...[
             const SizedBox(height: 8),
             Text(
-              'Laporan Anda sendiri menunggu tinjauan petugas lain agar tetap objektif.',
+              'Laporan Anda menunggu tinjauan koordinator atau ${report.requiredEndorsements} persetujuan warga/relawan (${report.endorsementCount}/${report.requiredEndorsements}).',
               style: tt.bodySmall?.copyWith(color: c.textSecondary),
+            ),
+          ] else if (report.hasOwnEndorsement &&
+              report.state == RoadReportState.pending) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Anda sudah ikut menyetujui kondisi jalan ini (${report.endorsementCount}/${report.requiredEndorsements}).',
+              style: tt.bodySmall?.copyWith(color: c.primary),
             ),
           ],
           if (report.isLocalDraft) ...[
@@ -237,18 +309,36 @@ class RoadReviewCard extends StatelessWidget {
                 ),
               ],
             ),
-          ] else if (canReview &&
+          ] else if ((canReview || canEndorse) &&
               !report.isOwnReport &&
               report.state == RoadReportState.pending) ...[
             const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                key: ValueKey('road-verify-open-${report.reportId}'),
-                onPressed: isBusy ? null : onReview,
-                child: const Text('Tinjau dan putuskan status jalan'),
+            if (canEndorse && !report.hasOwnEndorsement && onEndorse != null) ...[
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: ValueKey('road-endorse-${report.reportId}'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46),
+                  ),
+                  onPressed: isBusy ? null : onEndorse,
+                  icon: const Icon(Icons.thumb_up_alt_outlined, size: 18),
+                  label: Text(
+                    'Setujui kondisi (${report.endorsementCount}/${report.requiredEndorsements})',
+                  ),
+                ),
               ),
-            ),
+              if (canReview) const SizedBox(height: 8),
+            ],
+            if (canReview)
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  key: ValueKey('road-verify-open-${report.reportId}'),
+                  onPressed: isBusy ? null : onReview,
+                  child: const Text('Tinjau dan putuskan status jalan'),
+                ),
+              ),
           ],
         ],
       ),
@@ -302,6 +392,24 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
     });
   }
 
+  Future<void> _endorseReport(RoadReportView report) async {
+    final res = await widget.controller.endorseRoadReport(report);
+    if (!mounted) return;
+    setState(() {
+      if (res != null) {
+        _feedbackIsError = false;
+        _feedback = res.report.state == RoadReportState.verified
+            ? 'Laporan mencapai ${res.report.endorsementCount}/${res.report.requiredEndorsements} persetujuan dan otomatis terverifikasi.'
+            : 'Persetujuan tercatat (${res.report.endorsementCount}/${res.report.requiredEndorsements}). Menunggu 1 persetujuan lagi.';
+      } else {
+        _feedbackIsError = true;
+        _feedback =
+            widget.controller.lastError ??
+            'Persetujuan kondisi jalan belum berhasil dikirim.';
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
@@ -311,7 +419,13 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
       builder: (context, _) {
         final controller = widget.controller;
         final graph = controller.roadGraph;
-        final reports = controller.roadReports;
+        final queueReports = controller.roadReports;
+        final seenIds = <String>{for (final r in queueReports) r.reportId};
+        final reports = <RoadReportView>[
+          ...queueReports,
+          for (final r in controller.communityRoadReports)
+            if (seenIds.add(r.reportId)) r,
+        ];
         final drafts = controller.scopedRoadReportDrafts;
         final canReport =
             controller.isAuthenticated &&
@@ -572,8 +686,13 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                 if (controller.isAuthenticated &&
                     !controller.isPrivateScopeLocked) ...[
                   const SizedBox(height: 20),
-                  Text('Antrean Laporan & Verifikasi', style: tt.titleLarge),
-                  const SizedBox(height: 6),
+                  Text('Antrean Laporan & Persetujuan Jalan', style: tt.titleLarge),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Laporan warga & relawan tetap dapat dilihat sebelum terverifikasi. Minimal 2 persetujuan dari pengguna lain (atau verifikasi koordinator) otomatis memperbarui status ruas jalan.',
+                    style: tt.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
                   if (isCoordinatorWithoutDesaScope)
                     Container(
                       key: const ValueKey('road-scope-readonly-banner'),
@@ -585,7 +704,7 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                         border: Border.all(color: c.borderHairline),
                       ),
                       child: Text(
-                        'Koordinator RT dapat melihat antrean, sedangkan keputusan penutupan atau pembukaan ruas desa hanya oleh Koordinator Desa atau petugas berwenang.',
+                        'Koordinator RT dapat melihat laporan dan ikut menyetujui kondisi lapangan, sedangkan putusan resmi penutupan ruas desa hanya oleh Koordinator Desa atau petugas berwenang.',
                         style: tt.bodySmall,
                       ),
                     ),
@@ -597,7 +716,7 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                         (_RoadQueueFilter.all, 'Semua (${reports.length})'),
                         (
                           _RoadQueueFilter.pending,
-                          'Menunggu (${reports.where((r) => r.state == RoadReportState.pending).length})',
+                          'Belum Terverifikasi (${reports.where((r) => r.state == RoadReportState.pending).length})',
                         ),
                         (
                           _RoadQueueFilter.verified,
@@ -641,10 +760,17 @@ class _RoadConditionsScreenState extends State<RoadConditionsScreen> {
                             controller.canVerifyRoadReports &&
                             controller.supportsRoadReports &&
                             graph != null,
+                        canEndorse:
+                            controller.canEndorseRoadReports &&
+                            controller.supportsRoadReports &&
+                            graph != null,
                         isBusy: controller.isBusy,
                         onReview: graph == null
                             ? null
                             : () => _openVerifySheet(rep, graph),
+                        onEndorse: graph == null
+                            ? null
+                            : () => _endorseReport(rep),
                       ),
                       const SizedBox(height: 10),
                     ],
@@ -705,6 +831,9 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
   RoadTravelProfile? _profile;
   int _minutesAgo = 0;
   final TextEditingController _noteCtrl = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
+  Uint8List? _photoBytes;
+  String? _photoDataUrl;
   String? _formError;
 
   @override
@@ -717,6 +846,43 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
   void dispose() {
     _noteCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickRoadPhoto() async {
+    try {
+      final picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 70,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      if (bytes.lengthInBytes > 650 * 1024) {
+        setState(() {
+          _formError =
+              'Ukuran foto melebihi 650 KB. Pilih foto yang lebih ringan atau resolusi lebih kecil.';
+        });
+        return;
+      }
+      final lower = picked.name.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg';
+      setState(() {
+        _formError = null;
+        _photoBytes = bytes;
+        _photoDataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _formError = 'Foto belum dapat dibuka dari perangkat ini.';
+      });
+    }
   }
 
   @override
@@ -908,6 +1074,51 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                       'Misalnya: longsor menutup separuh badan jalan dekat tikungan',
                 ),
               ),
+              const SizedBox(height: 10),
+              Text('Foto kondisi jalan (opsional)', style: tt.labelLarge),
+              const SizedBox(height: 6),
+              if (_photoBytes != null) ...[
+                Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.memory(
+                        _photoBytes!,
+                        key: const ValueKey('road-form-photo-preview'),
+                        height: 150,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => setState(() {
+                          _photoBytes = null;
+                          _photoDataUrl = null;
+                        }),
+                        icon: const Icon(Icons.delete_outline, size: 16),
+                        label: const Text('Hapus foto'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ] else ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('road-form-photo-pick'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(44),
+                    ),
+                    onPressed: controller.isBusy ? null : _pickRoadPhoto,
+                    icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                    label: const Text('Unggah foto lapangan (maks 650 KB)'),
+                  ),
+                ),
+              ],
               if (_formError != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -933,13 +1144,14 @@ class _RoadReportFormSheetState extends State<_RoadReportFormSheet> {
                             direction: _direction,
                             profile: _profile,
                             note: _noteCtrl.text,
+                            photoDataUrl: _photoDataUrl,
                           );
                           if (!context.mounted) return;
                           if (created != null) {
                             Navigator.of(context).pop((
                               submittedOnline: true,
                               message:
-                                  'Akses dilaporkan terganggu, menunggu verifikasi petugas.',
+                                  'Laporan terkirim (Belum Terverifikasi 0/${created.requiredEndorsements}). Dapat disetujui 2 pengguna lain atau koordinator.',
                             ));
                             return;
                           }

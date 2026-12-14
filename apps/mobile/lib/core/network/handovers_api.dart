@@ -178,18 +178,16 @@ class HandoversApi {
         .whereType<String>()
         .where((n) => n.isNotEmpty)
         .firstOrNull;
-    final shortOut = outgoingActorId.substring(0, 8);
-    final shortIn = incomingActorId.substring(0, 8);
     return HandoverRecordView(
       id: id,
       mode: mode,
       kind: kindOverride ?? HandoverKind.shiftChange,
       outgoingAccountId: outgoingActorId,
-      outgoingActorLabel: 'Petugas ($shortOut)',
-      incomingRoleLabel: incomingRoleLabelOverride ?? 'Penerima ($shortIn)',
+      outgoingActorLabel: 'Petugas yang diganti',
+      incomingRoleLabel: incomingRoleLabelOverride ?? 'Petugas pengganti',
       siteOrAreaLabel:
           siteOrAreaLabelOverride ??
-          (siteId != null ? 'Posko (${siteId.substring(0, 8)})' : 'Operasi'),
+          (siteId != null ? 'Posko terdaftar' : 'Operasi aktif'),
       outgoingPendingCount: manifestItems.length,
       unresolvedCaseCount: unresolvedCaseIds.length,
       requiresDeviceRevoke: requiresDeviceRevokeOverride ?? false,
@@ -206,7 +204,7 @@ class HandoversApi {
         requestId: requestId,
       ),
       acknowledgedByLabel: status == HandoverStatus.acknowledged
-          ? 'Penerima ($shortIn)'
+          ? 'Petugas penerima jaga'
           : null,
       operationId: operationId,
       siteId: siteId,

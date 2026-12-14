@@ -1,6 +1,11 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
@@ -68,10 +73,12 @@ class QrRelayPanel extends StatefulWidget {
 class _QrRelayPanelState extends State<QrRelayPanel> {
   late QrRelayTab _tab = widget.initialTab;
   final _manualInputCtrl = TextEditingController();
+  final _qrBoundaryKey = GlobalKey();
   String? _exportedEnvelope;
   EventLocalReceipt? _exportedReceipt;
   QrPreview? _inspectedPreview;
   bool _showCamera = false;
+  bool _isExportingPng = false;
   String? _feedbackMessage;
   String? _errorMessage;
 
@@ -103,6 +110,81 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
             widget.controller.lastError ?? 'Gagal membuat QR catatan lokal.';
       }
     });
+  }
+
+  Future<void> _copyQrEnvelope() async {
+    final envelope = _exportedEnvelope;
+    if (envelope == null || envelope.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: envelope));
+    if (!mounted) return;
+    setState(() {
+      _errorMessage = null;
+      _feedbackMessage =
+          'Kode QR disalin. Tempel di perangkat Petugas Posko atau Koordinator pada tab Pindai QR.';
+    });
+  }
+
+  Future<void> _exportQrPng() async {
+    final receipt = _exportedReceipt;
+    if (receipt == null || _isExportingPng) return;
+    setState(() {
+      _isExportingPng = true;
+      _errorMessage = null;
+    });
+    try {
+      final renderObject = _qrBoundaryKey.currentContext?.findRenderObject();
+      if (renderObject is! RenderRepaintBoundary) {
+        setState(() {
+          _errorMessage =
+              'Gambar QR belum siap diekspor. Coba tampilkan QR sekali lagi.';
+        });
+        return;
+      }
+      final image = await renderObject.toImage(pixelRatio: 3.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) {
+        if (!mounted) return;
+        setState(() {
+          _errorMessage = 'Gagal merender gambar PNG kode QR.';
+        });
+        return;
+      }
+      final bytes = byteData.buffer.asUint8List();
+      final fileName = 'jaga-qr-${_shortCode(receipt.eventId)}.png';
+      await Share.shareXFiles([
+        XFile.fromData(bytes, mimeType: 'image/png', name: fileName),
+      ], subject: 'Kode QR Estafet JAGA #${_shortCode(receipt.eventId)}');
+      if (!mounted) return;
+      setState(() {
+        _feedbackMessage =
+            'Gambar QR ($fileName) berhasil disiapkan untuk diunduh/dibagikan.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _feedbackMessage =
+            'Gunakan tombol Salin Kode QR jika peramban membatasi unduhan file gambar.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _isExportingPng = false);
+      }
+    }
+  }
+
+  Future<void> _pasteClipboardEnvelope() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (text.isEmpty) {
+      setState(() {
+        _errorMessage = 'Clipboard masih kosong. Salin kode QR lebih dulu.';
+        _feedbackMessage = null;
+      });
+      return;
+    }
+    _manualInputCtrl.text = text;
+    await _inspectEnvelope(text);
   }
 
   Future<void> _inspectEnvelope(String raw) async {
@@ -292,39 +374,112 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
           child: Column(
             children: [
               // High-contrast white quiet zone ensures scanability in both light and dark modes.
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: c.borderControl),
-                ),
-                child: QrImageView(
-                  data: _exportedEnvelope!,
-                  version: QrVersions.auto,
-                  size: 216,
-                  backgroundColor: Colors.white,
+              RepaintBoundary(
+                key: _qrBoundaryKey,
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: c.borderControl),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      QrImageView(
+                        data: _exportedEnvelope!,
+                        version: QrVersions.auto,
+                        size: 216,
+                        backgroundColor: Colors.white,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        controller.receiptSummaryFor(_exportedReceipt!) ??
+                            localEventTypeLabel(_exportedReceipt!.type),
+                        style: tt.labelMedium?.copyWith(color: Colors.black87),
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
               Text(
-                localEventTypeLabel(_exportedReceipt!.type),
+                controller.receiptSummaryFor(_exportedReceipt!) ??
+                    localEventTypeLabel(_exportedReceipt!.type),
                 style: tt.titleMedium,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 4),
               Text(
-                'Kode catatan #${_shortCode(_exportedReceipt!.eventId)} · ${formatUtcTimestamp(_exportedReceipt!.savedAtUtc)}',
+                'Jenis: ${localEventTypeLabel(_exportedReceipt!.type)} · Kode #${_shortCode(_exportedReceipt!.eventId)} · ${formatUtcTimestamp(_exportedReceipt!.savedAtUtc)}',
                 style: tt.bodySmall,
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: c.surfaceSecondary,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: c.borderHairline),
+                ),
+                child: SelectableText(
+                  _exportedEnvelope!,
+                  key: const ValueKey('qr-exported-code-text'),
+                  maxLines: 3,
+                  style: tt.bodySmall?.copyWith(fontFamily: 'monospace'),
+                ),
+              ),
+              const SizedBox(height: 8),
               JagaStatusDot(
                 label:
                     'Belum dikirim ke server · Simpan hingga sinkronisasi selesai',
                 color: c.warningText,
               ),
               const SizedBox(height: 12),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact =
+                      constraints.maxWidth < 360 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 20;
+                  final pngBtn = ElevatedButton.icon(
+                    key: const ValueKey('qr-export-png-button'),
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    onPressed: _isExportingPng ? null : _exportQrPng,
+                    icon: const Icon(Icons.download_outlined, size: 18),
+                    label: Text(
+                      _isExportingPng ? 'Menyiapkan...' : 'Ekspor PNG',
+                    ),
+                  );
+                  final copyBtn = OutlinedButton.icon(
+                    key: const ValueKey('qr-export-copy-button'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    onPressed: _copyQrEnvelope,
+                    icon: const Icon(Icons.copy_all_outlined, size: 18),
+                    label: const Text('Salin Kode QR'),
+                  );
+                  if (compact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [pngBtn, const SizedBox(height: 8), copyBtn],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: pngBtn),
+                      const SizedBox(width: 8),
+                      Expanded(child: copyBtn),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton(
@@ -347,6 +502,11 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
       Text(
         'Catatan Siap Diestafet (${exportables.length})',
         style: tt.titleMedium,
+      ),
+      const SizedBox(height: 6),
+      Text(
+        'Setiap item berisi 1 laporan lapangan yang belum tersinkron ke server. Buat QR lalu serahkan ke petugas posko atau koordinator bila tidak ada sinyal.',
+        style: tt.bodySmall,
       ),
       const SizedBox(height: 8),
       if (!controller.canExportQr)
@@ -379,10 +539,14 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
                       : c.infoText,
                 ),
                 const SizedBox(height: 6),
-                Text(localEventTypeLabel(receipt.type), style: tt.titleMedium),
+                Text(
+                  controller.receiptSummaryFor(receipt) ??
+                      localEventTypeLabel(receipt.type),
+                  style: tt.titleMedium,
+                ),
                 const SizedBox(height: 2),
                 Text(
-                  'Kode #${_shortCode(receipt.eventId)} · ${formatUtcTimestamp(receipt.savedAtUtc)}',
+                  'Jenis: ${localEventTypeLabel(receipt.type)} · Kode #${_shortCode(receipt.eventId)} · ${formatUtcTimestamp(receipt.savedAtUtc)}',
                   style: tt.bodySmall,
                 ),
                 const SizedBox(height: 10),
@@ -414,9 +578,30 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
       return [
         JagaSectionCard(
           key: const ValueKey('qr-scan-forbidden-card'),
-          child: Text(
-            'Pemindaian dan penerimaan estafet QR hanya tersedia untuk Petugas Posko dan Koordinator dengan akses aktif.',
-            style: tt.bodyMedium,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Cara Kerja Estafet QR untuk Relawan', style: tt.titleMedium),
+              const SizedBox(height: 6),
+              Text(
+                'Pemindaian dan penerimaan estafet QR hanya dilakukan oleh Petugas Posko dan Koordinator yang memegang akses posko.',
+                style: tt.bodyMedium,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Sebagai relawan di lapangan, buat QR atau salin kode dari tab Ekspor QR lalu serahkan ke Petugas Posko agar catatan Anda diteruskan ke server.',
+                style: tt.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => setState(() => _tab = QrRelayTab.export),
+                  icon: const Icon(Icons.qr_code_2, size: 18),
+                  label: const Text('Buka Tab Ekspor QR'),
+                ),
+              ),
+            ],
           ),
         ),
       ];
@@ -502,18 +687,48 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
               ),
             ),
             const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                key: const ValueKey('qr-inspect-button'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                ),
-                onPressed: controller.isBusy
-                    ? null
-                    : () => _inspectEnvelope(_manualInputCtrl.text),
-                child: const Text('Periksa tanda tangan QR'),
-              ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact =
+                    constraints.maxWidth < 360 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 20;
+                final inspectBtn = OutlinedButton(
+                  key: const ValueKey('qr-inspect-button'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: controller.isBusy
+                      ? null
+                      : () => _inspectEnvelope(_manualInputCtrl.text),
+                  child: const Text('Periksa tanda tangan QR'),
+                );
+                final pasteBtn = OutlinedButton.icon(
+                  key: const ValueKey('qr-paste-button'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 48),
+                  ),
+                  onPressed: controller.isBusy ? null : _pasteClipboardEnvelope,
+                  icon: const Icon(Icons.content_paste_go_outlined, size: 18),
+                  label: const Text('Tempel'),
+                );
+                if (compact) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      inspectBtn,
+                      const SizedBox(height: 8),
+                      pasteBtn,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: inspectBtn),
+                    const SizedBox(width: 8),
+                    pasteBtn,
+                  ],
+                );
+              },
             ),
           ],
         ),

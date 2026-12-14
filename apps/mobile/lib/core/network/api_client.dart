@@ -243,6 +243,16 @@ class ApiClient {
     return null;
   }
 
+  String? _errorMessageOf(Object? body) {
+    if (body is Map) {
+      final error = body['error'];
+      if (error is Map && error['message'] is String) {
+        return error['message'] as String;
+      }
+    }
+    return null;
+  }
+
   Duration? _retryAfterOf(Response<Object?>? response) {
     final raw = response?.headers.value('retry-after');
     if (raw == null) return null;
@@ -288,12 +298,16 @@ class ApiClient {
     Response<Object?>? response,
   ) {
     final code = _errorCodeOf(body);
+    final rawMsg = _errorMessageOf(body);
     switch (status) {
       case 400:
       case 422:
         return AppFailure.validation(
           code: code ?? 'INVALID_INPUT',
-          userMessage: 'Data yang dikirim tidak valid. Periksa kembali isian.',
+          userMessage: humanizeErrorMessage(
+            code ?? 'INVALID_INPUT',
+            rawMsg ?? 'Data yang dikirim tidak valid. Periksa kembali isian.',
+          ),
           requestId: requestId,
         );
       case 401:
@@ -306,6 +320,7 @@ class ApiClient {
       case 403:
         return AppFailure.forbidden(
           code: code ?? 'FORBIDDEN',
+          userMessage: humanizeErrorMessage(code ?? 'FORBIDDEN', rawMsg),
           requestId: requestId,
         );
       case 404:

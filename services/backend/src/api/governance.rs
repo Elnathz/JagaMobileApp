@@ -2638,6 +2638,24 @@ pub async fn create_handover(
             "Penerima handover harus koordinator atau relawan aktif.".to_string(),
         ));
     }
+    let incoming_is_desa = incoming_role == "coordinator" && incoming_area_id.is_none();
+    if (member.role == "volunteer" || member.is_rt_coordinator()) && incoming_is_desa {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Relawan, petugas posko, dan Koordinator RT tidak dapat menyerahkan akses Koordinator Desa."
+                .to_string(),
+        ));
+    }
+    if member.is_rt_coordinator()
+        && incoming_area_id.is_some()
+        && incoming_area_id != member.area_id
+    {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Serah terima Koordinator RT hanya diperbolehkan untuk petugas pada wilayah RT yang sama."
+                .to_string(),
+        ));
+    }
 
     let mode = if let Some(op_id) = req.operation_id {
         let op_mode: Option<String> =

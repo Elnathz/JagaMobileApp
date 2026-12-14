@@ -248,9 +248,19 @@ class _RecordingRepo implements JagaRepository {
       inner.watchRoadReports(mode);
 
   @override
+  Stream<List<RoadReportView>> watchCommunityRoadReports(AppMode mode) =>
+      inner.watchCommunityRoadReports(mode);
+
+  @override
   Future<AppResult<RoadReportView>> submitRoadReport(
     CreateRoadReportCommand command,
   ) => inner.submitRoadReport(command);
+
+  @override
+  Future<AppResult<EndorseRoadReportResult>> endorseRoadReport({
+    required String reportId,
+    required AppMode mode,
+  }) => inner.endorseRoadReport(reportId: reportId, mode: mode);
 
   @override
   Future<AppResult<VerifyRoadReportResult>> verifyRoadReport(

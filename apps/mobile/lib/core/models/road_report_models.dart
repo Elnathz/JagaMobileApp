@@ -216,6 +216,10 @@ class RoadReportView {
     this.direction,
     this.profile,
     this.note,
+    this.photoDataUrl,
+    this.endorsementCount = 0,
+    this.requiredEndorsements = 2,
+    this.hasOwnEndorsement = false,
     this.isOwnReport = false,
     this.verifyReason,
     this.verifyDecision,
@@ -235,6 +239,10 @@ class RoadReportView {
   final RoadReportState state;
   final int version;
   final String? note;
+  final String? photoDataUrl;
+  final int endorsementCount;
+  final int requiredEndorsements;
+  final bool hasOwnEndorsement;
   final AppMode mode;
   final bool isOwnReport;
   final String? verifyReason;
@@ -254,6 +262,7 @@ class CreateRoadReportCommand {
     this.direction,
     this.profile,
     this.note,
+    this.photoDataUrl,
   });
 
   final String idempotencyKey;
@@ -265,6 +274,21 @@ class CreateRoadReportCommand {
   final RoadTravelProfile? profile;
   final DateTime observedAtUtc;
   final String? note;
+  final String? photoDataUrl;
+}
+
+class EndorseRoadReportResult {
+  const EndorseRoadReportResult({
+    required this.report,
+    required this.routingRevision,
+    this.restrictionStatus,
+    this.reason,
+  });
+
+  final RoadReportView report;
+  final int routingRevision;
+  final RoadRestrictionStatus? restrictionStatus;
+  final String? reason;
 }
 
 class VerifyRoadReportCommand {

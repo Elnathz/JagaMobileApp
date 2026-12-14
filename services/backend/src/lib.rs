@@ -50,7 +50,10 @@ use crate::{
             list_recovery_cases, transition_lifecycle_phase,
         },
         reporting::{commit_csv_import, export_aggregate_report, preview_csv_import},
-        road_reports::{create_road_report, list_road_reports, verify_road_report},
+        road_reports::{
+            create_road_report, endorse_road_report, list_community_road_reports,
+            list_road_reports, verify_road_report,
+        },
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
             get_resident_priority, list_areas, list_households, list_residents,
@@ -68,6 +71,7 @@ use crate::{
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_SYNC_BODY_BYTES: usize = 64 * 1024;
 const MAX_ADMIN_BODY_BYTES: usize = 16 * 1024;
+const MAX_ROAD_REPORT_BODY_BYTES: usize = 1_500_000;
 
 pub fn build_router(state: AppState) -> Router {
     let admin_auth_routes = Router::new()
@@ -124,8 +128,12 @@ pub fn build_router(state: AppState) -> Router {
             post(override_resident_priority),
         )
         .route(
-            "/api/v1/road-reports",
-            get(list_road_reports).post(create_road_report),
+            "/api/v1/road-reports/community",
+            get(list_community_road_reports),
+        )
+        .route(
+            "/api/v1/road-reports/{id}/endorse",
+            post(endorse_road_report),
         )
         .route("/api/v1/road-reports/{id}/verify", post(verify_road_report))
         .route("/api/v1/sites", get(list_sites).post(create_site))
@@ -205,6 +213,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/sync/events", post(submit_sync_events))
         .layer(RequestBodyLimitLayer::new(MAX_SYNC_BODY_BYTES));
 
+    let road_report_routes = Router::new()
+        .route(
+            "/api/v1/road-reports",
+            get(list_road_reports).post(create_road_report),
+        )
+        .layer(DefaultBodyLimit::max(MAX_ROAD_REPORT_BODY_BYTES));
+
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
@@ -227,8 +242,9 @@ pub fn build_router(state: AppState) -> Router {
         .merge(admin_auth_routes)
         .merge(csv_import_routes)
         .merge(sync_event_routes)
-        .with_state(state)
+        .with_state(state.clone())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .merge(road_report_routes.with_state(state))
         .layer(TraceLayer::new_for_http())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
