@@ -422,6 +422,7 @@ class ScopedProjectionBundle {
           status: status,
           version: asInt(raw['version']) ?? 1,
           requestId: asStr(raw['request_id']),
+          assigneeMembershipId: assigneeId,
           assignedToMe:
               session.membershipId != null &&
               assigneeId == session.membershipId,

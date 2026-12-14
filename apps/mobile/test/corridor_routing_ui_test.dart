@@ -130,7 +130,7 @@ Future<void> _scrollToAndTap(
     );
   } else {
     // Drag along the outer margin so FlutterMap's pan gesture doesn't capture it.
-    for (var i = 0; i < 6 && finder.evaluate().isEmpty; i++) {
+    for (var i = 0; i < 10 && finder.evaluate().isEmpty; i++) {
       await tester.dragFrom(const Offset(10, 100), const Offset(0, -350));
       await tester.pumpAndSettle();
     }

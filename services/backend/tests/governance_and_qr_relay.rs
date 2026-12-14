@@ -4901,3 +4901,132 @@ async fn paper_transcription_enforces_grant_scope_non_verification_and_review_au
 
     temp.cleanup().await;
 }
+
+#[tokio::test]
+async fn rt_coordinator_cannot_handover_to_desa_coordinator() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let rt01_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM areas WHERE community_id = $1 AND label = 'RT 01'")
+            .bind(fix.community_id)
+            .fetch_one(&temp.pool)
+            .await
+            .unwrap();
+
+    let pw = "JagaTest2026!Secure";
+    let pw_hash = hash_password_sync(pw).unwrap();
+    let rt01_acc = Uuid::new_v4();
+    let rt01_mem = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO accounts (id, username_norm, password_hash, must_change_password) VALUES ($1, 'rt01_ho_ceiling', $2, FALSE)",
+    )
+    .bind(rt01_acc)
+    .bind(&pw_hash)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (id, account_id, community_id, role, area_id, active) VALUES ($1, $2, $3, 'coordinator', $4, TRUE)",
+    )
+    .bind(rt01_mem)
+    .bind(rt01_acc)
+    .bind(fix.community_id)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+    let rt01_dev = login_and_provision(&app, "rt01_ho_ceiling", pw, 241).await;
+
+    // Ensure fix.op_id targets only RT01 so RT01 coordinator has genuine authority;
+    // the request must still be rejected specifically by the RT -> Desa role ceiling.
+    sqlx::query(
+        "DELETE FROM operation_targets WHERE community_id = $1 AND operation_id = $2 AND area_id_snapshot <> $3",
+    )
+    .bind(fix.community_id)
+    .bind(fix.op_id)
+    .bind(rt01_id)
+    .execute(&temp.pool)
+    .await
+    .unwrap();
+
+    let (st, body) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/handovers",
+        Some(&rt01_dev.access_token),
+        Some(json!({
+            "operation_id": fix.op_id,
+            "site_id": fix.site_a,
+            "incoming_actor_id": fix.coord.account_id,
+            "pending_manifest": []
+        })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "RT coordinator must not create handover to Desa coordinator: {body}"
+    );
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Koordinator Desa"),
+        "expected explicit RT->Desa ceiling message: {body}"
+    );
+
+    temp.cleanup().await;
+}
+
+#[tokio::test]
+async fn list_accounts_enforces_role_and_area_scope() {
+    let temp = TempDb::create().await;
+    let state = AppState::new(temp.pool.clone(), MagmaMode::Fixture);
+    let app = build_router(state);
+    let fix = seed_m3_fixture(&temp.pool, &app).await;
+
+    let (st_desa, desa_body) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/accounts",
+        Some(&fix.coord.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_desa, StatusCode::OK, "desa list accounts: {desa_body}");
+    let desa_rows = desa_body["data"].as_array().expect("accounts array");
+    assert!(
+        desa_rows.iter().any(|r| r["username"] == "vol_m3"),
+        "desa coordinator should see registered volunteer account: {desa_body}"
+    );
+
+    let (st_vol, vol_body) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/accounts",
+        Some(&fix.volunteer.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_vol, StatusCode::OK, "volunteer list staff: {vol_body}");
+    let vol_rows = vol_body["data"].as_array().expect("staff array");
+    assert!(
+        vol_rows.iter().all(|r| r["role"] != "resident"),
+        "volunteer account listing must exclude resident accounts: {vol_body}"
+    );
+
+    let (st_res, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/accounts",
+        Some(&fix.resident.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_res, StatusCode::FORBIDDEN);
+
+    temp.cleanup().await;
+}

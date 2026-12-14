@@ -178,6 +178,7 @@ class RoadReportDraftStore {
     'state': draft.state.wireName,
     'version': draft.version,
     'note': draft.note,
+    'photo_base64': draft.draftPhotoBase64,
     'mode': draft.mode.wireName,
     'pending_idempotency_key': draft.pendingIdempotencyKey ?? draft.reportId,
   };
@@ -247,6 +248,7 @@ class RoadReportDraftStore {
       isOwnReport: true,
       isLocalDraft: true,
       pendingIdempotencyKey: idemKey,
+      draftPhotoBase64: json['photo_base64'] as String?,
     );
   }
 

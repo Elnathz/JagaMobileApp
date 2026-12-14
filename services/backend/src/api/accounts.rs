@@ -101,6 +101,235 @@ pub struct RevokeGrantData {
     pub new_scope_epoch: i64,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ManagedAccountGrantDto {
+    pub id: Uuid,
+    pub membership_id: Uuid,
+    pub capability: String,
+    pub mode: String,
+    pub area_id: Option<Uuid>,
+    pub area_label: Option<String>,
+    pub site_id: Option<Uuid>,
+    pub site_label: Option<String>,
+    pub operation_id: Option<Uuid>,
+    pub expires_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManagedAccountDto {
+    pub account_id: Uuid,
+    pub membership_id: Uuid,
+    pub username: String,
+    pub role: String,
+    pub disabled: bool,
+    pub must_change_password: bool,
+    pub scope_epoch: i64,
+    pub area_id: Option<Uuid>,
+    pub area_label: Option<String>,
+    pub household_id: Option<Uuid>,
+    pub household_code: Option<String>,
+    pub resident_id: Option<Uuid>,
+    pub resident_name: Option<String>,
+    pub active_grants: Vec<ManagedAccountGrantDto>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ManagedAccountRow {
+    account_id: Uuid,
+    membership_id: Uuid,
+    username: String,
+    role: String,
+    disabled: bool,
+    must_change_password: bool,
+    scope_epoch: i64,
+    area_id: Option<Uuid>,
+    area_label: Option<String>,
+    household_id: Option<Uuid>,
+    household_code: Option<String>,
+    resident_id: Option<Uuid>,
+    resident_name: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ManagedGrantRow {
+    id: Uuid,
+    membership_id: Uuid,
+    capability: String,
+    mode: String,
+    area_id: Option<Uuid>,
+    area_label: Option<String>,
+    site_id: Option<Uuid>,
+    site_label: Option<String>,
+    operation_id: Option<Uuid>,
+    expires_at: Option<OffsetDateTime>,
+    revoked_at: Option<OffsetDateTime>,
+}
+
+pub async fn list_accounts(
+    State(state): State<AppState>,
+    member: ActiveMember,
+) -> Result<(StatusCode, Json<ApiEnvelope<Vec<ManagedAccountDto>>>), AppError> {
+    if member.role == "resident" {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Warga tidak memiliki akses ke daftar akun komunitas.".to_string(),
+        ));
+    }
+
+    let is_desa = member.is_desa_coordinator();
+    let is_rt = member.is_rt_coordinator();
+
+    let rows = sqlx::query_as::<_, ManagedAccountRow>(
+        r#"
+        SELECT
+            a.id AS account_id,
+            m.id AS membership_id,
+            a.username_norm AS username,
+            m.role,
+            a.disabled,
+            a.must_change_password,
+            m.scope_epoch,
+            m.area_id,
+            ar.label AS area_label,
+            m.household_id,
+            h.local_code AS household_code,
+            sub.resident_id,
+            res.display_name AS resident_name
+        FROM memberships m
+        JOIN accounts a ON a.id = m.account_id
+        LEFT JOIN areas ar ON ar.community_id = m.community_id AND ar.id = m.area_id
+        LEFT JOIN households h ON h.community_id = m.community_id AND h.id = m.household_id
+        LEFT JOIN LATERAL (
+            SELECT s.resident_id
+            FROM account_subjects s
+            WHERE s.community_id = m.community_id
+              AND s.membership_id = m.id
+              AND s.resident_id IS NOT NULL
+            ORDER BY s.granted_at ASC
+            LIMIT 1
+        ) sub ON TRUE
+        LEFT JOIN residents res ON res.community_id = m.community_id AND res.id = sub.resident_id
+        WHERE m.community_id = $1
+          AND m.active = TRUE
+          AND (
+              $2::BOOL
+              OR (
+                  $3::BOOL AND (
+                      m.account_id = $4
+                      OR m.area_id = $5
+                      OR (m.role = 'volunteer' AND m.area_id IS NULL)
+                  )
+              )
+              OR (
+                  NOT $2::BOOL AND NOT $3::BOOL
+                  AND m.role <> 'resident'
+                  AND a.disabled = FALSE
+              )
+          )
+        ORDER BY
+            CASE m.role
+                WHEN 'coordinator' THEN 0
+                WHEN 'volunteer' THEN 1
+                ELSE 2
+            END,
+            a.username_norm ASC
+        LIMIT 200
+        "#,
+    )
+    .bind(member.community_id)
+    .bind(is_desa)
+    .bind(is_rt)
+    .bind(member.account_id)
+    .bind(member.area_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let membership_ids: Vec<Uuid> = rows.iter().map(|r| r.membership_id).collect();
+    let grant_rows = if membership_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, ManagedGrantRow>(
+            r#"
+            SELECT
+                g.id,
+                g.membership_id,
+                g.capability,
+                g.mode,
+                g.area_id,
+                ar.label AS area_label,
+                g.site_id,
+                st.label AS site_label,
+                g.operation_id,
+                g.expires_at,
+                g.revoked_at
+            FROM staff_grants g
+            LEFT JOIN areas ar ON ar.community_id = g.community_id AND ar.id = g.area_id
+            LEFT JOIN sites st ON st.community_id = g.community_id AND st.id = g.site_id
+            WHERE g.community_id = $1
+              AND g.membership_id = ANY($2)
+              AND g.revoked_at IS NULL
+              AND (g.expires_at IS NULL OR g.expires_at > NOW())
+            ORDER BY g.granted_at DESC
+            "#,
+        )
+        .bind(member.community_id)
+        .bind(&membership_ids)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    let mut grants_by_mem: std::collections::HashMap<Uuid, Vec<ManagedAccountGrantDto>> =
+        std::collections::HashMap::new();
+    for g in grant_rows {
+        grants_by_mem
+            .entry(g.membership_id)
+            .or_default()
+            .push(ManagedAccountGrantDto {
+                id: g.id,
+                membership_id: g.membership_id,
+                capability: g.capability,
+                mode: g.mode,
+                area_id: g.area_id,
+                area_label: g.area_label,
+                site_id: g.site_id,
+                site_label: g.site_label,
+                operation_id: g.operation_id,
+                expires_at: g.expires_at.and_then(|t| t.format(&Rfc3339).ok()),
+                revoked_at: g.revoked_at.and_then(|t| t.format(&Rfc3339).ok()),
+            });
+    }
+
+    let dtos: Vec<ManagedAccountDto> = rows
+        .into_iter()
+        .map(|r| ManagedAccountDto {
+            active_grants: grants_by_mem.remove(&r.membership_id).unwrap_or_default(),
+            account_id: r.account_id,
+            membership_id: r.membership_id,
+            username: r.username,
+            role: r.role,
+            disabled: r.disabled,
+            must_change_password: r.must_change_password,
+            scope_epoch: r.scope_epoch,
+            area_id: r.area_id,
+            area_label: r.area_label,
+            household_id: r.household_id,
+            household_code: r.household_code,
+            resident_id: r.resident_id,
+            resident_name: r.resident_name,
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            dtos,
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
 pub async fn create_account(
     State(state): State<AppState>,
     member: ActiveMember,

@@ -31,6 +31,10 @@ pub struct PublicVolcanoDto {
     pub longitude: Option<f64>,
     pub coords_verified: bool,
     pub mode: String,
+    pub latest_level_raw: Option<String>,
+    pub activity_since: Option<String>,
+    pub activity_checked_at: Option<String>,
+    pub activity_valid_until: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -41,6 +45,8 @@ struct PublicReportRow {
     pub title: Option<String>,
     pub level_raw: Option<String>,
     pub recommendation_raw: Option<String>,
+    pub visual_observation: Option<String>,
+    pub seismic_observations: Option<Vec<String>>,
     pub issued_at: Option<OffsetDateTime>,
     pub updated_at: Option<OffsetDateTime>,
     pub received_at: OffsetDateTime,
@@ -66,6 +72,8 @@ pub struct PublicReportDto {
     pub title: Option<String>,
     pub level_raw: Option<String>,
     pub recommendation_raw: Option<String>,
+    pub visual_observation: Option<String>,
+    pub seismic_observations: Option<Vec<String>>,
     pub issued_at: Option<String>,
     pub updated_at: Option<String>,
     pub received_at: String,
@@ -133,10 +141,29 @@ pub async fn list_public_volcanoes(
 ) -> Result<(StatusCode, Json<DataEnvelope<Vec<PublicVolcanoDto>>>), AppError> {
     let rows = sqlx::query_as::<_, PublicVolcanoDto>(
         r#"
-        SELECT id, source_key, name, latitude, longitude, coords_verified, mode
-        FROM public_volcanoes
-        WHERE mode = $1
-        ORDER BY name ASC
+        SELECT v.id, v.source_key, v.name, v.latitude, v.longitude, v.coords_verified, v.mode,
+               COALESCE(CASE v.activity_level
+                   WHEN 1 THEN 'Level I (Normal)' WHEN 2 THEN 'Level II (Waspada)'
+                   WHEN 3 THEN 'Level III (Siaga)' WHEN 4 THEN 'Level IV (Awas)'
+               END, current_report.level_raw) AS latest_level_raw,
+               to_char(v.activity_since, 'YYYY-MM-DD') AS activity_since,
+               CASE WHEN v.activity_level IS NOT NULL AND v.mode = 'live'
+                   THEN to_char(v.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+               END AS activity_checked_at,
+               CASE WHEN v.activity_level IS NOT NULL AND catalogue.classification = 'live'
+                   AND v.received_at >= catalogue.fetched_at
+                   THEN to_char(catalogue.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+               END AS activity_valid_until
+        FROM public_volcanoes v
+        LEFT JOIN upstream_cache catalogue ON catalogue.cache_key = 'magma_sync:live:global' AND v.mode = 'live'
+        LEFT JOIN LATERAL (
+            SELECT r.level_raw FROM report_versions r
+            WHERE r.volcano_id = v.id AND r.mode = v.mode
+              AND NOT ('out_of_order_chronology' = ANY(r.quality_flags))
+            ORDER BY r.version_seq DESC LIMIT 1
+        ) current_report ON TRUE
+        WHERE v.mode = $1
+        ORDER BY v.name ASC
         LIMIT 200
         "#,
     )
@@ -159,7 +186,7 @@ pub async fn list_volcano_reports(
 ) -> Result<(StatusCode, Json<DataEnvelope<Vec<PublicReportDto>>>), AppError> {
     let rows = sqlx::query_as::<_, PublicReportRow>(
         r#"
-        SELECT id, volcano_id, version_seq, title, level_raw, recommendation_raw,
+        SELECT id, volcano_id, version_seq, title, level_raw, recommendation_raw, visual_observation, seismic_observations,
                issued_at, updated_at, received_at, source_url, quality_flags, mode
         FROM report_versions
         WHERE volcano_id = $1 AND mode = $2
@@ -219,6 +246,8 @@ pub async fn list_volcano_reports(
                 title: r.title,
                 level_raw: r.level_raw,
                 recommendation_raw: r.recommendation_raw,
+                visual_observation: r.visual_observation,
+                seismic_observations: r.seismic_observations,
                 issued_at: r.issued_at.map(format_utc),
                 updated_at: r.updated_at.map(format_utc),
                 received_at: format_utc(r.received_at),
@@ -240,6 +269,30 @@ pub async fn list_volcano_reports(
             meta: current_meta(state.magma_mode),
         }),
     ))
+}
+
+pub async fn list_volcano_notices(
+    State(state): State<AppState>,
+    Path(volcano_id): Path<Uuid>,
+) -> Result<Json<DataEnvelope<serde_json::Value>>, AppError> {
+    let mode = state.magma_mode;
+    let items = if mode == MagmaMode::Live {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_build_object('items', COALESCE((
+                SELECT jsonb_agg(notice - 'code') FROM jsonb_array_elements(cache.payload_ref) notice
+                WHERE notice->>'code' = v.source_key
+              ), '[]'::jsonb), 'fetched_at', cache.fetched_at,
+              'is_stale', COALESCE(cache.expires_at <= NOW(), TRUE))
+             FROM public_volcanoes v LEFT JOIN upstream_cache cache ON cache.cache_key = 'volcano_notices:live'
+             WHERE v.id = $1 AND v.mode = 'live'",
+        ).bind(volcano_id).fetch_optional(&state.db).await?
+    } else {
+        None
+    };
+    Ok(Json(DataEnvelope {
+        data: items.unwrap_or_else(|| serde_json::json!({"items": [], "is_stale": true})),
+        meta: current_meta(mode),
+    }))
 }
 
 #[derive(Debug, Serialize)]

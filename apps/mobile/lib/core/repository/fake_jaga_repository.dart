@@ -185,21 +185,6 @@ class FakeJagaRepository implements JagaRepository {
   final Map<String, AdminResult> _adminReceiptCache = <String, AdminResult>{};
   DateTime? _lastServerContactUtc;
 
-  static String _cleanHumanName(String raw, String fallback) {
-    final cleaned = raw
-        .trim()
-        .replaceAll(RegExp(r'_?demo\b', caseSensitive: false), '')
-        .replaceAll(RegExp(r'^synthetic_', caseSensitive: false), '')
-        .replaceAll(RegExp(r'[_-]+'), ' ')
-        .trim();
-    if (cleaned.isEmpty) return fallback;
-    return cleaned
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase())
-        .join(' ');
-  }
-
   /// Test helper to simulate expired/revoked/clock-uncertain offline lease lock.
   void setLeaseStatusForTesting(LeaseStatus status) {
     if (!_session.isAuthenticated) return;
@@ -292,10 +277,67 @@ class FakeJagaRepository implements JagaRepository {
       GuideItemView(
         id: '10000000-0000-4000-8000-000000000201',
         title: 'Panduan Kesiapsiagaan Erupsi',
-        summary: 'Langkah dasar sebelum dan saat hujan abu.',
+        summary:
+            'Tas Siaga 72 jam & daftar barang wajib agar keluarga siap bergerak cepat saat ada arahan evakuasi.',
         body:
-            'Siapkan tas siaga, masker, air minum, dan pantau kanal resmi PVMBG/BPBD.',
-        sourceLabel: 'SIMULASI. Panduan contoh.',
+            'Siapkan satu tas tahan air di tempat yang mudah dijangkau semua anggota keluarga:\n'
+            '• Air minum kemasan minimal 3 liter per orang untuk kebutuhan 3 hari.\n'
+            '• Makanan tahan lama (biskuit, makanan kaleng, susu kotak, makanan bayi/lansia).\n'
+            '• Obat rutin pribadi untuk minimal 7 hari, kotak P3K, dan resep dokter.\n'
+            '• Masker N95/KN95 atau masker medis berlapis serta kacamata pelindung debu.\n'
+            '• Dokumen penting dalam plastik kedap air (KTP, KK, akta, buku tabungan).\n'
+            '• Senter, baterai cadangan, powerbank terisi penuh, peluit, dan uang tunai secukupnya.\n'
+            '• Pakaian ganti hangat, selimut tipis, jas hujan, dan perlengkapan bayi/lansia.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
+        verifiedAtUtc: now,
+        dataMode: DataMode.fixture,
+      ),
+      GuideItemView(
+        id: '10000000-0000-4000-8000-000000000202',
+        title: 'Perlindungan Saat Hujan Abu Vulkanik',
+        summary:
+            'Cara menjaga pernapasan, mata, air bersih, dan atap rumah ketika abu mulai turun.',
+        body:
+            'Abu vulkanik bersifat tajam dan dapat mengiritasi saluran napas maupun mata:\n'
+            '• Kurangi aktivitas di luar rumah. Tutup rapat pintu, jendela, dan celah ventilasi dengan kain basah.\n'
+            '• Pakai masker N95/KN95 dan kacamata pelindung jika terpaksa keluar rumah; jangan pakai lensa kontak.\n'
+            '• Tutup bak penampungan air, sumur terbuka, dan makanan agar tidak tercemar abu.\n'
+            '• Gunakan pakaian lengan panjang dan celana panjang untuk mencegah iritasi kulit.\n'
+            '• Jika berkendara di jalan berabu, nyalakan lampu utama, jaga jarak aman, dan hindari menyalakan wiper kaca dalam kondisi kering agar kaca tidak tergores.\n'
+            '• Bersihkan abu di atap rumah secara berkala jika aman dilakukan agar atap tidak ambruk.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
+        verifiedAtUtc: now,
+        dataMode: DataMode.fixture,
+      ),
+      GuideItemView(
+        id: '10000000-0000-4000-8000-000000000203',
+        title: 'Evakuasi Lansia, Anak & Warga Rentan',
+        summary:
+            'Langkah praktis mendampingi anggota keluarga yang butuh bantuan mobilitas saat berangkat ke posko.',
+        body:
+            'Pastikan rencana evakuasi disepakati bersama sebelum situasi darurat:\n'
+            '• Tentukan satu titik kumpul keluarga yang disepakati bersama dan catat nomor keluarga di luar zona rawan.\n'
+            '• Siapkan alat bantu (kursi roda, tongkat, kacamata, alat bantu dengar) di dekat pintu keluar.\n'
+            '• Jika membutuhkan kendaraan atau pendamping relawan, segera ajukan lewat menu Ajukan Pendampingan di JAGA.\n'
+            '• Pasangkan catatan identitas dan daftar alergi/obat rutin di saku lansia atau anak kecil.\n'
+            '• Matikan kompor, cabut regulator gas, dan matikan saklar listrik utama sebelum meninggalkan rumah.\n'
+            '• Pantau kondisi jalan di menu Kondisi & Laporan Jalan sebelum berangkat dan ikuti arahan petugas.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
+        verifiedAtUtc: now,
+        dataMode: DataMode.fixture,
+      ),
+      GuideItemView(
+        id: '10000000-0000-4000-8000-000000000204',
+        title: 'Kesehatan & Kontak Darurat di Posko',
+        summary:
+            'Hal yang perlu diperhatikan setibanya di posko serta kanal resmi yang wajib dirujuk.',
+        body:
+            'Setelah tiba di titik kumpul atau posko pengungsian:\n'
+            '• Laporkan kedatangan seluruh anggota keluarga ke petugas posko agar tercatat rapi dan tidak terjadi pencarian ganda.\n'
+            '• Segera sampaikan ke petugas bila ada anggota keluarga yang sesak napas, luka, demam, atau kehabisan obat rutin.\n'
+            '• Gunakan air bersih kemasan atau air yang sudah dimasak mendidih untuk minum dan menyiapkan susu.\n'
+            '• Hubungi 112 untuk keadaan gawat darurat jiwa, dan selalu pantau status resmi PVMBG (MAGMA Indonesia) serta BPBD setempat.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
         verifiedAtUtc: now,
         dataMode: DataMode.fixture,
       ),
@@ -436,6 +478,7 @@ class FakeJagaRepository implements JagaRepository {
         username: 'koor_desa',
         role: UserRole.koordinatorDesa,
         areaLabel: 'Desa Tanjungreka (Seluruh RT)',
+        residentName: 'Hendra Wijaya',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -447,6 +490,7 @@ class FakeJagaRepository implements JagaRepository {
         role: UserRole.koordinatorRt,
         areaId: _rt1AreaId,
         areaLabel: 'RT 01, $_fixtureVillage',
+        residentName: 'Rina Kusuma',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -457,6 +501,7 @@ class FakeJagaRepository implements JagaRepository {
         username: 'posko',
         role: UserRole.petugasPosko,
         areaLabel: 'Posko Balai Desa Tanjungreka',
+        residentName: 'Nadia Putri',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -468,6 +513,19 @@ class FakeJagaRepository implements JagaRepository {
         role: UserRole.relawan,
         areaId: _rt2AreaId,
         areaLabel: 'RT 02, $_fixtureVillage',
+        residentName: 'Bagas Pratama',
+        disabled: false,
+        mustChangePassword: false,
+        scopeEpoch: 1,
+      ),
+      const ManagedAccountView(
+        accountId: '10000000-0000-4000-8000-000000000016',
+        membershipId: _rt1VolunteerMembershipId,
+        username: 'relawan_rt1',
+        role: UserRole.relawan,
+        areaId: _rt1AreaId,
+        areaLabel: 'RT 01, $_fixtureVillage',
+        residentName: 'Fikri Ramadhan',
         disabled: false,
         mustChangePassword: false,
         scopeEpoch: 1,
@@ -499,6 +557,8 @@ class FakeJagaRepository implements JagaRepository {
         subjectLabel: 'RT02-HH08',
         status: 'ASSIGNED',
         version: 1,
+        assigneeMembershipId: _relawanMembershipId,
+        assigneeLabel: 'Bagas Pratama',
         assignedToMe: true,
       ),
       TaskView(
@@ -509,6 +569,8 @@ class FakeJagaRepository implements JagaRepository {
         subjectLabel: _fixtureNames[1],
         status: 'ASSIGNED',
         version: 1,
+        assigneeMembershipId: _rt1VolunteerMembershipId,
+        assigneeLabel: 'Fikri Ramadhan',
         assignedToMe: false,
       ),
     ];
@@ -1461,6 +1523,35 @@ class FakeJagaRepository implements JagaRepository {
         );
       });
 
+  @override
+  Future<AppResult<SessionState>> reverifySession() => guardIo(() async {
+    if (simulateOffline) throw AppFailure.offline();
+    if (!_session.isAuthenticated) throw AppFailure.unauthorized();
+    if (_session.leaseStatus == LeaseStatus.revoked) {
+      throw AppFailure.forbidden(code: 'SCOPE_REVERIFICATION_REQUIRED');
+    }
+    _session = SessionState(
+      role: _session.role,
+      dataMode: _session.dataMode,
+      appMode: _session.appMode,
+      accountId: _session.accountId,
+      membershipId: _session.membershipId,
+      communityId: _session.communityId,
+      communityLabel: _session.communityLabel,
+      areaId: _session.areaId,
+      deviceId: _session.deviceId,
+      keyId: _session.keyId,
+      leaseId: _session.leaseId,
+      scopeEpoch: _session.scopeEpoch,
+      mustChangePassword: _session.mustChangePassword,
+      leaseStatus: LeaseStatus.active,
+      leaseExpiresAtUtc: DateTime.now().toUtc().add(const Duration(hours: 72)),
+      capabilities: _session.capabilities,
+    );
+    _emitAll();
+    return _session;
+  });
+
   /// Builds a schema-aligned 18-field JAGA2 body (matching `contracts/events.schema.json`)
   /// and queues it under the current account's isolated outbox.
   EventLocalReceipt _recordFakeEvent({
@@ -1835,22 +1926,37 @@ class FakeJagaRepository implements JagaRepository {
         !_session.capabilities.contains('manage_roster')) {
       return const <VolunteerCandidateView>[];
     }
-    return <VolunteerCandidateView>[
-      if (_session.areaId == null || _session.areaId == _rt1AreaId)
-        const VolunteerCandidateView(
-          membershipId: _rt1VolunteerMembershipId,
-          displayLabel: 'Relawan Lapangan RT 01',
-          areaLabel: 'RT 01, Desa Tanjungreka',
-          areaId: _rt1AreaId,
-        ),
-      if (_session.areaId == null || _session.areaId == _rt2AreaId)
-        const VolunteerCandidateView(
-          membershipId: _relawanMembershipId,
-          displayLabel: 'Relawan Lapangan RT 02',
-          areaLabel: 'RT 02, Desa Tanjungreka',
-          areaId: _rt2AreaId,
-        ),
-    ];
+    return _managedAccounts
+        .where((acc) {
+          if (acc.disabled) return false;
+          if (acc.role != UserRole.relawan &&
+              acc.role != UserRole.petugasPosko) {
+            return false;
+          }
+          if (_session.areaId != null &&
+              acc.areaId != null &&
+              acc.areaId != _session.areaId) {
+            return false;
+          }
+          return true;
+        })
+        .map(
+          (acc) => VolunteerCandidateView(
+            membershipId: acc.membershipId,
+            displayLabel: _accountDisplayLabel(acc),
+            areaLabel: acc.areaLabel ?? _fixtureVillage,
+            areaId: acc.areaId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  String _accountDisplayLabel(ManagedAccountView acc) {
+    final name = acc.residentName?.trim();
+    if (name != null && name.isNotEmpty) {
+      return name;
+    }
+    return acc.username;
   }
 
   @override
@@ -1911,6 +2017,53 @@ class FakeJagaRepository implements JagaRepository {
           result = _handleResolveRequestAdmin(command);
         case 'REVIEW_TASK':
           result = _handleReviewTaskAdmin(command);
+        case 'CREATE_SITE':
+          final label = (command.payload['label'] as String? ?? '').trim();
+          if (label.isEmpty) {
+            throw AppFailure.validation(
+              code: 'INVALID_INPUT',
+              userMessage: 'Nama posko wajib diisi.',
+            );
+          }
+          final kindWire = (command.payload['kind'] as String? ?? 'SHELTER')
+              .toUpperCase();
+          final kind = switch (kindWire) {
+            'ASSEMBLY' => SiteKind.assembly,
+            'HEALTH' => SiteKind.health,
+            'COORDINATION' => SiteKind.coordination,
+            _ => SiteKind.shelter,
+          };
+          final stateWire = (command.payload['state'] as String? ?? 'open')
+              .toLowerCase();
+          final status = switch (stateWire) {
+            'limited' => SiteStatus.limited,
+            'closed' => SiteStatus.closed,
+            'unknown' => SiteStatus.unknown,
+            _ => SiteStatus.open,
+          };
+          final siteId = _uuid.v4();
+          _sites.add(
+            SiteView(
+              id: siteId,
+              name: label,
+              kind: kind,
+              status: status,
+              capacity: (command.payload['capacity'] as num?)?.toInt(),
+              sourceLabel:
+                  (command.payload['source'] as String?) ??
+                  'Pemetaan Koordinator Desa',
+              dataMode: _session.dataMode,
+              latitude: (command.payload['latitude'] as num?)?.toDouble(),
+              longitude: (command.payload['longitude'] as num?)?.toDouble(),
+              coordsVerified: command.payload['coords_verified'] == true,
+              reviewedAtUtc: DateTime.now().toUtc(),
+            ),
+          );
+          result = AdminResult(
+            resourceId: siteId,
+            version: 1,
+            requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+          );
         case 'CREATE_AREA':
           result = _handleCreateAreaAdmin(command);
         case 'CREATE_HOUSEHOLD':
@@ -1919,6 +2072,8 @@ class FakeJagaRepository implements JagaRepository {
           result = _handleDeactivateHouseholdAdmin(command);
         case 'CREATE_RESIDENT':
           result = _handleCreateResidentAdmin(command);
+        case 'MANAGE_ROSTER':
+          result = _handleUpdateResidentProfile(command);
         case 'DEACTIVATE_RESIDENT':
           result = _handleDeactivateResidentAdmin(command);
         case 'CREATE_ACCOUNT':
@@ -1943,6 +2098,82 @@ class FakeJagaRepository implements JagaRepository {
       return result;
     },
   );
+
+  AdminResult _handleUpdateResidentProfile(AdminCommand command) {
+    final p = command.payload;
+    final id = p['resident_id'];
+    final index = _residents.indexWhere((resident) => resident.id == id);
+    if (index < 0) {
+      throw AppFailure.validation(
+        code: 'NOT_FOUND',
+        userMessage: 'Warga tidak ditemukan.',
+      );
+    }
+    final resident = _residents[index];
+    if (_session.role == UserRole.koordinatorRt &&
+        resident.areaId != _session.areaId) {
+      throw AppFailure.forbidden(
+        code: 'OUT_OF_SCOPE',
+        userMessage: 'Warga ini berada di luar wilayah tugas kamu.',
+      );
+    }
+    if (resident.version != command.expectedVersion) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'VERSION_CONFLICT',
+        userMessage: 'Data warga berubah. Buka kembali profil.',
+      );
+    }
+    final name = (p['display_name'] as String).trim();
+    if (name.isEmpty || name.runes.length > 120) {
+      throw AppFailure.validation(
+        code: 'INVALID_INPUT',
+        userMessage: 'Isi nama warga, maksimal 120 karakter.',
+      );
+    }
+    final assessed = p['mark_assessed'] == true;
+    final needs = assessed
+        ? (p['need_codes'] as List<dynamic>).cast<String>()
+        : resident.needCodes;
+    final override = PriorityBand.values
+        .where((band) => band.name == p['priority_override_band'])
+        .firstOrNull;
+    final band =
+        override ??
+        (assessed
+            ? (needs.isEmpty
+                  ? PriorityBand.routine
+                  : PriorityBand.assistancePriority)
+            : resident.priorityBand);
+    _residents[index] = ResidentView(
+      id: resident.id,
+      householdId: resident.householdId,
+      areaId: resident.areaId,
+      areaLabel: resident.areaLabel,
+      displayName: name,
+      priorityBand: band,
+      whereabouts: resident.whereabouts,
+      version: resident.version + 1,
+      ageBand: (p['age_band'] as String?)?.isNotEmpty == true
+          ? p['age_band'] as String
+          : null,
+      needCodes: needs,
+      verifiedSiteId: resident.verifiedSiteId,
+      hasConflict: resident.hasConflict,
+      hasPendingLocalEvent: resident.hasPendingLocalEvent,
+      active: resident.active,
+      assessedSource: assessed
+          ? 'Pendataan koordinator'
+          : resident.assessedSource,
+      assessedAtUtc: assessed ? DateTime.now().toUtc() : resident.assessedAtUtc,
+      hasLinkedAccount: resident.hasLinkedAccount,
+    );
+    return AdminResult(
+      resourceId: resident.id,
+      version: resident.version + 1,
+      requestId: 'req-fixture-${_uuid.v4().substring(0, 8)}',
+    );
+  }
 
   AdminResult _handleAssignTaskAdmin(AdminCommand command) {
     final p = command.payload;
@@ -2091,6 +2322,9 @@ class FakeJagaRepository implements JagaRepository {
     }
 
     final newId = _uuid.v4();
+    final assigneeAccount = _managedAccounts
+        .where((a) => a.membershipId == assigneeId)
+        .firstOrNull;
     _tasks.insert(
       0,
       TaskView(
@@ -2102,6 +2336,10 @@ class FakeJagaRepository implements JagaRepository {
         status: 'ASSIGNED',
         version: 1,
         requestId: requestId?.isNotEmpty == true ? requestId : null,
+        assigneeMembershipId: assigneeId,
+        assigneeLabel: assigneeAccount != null
+            ? _accountDisplayLabel(assigneeAccount)
+            : null,
         assignedToMe: assigneeId == _relawanMembershipId,
       ),
     );
@@ -2188,6 +2426,9 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
     final nextVer = current.version + 1;
+    final assigneeAccount = _managedAccounts
+        .where((a) => a.membershipId == assigneeId)
+        .firstOrNull;
     _tasks[tIdx] = TaskView(
       id: current.id,
       kind: current.kind,
@@ -2197,6 +2438,10 @@ class FakeJagaRepository implements JagaRepository {
       status: current.status,
       version: nextVer,
       requestId: current.requestId,
+      assigneeMembershipId: assigneeId,
+      assigneeLabel: assigneeAccount != null
+          ? _accountDisplayLabel(assigneeAccount)
+          : current.assigneeLabel,
       assignedToMe: assigneeId == _relawanMembershipId,
       hasPendingLocalUpdate: current.hasPendingLocalUpdate,
     );
@@ -2438,6 +2683,8 @@ class FakeJagaRepository implements JagaRepository {
       status: 'REVIEWED',
       version: nextVer,
       requestId: task.requestId,
+      assigneeMembershipId: task.assigneeMembershipId,
+      assigneeLabel: task.assigneeLabel,
       assignedToMe: task.assignedToMe,
       hasPendingLocalUpdate: false,
     );
@@ -4207,20 +4454,31 @@ class FakeJagaRepository implements JagaRepository {
         userMessage: 'Lokasi dan peran penerima serah terima wajib diisi.',
       );
     }
-    if (_session.role != UserRole.koordinatorDesa &&
-        roleClean.toLowerCase().contains('koordinator desa')) {
+    final incomingAcc = command.incomingActorId == null
+        ? null
+        : _managedAccounts
+              .where((a) => a.accountId == command.incomingActorId)
+              .firstOrNull;
+    final targetingDesa =
+        incomingAcc?.role == UserRole.koordinatorDesa ||
+        roleClean.toLowerCase().contains('koordinator desa');
+    if (_session.role != UserRole.koordinatorDesa && targetingDesa) {
       throw AppFailure.forbidden(
-        code: 'ROLE_FORBIDDEN',
+        code: 'FORBIDDEN',
         userMessage:
             'Hanya Koordinator Desa yang dapat menyerahkan wewenang Koordinator Desa.',
       );
     }
     if ((_session.role == UserRole.relawan ||
             _session.role == UserRole.petugasPosko) &&
-        roleClean.toLowerCase().contains('koordinator rt') &&
-        _session.role == UserRole.relawan) {
+        (incomingAcc?.role == UserRole.koordinatorDesa ||
+            (incomingAcc?.role == UserRole.koordinatorRt &&
+                _session.role == UserRole.relawan) ||
+            roleClean.toLowerCase().contains('koordinator desa') ||
+            (roleClean.toLowerCase().contains('koordinator rt') &&
+                _session.role == UserRole.relawan))) {
       throw AppFailure.forbidden(
-        code: 'ROLE_FORBIDDEN',
+        code: 'FORBIDDEN',
         userMessage:
             'Relawan hanya dapat melakukan serah terima ke sesama relawan atau petugas posko.',
       );
@@ -4262,19 +4520,25 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
 
-    final accountMatch = _managedAccounts
+    final outgoingAcc = _managedAccounts
         .where((a) => a.accountId == _session.accountId)
         .firstOrNull;
-    final outgoingRole = switch (_session.role) {
+    final outgoingRoleLabel = switch (_session.role) {
       UserRole.koordinatorDesa => 'Koordinator Desa',
       UserRole.koordinatorRt => 'Koordinator RT',
       UserRole.petugasPosko => 'Petugas Posko',
       UserRole.relawan => 'Relawan Lapangan',
       _ => 'Petugas Jaga',
     };
-    final outgoingLabel = accountMatch != null
-        ? '${_cleanHumanName(accountMatch.username, outgoingRole)} ($outgoingRole)'
-        : outgoingRole;
+    final outgoingLabel = outgoingAcc != null
+        ? '${_accountDisplayLabel(outgoingAcc)} ($outgoingRoleLabel)'
+        : outgoingRoleLabel;
+    final incomingActorLabel =
+        command.incomingActorLabel?.trim().isNotEmpty == true
+        ? command.incomingActorLabel!.trim()
+        : incomingAcc != null
+        ? _accountDisplayLabel(incomingAcc)
+        : null;
     final now = DateTime.now().toUtc();
     final created = HandoverRecordView(
       id: _uuid.v4(),
@@ -4293,6 +4557,9 @@ class FakeJagaRepository implements JagaRepository {
       operationId: command.operationId,
       siteId: command.siteId,
       incomingActorId: command.incomingActorId,
+      incomingActorLabel: incomingActorLabel,
+      targetActorLabel: command.targetActorLabel,
+      targetDeviceLabel: command.targetDeviceLabel,
     );
     _handovers.insert(0, created);
     _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: created);

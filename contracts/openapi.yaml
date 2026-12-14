@@ -32,6 +32,7 @@ paths:
     get:
       security: []
       summary: Guest public volcano catalogue
+      description: Each item may include nullable latest_level_raw, activity_since (YYYY-MM-DD), and activity_checked_at from the official catalogue.
       responses:
         "200":
           $ref: "#/components/responses/SuccessEnvelope"
@@ -39,6 +40,16 @@ paths:
     get:
       security: []
       summary: Public report versions for a volcano
+      description: Reports can include nullable visual_observation and seismic_observations from official VAR.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/volcanoes/{id}/notices:
+    get:
+      security: []
+      summary: Cached official eruption notices and special reports for a volcano
       parameters:
         - $ref: "#/components/parameters/ResourceId"
       responses:
@@ -51,6 +62,25 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/public/geohazard/point:
+    post:
+      security: []
+      summary: One-time check of a user-selected point against official volcanic zones
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties:
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "503":
+          description: Official coverage cannot be checked now
   /api/v1/public/sites:
     get:
       security: []
@@ -467,6 +497,79 @@ paths:
       summary: Create resident (minimal name, age_band, household_id)
       responses:
         "201":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/residents/{id}/profile:
+    post:
+      summary: Update a resident profile within the coordinator's area
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version, display_name, need_codes, mark_assessed]
+              properties:
+                expected_version: { type: integer, minimum: 1 }
+                display_name: { type: string, minLength: 1, maxLength: 120 }
+                age_band: { enum: [INFANT, CHILD, ADULT, ELDERLY, null] }
+                need_codes: { type: array, items: { type: string }, maxItems: 10 }
+                mark_assessed: { type: boolean }
+                priority_override_band: { type: [string, 'null'] }
+                priority_override_reason: { type: [string, 'null'], maxLength: 240 }
+                priority_override_expiry_hours: { type: [integer, 'null'], minimum: 1, maximum: 720 }
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+        "409":
+          description: Resident version changed before saving
+  /api/v1/family-roster-requests:
+    get:
+      summary: List a household's submitted corrections in its current mode
+      parameters:
+        - { in: query, name: mode, required: true, schema: { enum: [operational, drill] } }
+        - { in: query, name: household_id, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+    post:
+      summary: Submit a correction or a new household member for coordinator review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, mode, proposed_name]
+              properties:
+                id: { type: string, format: uuid }
+                mode: { enum: [operational, drill] }
+                proposed_name: { type: string, minLength: 2, maxLength: 120 }
+                resident_id: { type: [string, 'null'], format: uuid }
+                age_band: { enum: [INFANT, CHILD, ADULT, ELDERLY, null] }
+                reason: { type: [string, 'null'], maxLength: 240 }
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/family-roster-requests/{id}/review:
+    post:
+      summary: Accept or reject a submitted correction within the coordinator's area
+      description: Accepting a drill request updates only the request status. Accepting in operational mode updates the resident registry atomically.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, accept]
+              properties:
+                mode: { enum: [operational, drill] }
+                accept: { type: boolean }
+      responses:
+        "200":
           $ref: "#/components/responses/SuccessEnvelope"
   /api/v1/residents/{id}/needs:
     get:
@@ -1419,6 +1522,31 @@ paths:
           $ref: "#/components/responses/ErrorEnvelope"
         "422":
           $ref: "#/components/responses/ErrorEnvelope"
+  /api/v1/road-reports/{id}/corroborate:
+    post:
+      summary: Record one community member's independent observation
+      description: Retries by the same account are idempotent. The reporter cannot corroborate their own observation. This does not publish a route restriction.
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { enum: [operational, drill] }
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
+  /api/v1/road-reports/{id}/photo:
+    get:
+      summary: Read sanitized JPEG evidence as photo_base64 with community access
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+        - { in: query, name: mode, schema: { enum: [operational, drill] } }
+      responses:
+        "200":
+          $ref: "#/components/responses/SuccessEnvelope"
   /api/v1/road-reports/{id}/verify:
     post:
       summary: Verify or reject a road report with CAS version and routing revision
@@ -2426,6 +2554,20 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RoadSegmentDto"
+        observations:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [report_id, segment_id, category, state, observed_at, corroboration_count, has_photo]
+            properties:
+              report_id: { type: string, format: uuid }
+              segment_id: { type: string, format: uuid }
+              category: { enum: [CLOSED, PARTIAL, HAZARD, OTHER] }
+              state: { enum: [PENDING, VERIFIED] }
+              observed_at: { type: string, format: date-time }
+              corroboration_count: { type: integer, minimum: 0 }
+              has_photo: { type: boolean }
     RouteCalculateRequest:
       type: object
       required:
@@ -2534,6 +2676,10 @@ components:
       type: object
       required: [graph_version, segment_id, category, observed_at]
       properties:
+        photo_base64:
+          type: [string, 'null']
+          maxLength: 204800
+          description: Base64 JPEG (up to 150 KiB decoded). Server re-encodes pixels before storage and removes metadata.
         mode:
           type: [string, "null"]
           enum: [operational, drill, null]

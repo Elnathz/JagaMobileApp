@@ -288,9 +288,10 @@ class ScopedSyncCache {
   Future<SecretKey> _loadKey(
     SessionState session, {
     required bool create,
+    String purpose = 'scoped-projections',
   }) async {
     final keyName =
-        'jaga.scoped-projections.aes256.v1.'
+        'jaga.$purpose.aes256.v1.'
         '${session.dataMode.wireName}.${session.accountId}';
     try {
       final encoded = await _secrets.read(keyName);
@@ -307,4 +308,55 @@ class ScopedSyncCache {
     }
     throw AppFailure.storageFailure();
   }
+
+  Future<String> sealRoadPhoto(
+    SessionState session,
+    String draftId,
+    String photo,
+  ) async {
+    final box = await _cipher.encrypt(
+      utf8.encode(photo),
+      secretKey: await _loadKey(session, create: true, purpose: 'road-photos'),
+      aad: _roadPhotoContext(session, draftId),
+    );
+    return base64Encode(box.concatenation());
+  }
+
+  Future<String> openRoadPhoto(
+    SessionState session,
+    String draftId,
+    String value,
+  ) async {
+    try {
+      final bytes = await _cipher.decrypt(
+        SecretBox.fromConcatenation(
+          base64Decode(value),
+          nonceLength: _cipher.nonceLength,
+          macLength: _cipher.macAlgorithm.macLength,
+        ),
+        secretKey: await _loadKey(
+          session,
+          create: false,
+          purpose: 'road-photos',
+        ),
+        aad: _roadPhotoContext(session, draftId),
+      );
+      return utf8.decode(bytes);
+    } catch (_) {
+      throw AppFailure.storageFailure(
+        userMessage: 'Foto yang tersimpan belum bisa dibuka.',
+      );
+    }
+  }
+
+  List<int> _roadPhotoContext(SessionState session, String draftId) =>
+      utf8.encode(
+        jsonEncode([
+          session.accountId,
+          session.communityId,
+          session.dataMode.wireName,
+          session.appMode.wireName,
+          draftId,
+        ]),
+      );
 }

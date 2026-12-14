@@ -1199,6 +1199,220 @@ pub async fn create_resident(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateResidentProfile {
+    expected_version: i64,
+    mode: Option<String>,
+    display_name: String,
+    age_band: Option<String>,
+    need_codes: Vec<String>,
+    mark_assessed: bool,
+    priority_override_band: Option<String>,
+    priority_override_reason: Option<String>,
+    priority_override_expiry_hours: Option<i64>,
+}
+
+pub async fn update_resident_profile(
+    State(state): State<AppState>,
+    member: ActiveMember,
+    Path(resident_id): Path<Uuid>,
+    Json(req): Json<UpdateResidentProfile>,
+) -> Result<(StatusCode, Json<ApiEnvelope<serde_json::Value>>), AppError> {
+    member.require_coordinator()?;
+    if req
+        .mode
+        .as_deref()
+        .is_some_and(|mode| mode != "operational")
+    {
+        return Err(AppError::Forbidden(
+            "FORBIDDEN",
+            "Akhiri latihan sebelum mengubah data warga.".into(),
+        ));
+    }
+    let name = req.display_name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err(AppError::InvalidInput(
+            "Isi nama warga, maksimal 120 karakter.".into(),
+        ));
+    }
+    if req
+        .age_band
+        .as_deref()
+        .is_some_and(|age| !matches!(age, "INFANT" | "CHILD" | "ADULT" | "ELDERLY"))
+    {
+        return Err(AppError::InvalidInput(
+            "Pilih kelompok usia yang tersedia.".into(),
+        ));
+    }
+    if req.need_codes.len() > 10
+        || req.need_codes.iter().any(|code| {
+            !matches!(
+                code.as_str(),
+                "mobility_support"
+                    | "assistive_device"
+                    | "escort"
+                    | "transport"
+                    | "medication_continuity"
+                    | "health_worker_support"
+                    | "communication_access"
+                    | "unaccompanied_child"
+                    | "pregnancy_support"
+                    | "other_functional"
+            )
+        })
+    {
+        return Err(AppError::InvalidInput(
+            "Periksa pilihan kebutuhan pendampingan.".into(),
+        ));
+    }
+    let priority_override = match req.priority_override_band.as_deref() {
+        Some(band) => {
+            let reason = req
+                .priority_override_reason
+                .as_deref()
+                .unwrap_or_default()
+                .trim();
+            let hours = req.priority_override_expiry_hours.unwrap_or_default();
+            if !matches!(
+                band,
+                "URGENT_REVIEW" | "ASSISTANCE_PRIORITY" | "FOLLOW_UP" | "ROUTINE" | "UNASSESSED"
+            ) || reason.is_empty()
+                || reason.chars().count() > 240
+                || !(1..=720).contains(&hours)
+            {
+                return Err(AppError::InvalidInput(
+                    "Periksa alasan dan masa berlaku perubahan prioritas.".into(),
+                ));
+            }
+            Some((
+                band,
+                reason,
+                OffsetDateTime::now_utc() + Duration::hours(hours),
+            ))
+        }
+        None => None,
+    };
+
+    let mut tx = state.db.begin().await?;
+    let (area_id, version): (Uuid, i64) = sqlx::query_as(
+        "SELECT h.area_id, r.version FROM residents r JOIN households h ON h.id = r.household_id
+         WHERE r.id = $1 AND r.community_id = $2 AND r.active AND h.active FOR UPDATE OF r",
+    )
+    .bind(resident_id)
+    .bind(member.community_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if !member.can_manage_area(Some(area_id)) {
+        return Err(AppError::Forbidden(
+            "OUT_OF_SCOPE",
+            "Warga ini berada di luar wilayah tugas kamu.".into(),
+        ));
+    }
+    if version != req.expected_version {
+        return Err(AppError::Conflict(
+            "VERSION_CONFLICT",
+            "Data warga baru saja berubah. Buka kembali profil untuk memeriksa data terbaru."
+                .into(),
+        ));
+    }
+    let next_version: i64 = sqlx::query_scalar(
+        "UPDATE residents SET display_name = $1, age_band = $2, updated_at = NOW(), version = version + 1,
+           assessed_at = CASE WHEN $3 THEN NOW() ELSE assessed_at END,
+           assessed_source = CASE WHEN $3 THEN 'coordinator_review' ELSE assessed_source END
+         WHERE id = $4 AND community_id = $5 RETURNING version",
+    ).bind(name).bind(&req.age_band).bind(req.mark_assessed).bind(resident_id).bind(member.community_id)
+        .fetch_one(&mut *tx).await?;
+
+    if req.mark_assessed {
+        sqlx::query(
+            "UPDATE resident_needs SET state = 'resolved', reviewed_by = $1, reviewed_at = NOW(), version = version + 1
+             WHERE community_id = $2 AND resident_id = $3 AND state <> 'resolved' AND NOT (need_code = ANY($4))",
+        ).bind(member.account_id).bind(member.community_id).bind(resident_id).bind(&req.need_codes)
+            .execute(&mut *tx).await?;
+        for code in &req.need_codes {
+            sqlx::query(
+                "INSERT INTO resident_needs (id, community_id, resident_id, need_code, state, source_method, observed_at, reviewed_by, reviewed_at)
+                 VALUES ($1, $2, $3, $4, 'verified', 'staff_verified', NOW(), $5, NOW())
+                 ON CONFLICT (resident_id, need_code) WHERE state IN ('reported', 'verified', 'unknown')
+                 DO UPDATE SET state = 'verified', reviewed_by = EXCLUDED.reviewed_by,
+                      reviewed_at = NOW(), version = resident_needs.version + 1",
+            ).bind(Uuid::new_v4()).bind(member.community_id).bind(resident_id).bind(code).bind(member.account_id)
+                .execute(&mut *tx).await?;
+        }
+        let active_needs = req
+            .need_codes
+            .iter()
+            .map(|code| (code.clone(), "verified".to_string()))
+            .collect::<Vec<_>>();
+        let (band, reasons) = compute_deterministic_priority(true, &active_needs);
+        let rule_set_id = ensure_default_rule_set_tx(&mut tx, member.community_id).await?;
+        let changed = sqlx::query(
+            "UPDATE priority_assessments SET superseded_at = NOW() WHERE resident_id = $1 AND superseded_at IS NULL
+             AND NOT (is_override AND override_expires_at > NOW())",
+        ).bind(resident_id).execute(&mut *tx).await?;
+        if changed.rows_affected() == 0 {
+            sqlx::query("UPDATE priority_assessments SET computed_band = $1 WHERE resident_id = $2 AND superseded_at IS NULL AND is_override")
+                .bind(band).bind(resident_id).execute(&mut *tx).await?;
+        }
+        sqlx::query(
+            "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, reason_codes, computed_band, assessor_id, source)
+             VALUES ($1, $2, $3, $4, $5, $6, $5, $7, 'coordinator_review')
+             ON CONFLICT (resident_id) WHERE superseded_at IS NULL DO NOTHING",
+        ).bind(Uuid::new_v4()).bind(member.community_id).bind(resident_id).bind(rule_set_id)
+            .bind(band).bind(reasons).bind(member.account_id).execute(&mut *tx).await?;
+    }
+    if let Some((band, reason, expires)) = priority_override {
+        let computed_band: Option<String> = sqlx::query_scalar(
+            "SELECT computed_band FROM priority_assessments WHERE resident_id = $1 AND superseded_at IS NULL",
+        ).bind(resident_id).fetch_optional(&mut *tx).await?;
+        let computed_band = computed_band.as_deref().unwrap_or("UNASSESSED");
+        let rule_set_id = ensure_default_rule_set_tx(&mut tx, member.community_id).await?;
+        sqlx::query("UPDATE priority_assessments SET superseded_at = NOW() WHERE resident_id = $1 AND superseded_at IS NULL")
+            .bind(resident_id).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO priority_assessments (id, community_id, resident_id, rule_set_id, band, computed_band,
+                is_override, override_reason, override_expires_at, assessor_id, source)
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, $9, 'coordinator_override')",
+        ).bind(Uuid::new_v4()).bind(member.community_id).bind(resident_id).bind(rule_set_id)
+            .bind(band).bind(computed_band).bind(reason).bind(expires).bind(member.account_id)
+            .execute(&mut *tx).await?;
+    }
+    sqlx::query(
+        "INSERT INTO audit_records (id, community_id, actor_id, action, entity_kind, entity_id, outcome)
+         VALUES ($1, $2, $3, 'resident.profile_update', 'resident', $4, 'updated')",
+    ).bind(Uuid::new_v4()).bind(member.community_id).bind(member.account_id).bind(resident_id).execute(&mut *tx).await?;
+    let seq = append_community_change_tx(
+        &mut tx,
+        ChangeLogEntry {
+            community_id: member.community_id,
+            mode: "operational",
+            entity_kind: "resident",
+            entity_id: resident_id,
+            op: "upsert",
+            entity_version: Some(next_version),
+            scope_area_id: Some(area_id),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    state.notify_invalidate(
+        member.community_id,
+        "operational",
+        seq,
+        "resident",
+        Some(area_id),
+    );
+    Ok((
+        StatusCode::OK,
+        Json(wrap_response(
+            serde_json::json!({"id": resident_id, "version": next_version}),
+            state.magma_mode,
+            Some(member.scope_epoch),
+        )),
+    ))
+}
+
 pub async fn get_resident_needs(
     State(state): State<AppState>,
     member: ActiveMember,

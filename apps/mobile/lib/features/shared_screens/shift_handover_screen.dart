@@ -48,6 +48,16 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
     super.dispose();
   }
 
+  String _roleCeilingHint(UserRole role) => switch (role) {
+    UserRole.koordinatorDesa =>
+      'Sebagai Koordinator Desa, Anda dapat menyerahkan jaga ke koordinator atau petugas aktif lain, serta mencatat pencabutan akses perangkat warga/petugas di komunitas.',
+    UserRole.koordinatorRt =>
+      'Sebagai Koordinator RT, Anda hanya dapat menyerahkan jaga kepada petugas RT yang sama atau relawan dalam cakupan RT. Akses Koordinator Desa tidak dapat dialihkan dari akun RT.',
+    UserRole.petugasPosko || UserRole.relawan =>
+      'Sebagai relawan atau petugas posko, Anda hanya dapat menyerahkan jaga kepada sesama relawan/petugas posko dan melaporkan perangkat milik Anda sendiri.',
+    _ => '',
+  };
+
   List<String> _allowedIncomingRoles(UserRole currentRole) => switch (currentRole) {
     UserRole.relawan => const <String>['Relawan Pengganti', 'Petugas Posko'],
     UserRole.petugasPosko => const <String>[
@@ -237,9 +247,16 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
     final created = await controller.createHandover(
       kind: _kind,
       incomingRoleLabel: incomingLabel,
+      incomingActorId: chosenRecipient?.id,
+      incomingActorLabel: chosenRecipient?.label,
+      targetActorId: _kind == HandoverKind.lostDevice
+          ? (_selectedLostDeviceOwnerId ?? controller.session.accountId)
+          : null,
+      targetActorLabel: _kind == HandoverKind.lostDevice
+          ? lostOwnerLabel
+          : null,
       siteOrAreaLabel: _siteCtrl.text,
       note: effectiveNote,
-      incomingActorId: chosenRecipient?.id,
       siteId: fallbackSiteId,
     );
     if (!mounted) return;
@@ -344,7 +361,7 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                   ),
                   child: JagaStatusDot(
                     label:
-                        'Layanan serah terima server belum tersedia pada mode live ini.',
+                        'Serah terima belum bisa dibuka. Coba lagi saat terhubung.',
                     color: c.warningText,
                   ),
                 ),
@@ -397,6 +414,12 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Buat Catatan Serah Terima', style: tt.titleMedium),
+                      const SizedBox(height: 6),
+                      Text(
+                        _roleCeilingHint(controller.session.role),
+                        key: const ValueKey('handover-role-ceiling-hint'),
+                        style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                      ),
                       const SizedBox(height: 8),
                       Container(
                         width: double.infinity,
@@ -414,7 +437,11 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                               style: tt.labelMedium,
                             ),
                             const SizedBox(height: 2),
-                            Text(outgoingDisplay, style: tt.bodyMedium),
+                            Text(
+                              outgoingDisplay,
+                              key: const ValueKey('handover-outgoing-actor'),
+                              style: tt.bodyMedium,
+                            ),
                           ],
                         ),
                       ),
@@ -431,6 +458,27 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                               onSelected: (_) => setState(() => _kind = item),
                             ),
                         ],
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _kind == HandoverKind.lostDevice
+                              ? c.dangerTint
+                              : c.neutralTint,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          _kind == HandoverKind.lostDevice
+                              ? 'Fungsi perangkat hilang atau cabut akses: mencatat orang dan perangkat yang aksesnya perlu dicabut agar sesi lama diblokir dan tugas yang belum selesai diteruskan ke pengganti.'
+                              : 'Fungsi pergantian jaga: memindahkan tanggung jawab pemantauan dari petugas yang selesai shift ke petugas pengganti tanpa membagikan kata sandi.',
+                          style: tt.bodySmall?.copyWith(
+                            color: _kind == HandoverKind.lostDevice
+                                ? c.dangerText
+                                : c.textPrimary,
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
@@ -685,10 +733,22 @@ class _ShiftHandoverScreenState extends State<ShiftHandoverScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Diganti: ${_resolveActorText(controller, accountId: item.outgoingAccountId, fallback: item.outgoingActorLabel)}\n'
-                          'Pengganti: ${_resolveActorText(controller, accountId: item.incomingActorId, fallback: item.incomingRoleLabel)}',
+                          'Diganti: ${_resolveActorText(controller, accountId: item.outgoingAccountId, fallback: item.outgoingActorLabel)}',
                           style: tt.bodyMedium,
                         ),
+                        Text(
+                          'Pengganti: ${item.incomingActorLabel ?? controller.accountNameForId(item.incomingActorId) ?? item.incomingRoleLabel}',
+                          style: tt.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (item.targetActorLabel != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Perangkat / akses dicabut: ${item.targetActorLabel}',
+                            style: tt.bodySmall?.copyWith(color: c.dangerText),
+                          ),
+                        ],
                         const SizedBox(height: 4),
                         Text(
                           'Pending perangkat ${item.outgoingPendingCount} · Belum selesai ${item.unresolvedCaseCount}',

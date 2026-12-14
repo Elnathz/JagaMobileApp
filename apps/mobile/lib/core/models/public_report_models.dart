@@ -7,6 +7,12 @@ import 'session_models.dart';
 /// fixture data and is never produced by the HTTP path.
 enum FreshnessState { live, cached, fresh, stale, partial, unavailable }
 
+typedef VolcanoNotices = ({
+  List<({bool eruption, String text, String? date, Uri? url})> items,
+  DateTime? fetchedAtUtc,
+  bool isStale,
+});
+
 class VolcanoView {
   const VolcanoView({
     required this.id,
@@ -17,6 +23,9 @@ class VolcanoView {
     this.latitude,
     this.longitude,
     this.latestLevelRaw,
+    this.activitySinceUtc,
+    this.activityCheckedAtUtc,
+    this.activityValidUntilUtc,
     this.distanceKm,
   });
 
@@ -28,6 +37,9 @@ class VolcanoView {
   final double? latitude;
   final double? longitude;
   final String? latestLevelRaw;
+  final DateTime? activitySinceUtc;
+  final DateTime? activityCheckedAtUtc;
+  final DateTime? activityValidUntilUtc;
 
   /// Optional straight-line geographic distance (never a safety radius).
   final double? distanceKm;
@@ -47,6 +59,8 @@ class ReportVersionView {
     this.title,
     this.levelRaw,
     this.recommendationRaw,
+    this.visualObservation,
+    this.seismicObservations = const [],
     this.issuedAtUtc,
     this.updatedAtUtc,
     this.fetchedAtUtc,
@@ -67,6 +81,8 @@ class ReportVersionView {
   final String? title;
   final String? levelRaw;
   final String? recommendationRaw;
+  final String? visualObservation;
+  final List<String> seismicObservations;
   final DateTime? issuedAtUtc;
   final DateTime? updatedAtUtc;
   final DateTime? fetchedAtUtc;

@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -38,7 +39,7 @@ class QrRelayScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Estafet QR Offline')),
+      appBar: AppBar(title: const Text('Kirim catatan lewat QR')),
       body: QrRelayPanel(
         controller: controller,
         initialTab: initialTab,
@@ -214,6 +215,41 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
     });
   }
 
+  Future<void> _scanQrImage() async {
+    if (!widget.controller.canImportQr) return;
+    final scanner = MobileScannerController(autoStart: false);
+    try {
+      final file = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (!mounted || file == null) return;
+      final capture = await scanner.analyzeImage(
+        file.path,
+        formats: const [BarcodeFormat.qrCode],
+      );
+      final value = capture?.barcodes
+          .map((barcode) => barcode.rawValue)
+          .nonNulls
+          .firstOrNull;
+      if (!mounted) return;
+      if (value == null) {
+        setState(
+          () => _errorMessage =
+              'Gambar ini tidak memuat kode QR yang bisa dibaca.',
+        );
+        return;
+      }
+      await _inspectEnvelope(value);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'Gambar belum bisa dibuka. Coba pilih gambar lain.',
+        );
+      }
+    } finally {
+      await scanner.dispose();
+    }
+  }
+
   Future<void> _importPreview(QrPreview preview) async {
     final receipt = await widget.controller.importRelayedQr(preview);
     if (!mounted) return;
@@ -224,7 +260,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
         _manualInputCtrl.clear();
         _feedbackMessage = receipt.wasDuplicate
             ? 'Catatan ini sudah tersimpan di perangkat Anda.'
-            : 'Catatan estafet tersimpan di perangkat, menunggu dikirim ke server.';
+            : 'Catatan tersimpan di HP. Kirim saat tersambung kembali.';
       } else {
         _errorMessage =
             widget.controller.lastError ??
@@ -264,7 +300,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
                 const SizedBox(height: 10),
               ],
               if (widget.showHeaderTitle) ...[
-                Text('Estafet QR Offline', style: tt.headlineMedium),
+                Text('Kirim catatan lewat QR', style: tt.headlineMedium),
                 const SizedBox(height: 4),
               ],
               Text(
@@ -367,7 +403,9 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
           color: c.warningText,
         ),
       ),
-      if (_exportedEnvelope != null && _exportedReceipt != null) ...[
+      if (controller.canExportQr &&
+          _exportedEnvelope != null &&
+          _exportedReceipt != null) ...[
         const SizedBox(height: 14),
         JagaSectionCard(
           key: const ValueKey('qr-export-card'),
@@ -500,7 +538,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
       ],
       const SizedBox(height: 14),
       Text(
-        'Catatan Siap Diestafet (${exportables.length})',
+        'Catatan yang bisa dibawa (${exportables.length})',
         style: tt.titleMedium,
       ),
       const SizedBox(height: 6),
@@ -513,7 +551,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
         JagaSectionCard(
           key: const ValueKey('qr-export-disabled-card'),
           child: Text(
-            'Ekspor QR dinonaktifkan saat akses privat terkunci atau peran tidak berwenang.',
+            'Akun ini belum bisa menampilkan kode QR catatan.',
             style: tt.bodyMedium,
           ),
         )
@@ -613,7 +651,7 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Izin & Pemindaian Kamera', style: tt.titleMedium),
+            Text('Pindai kode dari petugas lain', style: tt.titleMedium),
             const SizedBox(height: 6),
             Text(
               'Kamera dipakai hanya untuk memindai kode QR estafet dari petugas lain. Tidak ada foto atau video yang disimpan.',
@@ -662,6 +700,18 @@ class _QrRelayPanelState extends State<QrRelayPanel> {
                   label: const Text('Buka pemindai kamera'),
                 ),
               ),
+            if (controller.isDrillMode || controller.isFixtureMode) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const ValueKey('qr-pick-training-image-button'),
+                  onPressed: _scanQrImage,
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('Pilih gambar QR latihan'),
+                ),
+              ),
+            ],
           ],
         ),
       ),

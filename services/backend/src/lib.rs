@@ -22,7 +22,8 @@ use tower_http::{
 use crate::{
     api::{
         accounts::{
-            create_account, disable_account, issue_grant, reset_account_password, revoke_grant,
+            create_account, disable_account, issue_grant, list_accounts, reset_account_password,
+            revoke_grant,
         },
         assistance::{
             create_task, list_help_requests, list_tasks, resolve_help_request, review_task,
@@ -51,13 +52,14 @@ use crate::{
         },
         reporting::{commit_csv_import, export_aggregate_report, preview_csv_import},
         road_reports::{
-            create_road_report, endorse_road_report, list_community_road_reports,
-            list_road_reports, verify_road_report,
+            corroborate_road_report, create_road_report, endorse_road_report,
+            get_road_report_photo, list_community_road_reports, list_road_reports,
+            verify_road_report,
         },
         roster::{
             create_area, create_household, create_resident, get_resident_needs,
             get_resident_priority, list_areas, list_households, list_residents,
-            override_resident_priority, upsert_resident_need,
+            override_resident_priority, update_resident_profile, upsert_resident_need,
         },
         routing::{calculate_public_route, get_public_roads},
         sites::{create_site, get_site_occupancy, list_public_sites, list_sites, patch_site},
@@ -75,6 +77,15 @@ const MAX_ROAD_REPORT_BODY_BYTES: usize = 1_500_000;
 
 pub fn build_router(state: AppState) -> Router {
     let admin_auth_routes = Router::new()
+        .route(
+            "/api/v1/family-roster-requests/{id}/review",
+            post(api::family_corrections::review_family_request),
+        )
+        .route(
+            "/api/v1/family-roster-requests",
+            get(api::family_corrections::list_family_requests)
+                .post(api::family_corrections::create_family_request),
+        )
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/refresh", post(refresh_session))
@@ -82,7 +93,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/devices/provision", post(provision_device))
         .route("/api/v1/devices/trust", get(get_device_trust))
         .route("/api/v1/devices/{id}/revoke", post(revoke_device))
-        .route("/api/v1/accounts", post(create_account))
+        .route("/api/v1/accounts", get(list_accounts).post(create_account))
         .route("/api/v1/accounts/{id}/reset", post(reset_account_password))
         .route("/api/v1/accounts/{id}/disable", post(disable_account))
         .route("/api/v1/grants", post(issue_grant))
@@ -120,6 +131,10 @@ pub fn build_router(state: AppState) -> Router {
             get(get_resident_needs).post(upsert_resident_need),
         )
         .route(
+            "/api/v1/residents/{id}/profile",
+            post(update_resident_profile),
+        )
+        .route(
             "/api/v1/residents/{id}/priority",
             get(get_resident_priority),
         )
@@ -136,6 +151,14 @@ pub fn build_router(state: AppState) -> Router {
             post(endorse_road_report),
         )
         .route("/api/v1/road-reports/{id}/verify", post(verify_road_report))
+        .route(
+            "/api/v1/road-reports/{id}/corroborate",
+            post(corroborate_road_report),
+        )
+        .route(
+            "/api/v1/road-reports/{id}/photo",
+            get(get_road_report_photo),
+        )
         .route("/api/v1/sites", get(list_sites).post(create_site))
         .route("/api/v1/sites/{id}", patch(patch_site))
         .route("/api/v1/sites/{id}/occupancy", get(get_site_occupancy))
@@ -240,8 +263,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/public/sites", get(list_public_sites))
         .route("/api/v1/public/guides", get(list_public_guides))
         .route(
+            "/api/v1/public/volcanoes/{id}/notices",
+            get(api::public::list_volcano_notices),
+        )
+        .route(
             "/api/v1/public/geohazard/map-layer/wms",
             get(proxy_geohazard_wms),
+        )
+        .route(
+            "/api/v1/public/geohazard/point",
+            post(api::wms::check_volcanic_hazard_point),
         )
         .merge(admin_auth_routes)
         .merge(csv_import_routes)

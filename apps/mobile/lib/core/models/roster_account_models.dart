@@ -92,3 +92,55 @@ class ManagedAccountView {
   final String? residentName;
   final List<StaffGrantView> activeGrants;
 }
+
+/// Converts a backend account username into a clean human-readable Indonesian
+/// name without ever surfacing raw `_demo` or snake_case tokens in the UI.
+String humanizeStaffUsername(String username) {
+  final norm = username.trim().toLowerCase();
+  const known = <String, String>{
+    'koordinator_demo': 'Hendra Wijaya',
+    'koor_desa': 'Hendra Wijaya',
+    'rt01_first_login_demo': 'Rina Kusuma',
+    'koor_rt': 'Rina Kusuma',
+    'relawan_demo': 'Bagas Pratama',
+    'relawan': 'Bagas Pratama',
+    'relawan_rt1': 'Fikri Ramadhan',
+    'posko': 'Nadia Putri',
+    'warga_demo': 'Bayu Pratama',
+    'warga': 'Teguh Santoso',
+  };
+  if (known.containsKey(norm)) return known[norm]!;
+  final cleaned = norm
+      .replaceAll(RegExp(r'(_demo|_test|_fixture|_simulasi)+$'), '')
+      .replaceAll(RegExp(r'[_.-]+'), ' ')
+      .trim();
+  if (cleaned.isEmpty) return 'Petugas Terdaftar';
+  return cleaned
+      .split(RegExp(r'\s+'))
+      .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+      .join(' ');
+}
+
+class FamilyNameChangeRequest {
+  const FamilyNameChangeRequest({
+    required this.id,
+    this.residentId,
+    this.currentName,
+    required this.proposedName,
+    this.ageBand,
+    this.reason,
+    required this.submittedAtUtc,
+    required this.isAddNew,
+    this.status = 'PENDING',
+  });
+
+  final String id;
+  final String? residentId;
+  final String? currentName;
+  final String proposedName;
+  final String? ageBand;
+  final String? reason;
+  final DateTime submittedAtUtc;
+  final bool isAddNew;
+  final String status;
+}

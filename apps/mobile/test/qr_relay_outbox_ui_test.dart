@@ -180,7 +180,7 @@ void main() {
 
         expect(find.byKey(const ValueKey('qr-export-card')), findsOneWidget);
         expect(find.byType(QrImageView), findsOneWidget);
-        expect(find.textContaining('Belum dikirim ke server'), findsOneWidget);
+        expect(find.text('Belum diterima JAGA'), findsOneWidget);
         // Export must keep item pending in outbox.
         expect(controller.exportableOutboxReceipts, hasLength(1));
 
@@ -240,6 +240,12 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+
+        // A saved training image must be selectable without opening a camera.
+        expect(
+          find.byKey(const ValueKey('qr-pick-training-image-button')),
+          findsOneWidget,
+        );
 
         // Malformed envelope produces danger error cleanly.
         await tester.enterText(

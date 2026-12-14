@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import '../errors/app_failure.dart';
 import '../maps/routing_api.dart';
 import '../models/models.dart';
@@ -37,6 +40,7 @@ class RoadReportsApi {
       sourceRef: snap.sourceRef,
       mode: snap.mode,
       dataMode: snap.dataMode,
+      observations: snap.observations,
       destinations: snap.destinations
           .map(
             (d) => RoadDestinationView(
@@ -189,6 +193,52 @@ class RoadReportsApi {
         .toList(growable: false);
   }
 
+  Future<void> corroborate({
+    required String reportId,
+    required AppMode mode,
+    required String accessToken,
+    required DataMode expectedDataMode,
+    required int expectedScopeEpoch,
+  }) async {
+    final envelope = await _client.post(
+      '/api/v1/road-reports/$reportId/corroborate',
+      body: {'mode': mode.wireName},
+      accessToken: accessToken,
+    );
+    WireJson.assertEnvelopeScope(
+      envelope,
+      expectedDataMode: expectedDataMode,
+      expectedScopeEpoch: expectedScopeEpoch,
+    );
+  }
+
+  Future<Uint8List> fetchObservationPhoto({
+    required String reportId,
+    required AppMode mode,
+    required String accessToken,
+    required DataMode expectedDataMode,
+    required int? expectedScopeEpoch,
+  }) async {
+    final envelope = await _client.get(
+      '/api/v1/road-reports/$reportId/photo',
+      query: {'mode': mode.wireName},
+      accessToken: accessToken,
+    );
+    WireJson.assertEnvelopeScope(
+      envelope,
+      expectedDataMode: expectedDataMode,
+      expectedScopeEpoch: expectedScopeEpoch,
+    );
+    final data = WireJson.asMap(envelope.data, requestId: envelope.requestId);
+    return base64Decode(
+      WireJson.requiredString(
+        data,
+        'photo_base64',
+        requestId: envelope.requestId,
+      ),
+    );
+  }
+
   Future<List<RoadReportView>> fetchCommunityRoadReports({
     required AppMode mode,
     required String accessToken,
@@ -245,6 +295,7 @@ class RoadReportsApi {
         if (command.profile != null) 'profile': command.profile!.wireName,
         'observed_at': command.observedAtUtc.toUtc().toIso8601String(),
         if (trimmedNote != null && trimmedNote.isNotEmpty) 'note': trimmedNote,
+        if (command.photoBase64 != null) 'photo_base64': command.photoBase64,
         if (trimmedPhoto != null && trimmedPhoto.isNotEmpty)
           'photo_data_url': trimmedPhoto,
       },

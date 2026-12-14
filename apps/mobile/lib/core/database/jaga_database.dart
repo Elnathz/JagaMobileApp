@@ -38,7 +38,7 @@ class JagaDatabase extends _$JagaDatabase {
     : super(executor ?? _openDefaultConnection());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -64,6 +64,22 @@ class JagaDatabase extends _$JagaDatabase {
       if (from < 5) {
         await m.createTable(publicRoadGraphs);
         await m.createTable(roadReportDrafts);
+      } else if (from < 6) {
+        await m.addColumn(roadReportDrafts, roadReportDrafts.photoBase64);
+        await m.addColumn(roadReportDrafts, roadReportDrafts.graphVersion);
+      }
+      if (from < 6) {
+        await m.addColumn(publicVolcanoes, publicVolcanoes.activitySinceUtc);
+        await m.addColumn(
+          publicVolcanoes,
+          publicVolcanoes.activityCheckedAtUtc,
+        );
+        await m.addColumn(
+          publicVolcanoes,
+          publicVolcanoes.activityValidUntilUtc,
+        );
+        await m.addColumn(publicReports, publicReports.visualObservation);
+        await m.addColumn(publicReports, publicReports.seismicObservationsJson);
       }
     },
     beforeOpen: (details) async {

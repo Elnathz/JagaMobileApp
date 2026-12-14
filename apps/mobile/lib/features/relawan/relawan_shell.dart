@@ -61,7 +61,10 @@ class _RelawanShellState extends State<RelawanShell> {
         isOperational: true,
       ),
       _QrOfflineTab(controller: widget.controller),
-      ProfileScreen(controller: widget.controller),
+      ProfileScreen(
+        controller: widget.controller,
+        onBack: () => setState(() => _tabIndex = 0),
+      ),
     ];
 
     return Scaffold(

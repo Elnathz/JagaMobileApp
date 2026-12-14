@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jaga_mobile/app/jaga_app.dart';
 import 'package:jaga_mobile/app/state/app_controller.dart';
 import 'package:jaga_mobile/app/theme/jaga_theme.dart';
+import 'package:jaga_mobile/app/theme/jaga_tokens.dart';
 import 'package:jaga_mobile/core/errors/app_failure.dart';
 import 'package:jaga_mobile/core/errors/app_result.dart';
 import 'package:jaga_mobile/core/maps/location_service.dart';
@@ -15,6 +16,7 @@ import 'package:jaga_mobile/core/models/models.dart';
 import 'package:jaga_mobile/core/repository/fake_jaga_repository.dart';
 import 'package:jaga_mobile/core/security/device_key_store.dart';
 import 'package:jaga_mobile/core/security/road_report_draft_store.dart';
+import 'package:jaga_mobile/features/koordinator/koordinator_shell.dart';
 import 'package:jaga_mobile/features/maps/volcano_map_screen.dart';
 import 'package:jaga_mobile/features/reports/report_detail_screen.dart';
 import 'package:jaga_mobile/shared/widgets/jaga_widgets.dart';
@@ -523,6 +525,8 @@ void main() {
       DataMode mode,
       String text, {
       FreshnessState freshness = FreshnessState.stale,
+      String volcanoName = 'Gunung Merapi',
+      String? title,
     }) async {
       final repo = FakeJagaRepository();
       final controller = AppController(repository: repo);
@@ -537,13 +541,14 @@ void main() {
             report: ReportVersionView(
               id: 'test-report',
               volcanoId: 'volcano',
-              volcanoName: 'Gunung Merapi',
+              volcanoName: volcanoName,
               versionSeq: 1,
               sourceLabel: mode == DataMode.live
                   ? 'MAGMA Indonesia, PVMBG'
                   : 'Panduan demo',
               freshness: freshness,
               dataMode: mode,
+              title: title,
               levelRaw: 'Level II',
               recommendationRaw: text,
               fetchedAtUtc: DateTime.utc(2026, 12, 12, 1),
@@ -562,6 +567,21 @@ void main() {
       expect(find.textContaining('Bukan data resmi'), findsOneWidget);
       await openReport(tester, DataMode.live, 'Arahan resmi');
       expect(find.textContaining('Mode latihan'), findsNothing);
+    });
+
+    testWidgets('detail tidak menampilkan label penanda lama data latihan', (
+      tester,
+    ) async {
+      await openReport(
+        tester,
+        DataMode.fixture,
+        'Arahan internal',
+        volcanoName: 'Gunung Contoh (SIMULASI)',
+        title: 'Laporan Simulasi v1',
+      );
+      expect(find.text('Gunung api'), findsOneWidget);
+      expect(find.textContaining('SIMULASI'), findsNothing);
+      expect(find.text('Laporan Simulasi v1'), findsNothing);
     });
 
     testWidgets('waktu pengambilan bukan waktu pembaruan sumber', (
@@ -623,6 +643,19 @@ void main() {
           'Ikuti petunjuk petugas dan lihat contoh jalur pada peta resmi.';
       await openReport(tester, DataMode.live, official);
       expect(find.text(official), findsOneWidget);
+    });
+
+    testWidgets('pengantar dan setiap arahan bernomor tetap terlihat', (
+      tester,
+    ) async {
+      await openReport(
+        tester,
+        DataMode.live,
+        'Perhatikan imbauan berikut. (1) Ikuti arahan petugas. (2) Jauhi area yang ditutup.',
+      );
+      expect(find.text('Perhatikan imbauan berikut.'), findsOneWidget);
+      expect(find.text('Ikuti arahan petugas.'), findsOneWidget);
+      expect(find.text('Jauhi area yang ditutup.'), findsOneWidget);
     });
   });
 
@@ -1139,12 +1172,18 @@ void main() {
         expect(find.text('Ringkasan desa'), findsOneWidget);
         final help = find.text('Perlu ditangani');
         final info = find.text('Penerimaan informasi');
+        await tester.scrollUntilVisible(help, 150);
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(info, 150);
         expect(
           tester.getTopLeft(help).dy,
           lessThan(tester.getTopLeft(info).dy),
         );
-        expect(find.textContaining('7 dari 12 keluarga'), findsOneWidget);
+        final coverage = find.textContaining('7 dari 12 keluarga');
+        await tester.scrollUntilVisible(coverage, 120);
+        expect(coverage, findsOneWidget);
         expect(find.text('RT 01, Desa Tanjungreka'), findsNothing);
+        await tester.scrollUntilVisible(find.text('Lihat bantuan'), -120);
         await tester.tap(find.text('Lihat bantuan'));
         await tester.pumpAndSettle();
         expect(find.text('Permintaan bantuan'), findsOneWidget);
@@ -1162,7 +1201,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.textContaining('Pemerintah Desa'), findsNothing);
-        expect(find.text('Belum diketahui'), findsOneWidget);
+        expect(find.text('Belum diketahui'), findsAtLeastNWidgets(1));
         expect(
           find.text('Jumlah pengunjung luar daftar belum tersedia.'),
           findsOneWidget,
@@ -1439,7 +1478,7 @@ void main() {
         expect(find.text('Permintaan Pendampingan'), findsOneWidget);
 
         // Open report detail for WBS 2.04 public share & multichannel ack
-        await tester.drag(find.byType(ListView).first, const Offset(0, 500));
+        await tester.drag(find.byType(ListView).first, const Offset(0, 1200));
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('Lihat detail laporan'));
         await tester.tap(find.text('Lihat detail laporan'));
@@ -1669,6 +1708,131 @@ void main() {
     );
 
     testWidgets(
+      'Warna status kartu gunung mengikuti setiap tingkat aktivitas',
+      (tester) async {
+        for (final theme in [JagaTheme.light(), JagaTheme.dark()]) {
+          for (final level in [
+            'Level I (Normal)',
+            'Level II (Waspada)',
+            'Level III (Siaga)',
+            'Level IV (Awas)',
+          ]) {
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: theme,
+                home: Scaffold(
+                  body: JagaVolcanoCard(
+                    report: ReportVersionView(
+                      id: 'report',
+                      volcanoId: 'volcano',
+                      volcanoName: 'Merapi',
+                      versionSeq: 1,
+                      sourceLabel: 'PVMBG',
+                      freshness: FreshnessState.stale,
+                      dataMode: DataMode.live,
+                      levelRaw: level,
+                    ),
+                    onOpenDetail: () {},
+                  ),
+                ),
+              ),
+            );
+            final status = find.text(level);
+            final colors = tester.element(status).jaga;
+            expect(
+              tester.widget<Text>(status).style?.color,
+              volcanoLevelPalette(colors, level).$2,
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets('Kartu gunung menyembunyikan nama penanda latihan lama', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: JagaTheme.light(),
+          home: Scaffold(
+            body: JagaVolcanoCard(
+              report: const ReportVersionView(
+                id: 'fixture-report',
+                volcanoId: 'fixture-volcano',
+                volcanoName: 'Gunung Contoh (SIMULASI)',
+                versionSeq: 1,
+                sourceLabel: 'Sumber latihan',
+                freshness: FreshnessState.stale,
+                dataMode: DataMode.fixture,
+              ),
+              onOpenDetail: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Gunung api'), findsOneWidget);
+      expect(find.textContaining('SIMULASI'), findsNothing);
+      expect(find.text(jagaOfficialDisclaimer), findsOneWidget);
+    });
+
+    for (final size in [const Size(320, 720), const Size(390, 844)]) {
+      testWidgets('Dashboard RT ${size.width.toInt()}dp dengan teks 200%', (
+        tester,
+      ) async {
+        final repo = FakeJagaRepository(
+          initialSession: const SessionState(
+            role: UserRole.koordinatorRt,
+            dataMode: DataMode.fixture,
+            appMode: AppMode.operational,
+            accountId: 'koordinator-rt',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            areaId: '10000000-0000-4000-8000-0000000000a1',
+            leaseStatus: LeaseStatus.active,
+          ),
+        );
+        final controller = AppController(repository: repo);
+        addTearDown(repo.dispose);
+        addTearDown(controller.dispose);
+
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: size.width == 320 ? JagaTheme.light() : JagaTheme.dark(),
+            home: AnimatedBuilder(
+              animation: controller,
+              builder: (_, _) => KoordinatorShell(controller: controller),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Ringkasan RT'), findsOneWidget);
+        final areas = find.text('Rincian per RT');
+        await tester.scrollUntilVisible(areas, 180);
+        await tester.ensureVisible(areas);
+        await tester.pumpAndSettle();
+        await tester.tap(areas);
+        await tester.pumpAndSettle();
+        expect(find.text('RT 02, Desa Tanjungreka'), findsNothing);
+        final rt = find.text('RT 01, Desa Tanjungreka');
+        await tester.scrollUntilVisible(rt, 120);
+        await tester.ensureVisible(rt);
+        await tester.pumpAndSettle();
+        await tester.tap(rt);
+        await tester.pumpAndSettle();
+        final names = find.text('Budi, Sari');
+        await tester.scrollUntilVisible(names, 120);
+        expect(names, findsOneWidget);
+        expect(find.text('Ari, Wulan'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets(
       'WBS 2.11: Koordinator dashboard shows RT coverage, cycle management fails closed offline, and retries reuse idempotencyKey',
       (tester) async {
         final repo = _WireCapturingRepository();
@@ -1690,6 +1854,16 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('login-submit-button')));
         await tester.pumpAndSettle();
 
+        final volcanoCard = find.byType(JagaVolcanoCard);
+        expect(volcanoCard, findsOneWidget);
+
+        final confirmed = find.text(
+          '7 dari 12 keluarga terdaftar sudah mengonfirmasi',
+        );
+        await tester.scrollUntilVisible(confirmed, 150);
+        expect(confirmed, findsOneWidget);
+        expect(find.text('Belum konfirmasi'), findsOneWidget);
+
         final rtDetails = find.text('Rincian per RT');
         await tester.scrollUntilVisible(rtDetails, 150);
         await tester.pumpAndSettle();
@@ -1697,11 +1871,29 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('RT 01, Desa Tanjungreka'), findsOneWidget);
         expect(find.textContaining('RT 02, Desa Tanjungreka'), findsOneWidget);
+        final rt1 = find.text('RT 01, Desa Tanjungreka');
+        await tester.ensureVisible(rt1);
+        await tester.tap(rt1);
+        await tester.pumpAndSettle();
+        expect(find.text('Budi, Sari'), findsOneWidget);
+        expect(find.text('Keluarga RT 01'), findsNothing);
+        await tester.tap(rt1);
+        await tester.pumpAndSettle();
+
+        final operationStatus = find.text('Sedang berjalan');
+        await tester.scrollUntilVisible(operationStatus, 150);
+        expect(operationStatus, findsOneWidget);
+        final operationTargets = find.textContaining(
+          '16 warga dalam daftar operasi',
+        );
+        await tester.scrollUntilVisible(operationTargets, 120);
+        expect(operationTargets, findsOneWidget);
+
         const manageKey = ValueKey('coordinator-manage-cycle');
         final manage = find.byKey(manageKey);
         final closeBtn = find.byKey(const ValueKey('cycle-close-button'));
         expect(closeBtn, findsNothing);
-        await tester.scrollUntilVisible(manage, 150);
+        await tester.scrollUntilVisible(manage, -150);
         await tester.pumpAndSettle();
         await tester.tap(manage);
         await tester.pumpAndSettle();
@@ -1957,6 +2149,20 @@ void main() {
           findsOneWidget,
         );
 
+        // Open dedicated whereabouts verification page inside Operations
+        final openWhereaboutsBtn = find.byKey(
+          const ValueKey('operation-open-whereabouts-button'),
+        );
+        await tester.scrollUntilVisible(
+          openWhereaboutsBtn,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(openWhereaboutsBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(openWhereaboutsBtn);
+        await tester.pumpAndSettle();
+
         // Individual rapid check-in & checkout via JAGA2 outbox
         final opScroll = find.byType(Scrollable).first;
         final searchField = find.byKey(
@@ -2135,6 +2341,127 @@ void main() {
           findsNothing,
         );
         expect(find.textContaining('Pemerintah Desa'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Koordinator exposes Peta tab, volcano card at top, and humanized staff labels without demo suffix',
+      (tester) async {
+        expect(humanizeStaffUsername('relawan_demo'), 'Bagas Pratama');
+        expect(humanizeStaffUsername('fikri_ramadhan'), 'Fikri Ramadhan');
+        expect(humanizeStaffUsername('relawan_demo'), isNot(contains('demo')));
+        expect(displayAgeBandLabel('ELDERLY'), 'Lansia');
+        expect(displayAgeBandLabel('ADULT'), 'Dewasa');
+        expect(displayAgeBandLabel('CHILD'), 'Anak');
+        expect(displayAgeBandLabel('INFANT'), 'Bayi / balita');
+        expect(displayAgeBandLabel(null), 'Usia belum dicatat');
+        expect(
+          displayNeedReasonLabel('need:medication_continuity:verified'),
+          'Keberlanjutan obat rutin · Terverifikasi',
+        );
+        expect(
+          displayNeedReasonLabel('need_unknown:mobility_support'),
+          'Dukungan mobilitas · Perlu dicek',
+        );
+        expect(displayNeedReasonLabel('assessed_no_active_needs'), isNull);
+        expect(displayNeedReasonLabel('profile_unassessed'), isNull);
+
+        final repo = FakeJagaRepository(
+          initialSession: const SessionState(
+            role: UserRole.koordinatorDesa,
+            dataMode: DataMode.fixture,
+            appMode: AppMode.operational,
+            accountId: 'koordinator-desa',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            leaseStatus: LeaseStatus.active,
+          ),
+        );
+        final controller = AppController(repository: repo);
+        addTearDown(repo.dispose);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: JagaTheme.light(),
+            home: AnimatedBuilder(
+              animation: controller,
+              builder: (_, _) => KoordinatorShell(controller: controller),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(JagaVolcanoCard), findsOneWidget);
+        expect(find.text('Tanggal laporan PVMBG'), findsOneWidget);
+        final detectBtn = find.byKey(
+          const ValueKey('coordinator-detect-nearest-volcano'),
+        );
+        await tester.scrollUntilVisible(detectBtn, 120);
+        expect(detectBtn, findsOneWidget);
+        expect(find.text('Peta'), findsOneWidget);
+
+        await tester.tap(find.text('Warga'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('need:'), findsNothing);
+        expect(find.text('assessed_no_active_needs'), findsNothing);
+
+        await tester.tap(find.text('Peta'));
+        await tester.pumpAndSettle();
+        expect(find.text('Peta'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test(
+      'AppController auto-reverifies restored clockUncertain session online and stays fail-closed offline',
+      () async {
+        final onlineRepo = FakeJagaRepository(
+          initialSession: const SessionState(
+            role: UserRole.koordinatorDesa,
+            dataMode: DataMode.live,
+            appMode: AppMode.operational,
+            accountId: 'koordinator-desa',
+            membershipId: 'mem-1',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            scopeEpoch: 1,
+            leaseId: 'lease-1',
+            leaseStatus: LeaseStatus.clockUncertain,
+          ),
+        );
+        final onlineCtrl = AppController(repository: onlineRepo);
+        addTearDown(onlineRepo.dispose);
+        addTearDown(onlineCtrl.dispose);
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(onlineCtrl.session.leaseStatus, LeaseStatus.active);
+        expect(onlineCtrl.isPrivateScopeLocked, isFalse);
+
+        final offlineRepo = FakeJagaRepository(
+          initialSession: const SessionState(
+            role: UserRole.koordinatorDesa,
+            dataMode: DataMode.live,
+            appMode: AppMode.operational,
+            accountId: 'koordinator-desa',
+            membershipId: 'mem-1',
+            communityId: '10000000-0000-4000-8000-000000000001',
+            scopeEpoch: 1,
+            leaseId: 'lease-1',
+            leaseStatus: LeaseStatus.clockUncertain,
+          ),
+        )..simulateOffline = true;
+        final offlineCtrl = AppController(repository: offlineRepo);
+        addTearDown(offlineRepo.dispose);
+        addTearDown(offlineCtrl.dispose);
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(offlineCtrl.session.leaseStatus, LeaseStatus.clockUncertain);
+        expect(offlineCtrl.isPrivateScopeLocked, isTrue);
+
+        // Reconnect online and manually click "Verifikasi ulang sesi"
+        offlineRepo.simulateOffline = false;
+        expect(await offlineCtrl.refreshBootstrap(), isTrue);
+        expect(offlineCtrl.session.leaseStatus, LeaseStatus.active);
+        expect(offlineCtrl.isPrivateScopeLocked, isFalse);
       },
     );
   });

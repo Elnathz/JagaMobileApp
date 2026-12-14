@@ -77,6 +77,18 @@ pub struct PublicRoadsData {
     pub nodes: Vec<RoadNodeDto>,
     pub destinations: Vec<RoutingDestinationDto>,
     pub segments: Vec<RoadSegmentDto>,
+    pub observations: Vec<PublicRoadObservation>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct PublicRoadObservation {
+    pub report_id: Uuid,
+    pub segment_id: Uuid,
+    pub category: String,
+    pub state: String,
+    pub observed_at: String,
+    pub corroboration_count: i64,
+    pub has_photo: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -434,6 +446,25 @@ pub async fn get_public_roads(
     .fetch_all(&mut *tx)
     .await?;
 
+    let visible_ids = visible_node_ids.iter().copied().collect::<Vec<_>>();
+    let observations = sqlx::query_as::<_, PublicRoadObservation>(
+        "SELECT r.id AS report_id, r.segment_id, r.category, r.state,
+                to_char(r.observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS observed_at,
+                (SELECT COUNT(*) FROM road_report_corroborations c WHERE c.report_id = r.id)
+                  AS corroboration_count, r.photo_jpeg IS NOT NULL AS has_photo
+         FROM road_reports r JOIN road_segments s ON s.id = r.segment_id
+         WHERE r.graph_id = $1 AND r.graph_version = $2 AND r.mode = $3
+           AND r.state IN ('PENDING', 'VERIFIED')
+           AND s.from_node_id = ANY($4) AND s.to_node_id = ANY($4)
+         ORDER BY r.received_at DESC, r.id DESC LIMIT 30",
+    )
+    .bind(graph.id)
+    .bind(graph.graph_version)
+    .bind(&graph.mode)
+    .bind(&visible_ids)
+    .fetch_all(&mut *tx)
+    .await?;
+
     tx.commit().await?;
 
     let mut restrictions_by_seg: HashMap<Uuid, Vec<ActiveRestrictionRow>> = HashMap::new();
@@ -507,6 +538,7 @@ pub async fn get_public_roads(
         nodes,
         destinations,
         segments,
+        observations,
     };
 
     Ok((

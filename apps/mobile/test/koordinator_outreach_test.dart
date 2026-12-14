@@ -51,6 +51,9 @@ class _RecordingRepo implements JagaRepository {
       inner.bootstrap(mode: mode);
 
   @override
+  Future<AppResult<SessionState>> reverifySession() => inner.reverifySession();
+
+  @override
   Future<AppResult<void>> changePassword({
     required String currentPassword,
     required String newPassword,
@@ -475,11 +478,12 @@ void main() {
           await tester.tap(detailBtn);
           await tester.pumpAndSettle();
 
-          expect(find.text('Keluarga No. 08, RT 02'), findsWidgets);
-          expect(find.text('Teguh'), findsOneWidget);
-          expect(find.text('Fitri'), findsOneWidget);
+          expect(find.text('Keluarga Teguh'), findsWidgets);
+          expect(find.textContaining('Rumah No. 08'), findsWidgets);
+          expect(find.text('Teguh'), findsWidgets);
+          expect(find.text('Fitri'), findsWidgets);
           expect(
-            find.textContaining('Keberadaan dicatat terpisah per individu'),
+            find.text('Keberadaan anggota dicatat satu per satu.'),
             findsOneWidget,
           );
 
@@ -531,15 +535,31 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          await tester.tap(find.byKey(const ValueKey('coordinator-help')));
+          final helpBtn = find.byKey(const ValueKey('coordinator-help'));
+          await tester.scrollUntilVisible(
+            helpBtn,
+            180,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.ensureVisible(helpBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(helpBtn);
           await tester.pumpAndSettle();
           expect(find.text('Permintaan bantuan'), findsOneWidget);
 
           // Kunjungan baru opens explicit household picker (does NOT auto-pick first)
           const hh9Id = '10000000-0000-4000-8000-000000000509';
-          await tester.tap(
-            find.byKey(const ValueKey('tasks-proactive-outreach-button')),
+          final outreachBtn = find.byKey(
+            const ValueKey('tasks-proactive-outreach-button'),
           );
+          await tester.scrollUntilVisible(
+            outreachBtn,
+            180,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.ensureVisible(outreachBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(outreachBtn);
           await tester.pumpAndSettle();
           expect(find.text('Pilih Keluarga Tujuan Kunjungan'), findsOneWidget);
           final pickHh9 = find.byKey(const ValueKey('pick-outreach-hh-$hh9Id'));
@@ -565,7 +585,17 @@ void main() {
 
           // Assign OPEN help request 701 (Sari, resident subject) -> ASSIGNED
           const req701 = '10000000-0000-4000-8000-000000000701';
-          await tester.tap(find.byKey(const ValueKey('help-assign-$req701')));
+          final assign701Btn = find.byKey(
+            const ValueKey('help-assign-$req701'),
+          );
+          await tester.scrollUntilVisible(
+            assign701Btn,
+            -180,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.ensureVisible(assign701Btn);
+          await tester.pumpAndSettle();
+          await tester.tap(assign701Btn);
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('assign-submit-button')));
           await tester.pumpAndSettle();
@@ -862,11 +892,27 @@ void main() {
           // Open Beranda -> Lihat bantuan -> Kunjungan baru picker must exclude hh8
           await tester.tap(find.text('Beranda'));
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const ValueKey('coordinator-help')));
-          await tester.pumpAndSettle();
-          await tester.tap(
-            find.byKey(const ValueKey('tasks-proactive-outreach-button')),
+          final helpBtn = find.byKey(const ValueKey('coordinator-help'));
+          await tester.scrollUntilVisible(
+            helpBtn,
+            180,
+            scrollable: find.byType(Scrollable).first,
           );
+          await tester.ensureVisible(helpBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(helpBtn);
+          await tester.pumpAndSettle();
+          final outreachBtn = find.byKey(
+            const ValueKey('tasks-proactive-outreach-button'),
+          );
+          await tester.scrollUntilVisible(
+            outreachBtn,
+            180,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.ensureVisible(outreachBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(outreachBtn);
           await tester.pumpAndSettle();
           expect(
             find.byKey(const ValueKey('pick-outreach-hh-$hh8Id')),

@@ -277,9 +277,10 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
 }
 
 class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({super.key, required this.controller});
+  const ProfileScreen({super.key, required this.controller, this.onBack});
 
   final AppController controller;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -316,19 +317,105 @@ class ProfileScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
               ],
-              Text('Profil dan Akun', style: tt.headlineMedium),
+              Row(
+                children: [
+                  if (onBack != null || Navigator.of(context).canPop()) ...[
+                    IconButton.outlined(
+                      key: const ValueKey('profile-back-button'),
+                      tooltip: 'Kembali ke Beranda',
+                      onPressed: () {
+                        if (Navigator.of(context).canPop()) {
+                          Navigator.of(context).pop();
+                        } else {
+                          onBack?.call();
+                        }
+                      },
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Text('Profil dan Akun', style: tt.headlineMedium),
+                  ),
+                ],
+              ),
               const SizedBox(height: 14),
               JagaSectionCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(controller.roleDisplayName, style: tt.titleLarge),
-                    const SizedBox(height: 4),
-                    Text(controller.scopeSummary, style: tt.bodyMedium),
-                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        JagaInitialAvatar(
+                          name: controller.profileDisplayName,
+                          size: 46,
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                controller.profileDisplayName,
+                                style: tt.titleLarge,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                controller.scopeSummary,
+                                style: tt.bodyMedium?.copyWith(
+                                  color: c.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: controller.isPrivateScopeLocked
+                            ? c.warningTint
+                            : c.brandTint,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            controller.isPrivateScopeLocked
+                                ? Icons.lock_outline_rounded
+                                : Icons.verified_user_outlined,
+                            size: 14,
+                            color: controller.isPrivateScopeLocked
+                                ? c.warningText
+                                : c.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              controller.isPrivateScopeLocked
+                                  ? 'Perlu verifikasi ulang'
+                                  : 'Akun aktif terverifikasi',
+                              style: tt.labelSmall?.copyWith(
+                                color: controller.isPrivateScopeLocked
+                                    ? c.warningText
+                                    : c.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     Text(
-                      'ID Akun ${session.accountId ?? "-"}. Hak akses ditentukan server dan tidak dapat diubah mandiri.',
-                      style: tt.bodySmall,
+                      'Peran dan wilayah tugas Anda diatur oleh koordinator desa agar data tetap aman.',
+                      style: tt.bodySmall?.copyWith(color: c.textSecondary),
                     ),
                   ],
                 ),
@@ -383,15 +470,19 @@ class ProfileScreen extends StatelessWidget {
                       style: tt.bodySmall,
                     ),
                     const SizedBox(height: 12),
-                    SegmentedButton<LocalNotificationPermission>(
+                    Wrap(
                       key: const ValueKey('notification-permission-selector'),
-                      segments: [
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
                         for (final p in LocalNotificationPermission.values)
-                          ButtonSegment(value: p, label: Text(p.label)),
+                          ChoiceChip(
+                            label: Text(p.label),
+                            selected: controller.notificationPermission == p,
+                            onSelected: (_) =>
+                                controller.setNotificationPermission(p),
+                          ),
                       ],
-                      selected: {controller.notificationPermission},
-                      onSelectionChanged: (set) =>
-                          controller.setNotificationPermission(set.first),
                     ),
                     if (controller.notificationPermission ==
                         LocalNotificationPermission.denied) ...[
@@ -481,25 +572,23 @@ class ProfileScreen extends StatelessWidget {
                   children: [
                     Text('Tampilan', style: tt.titleMedium),
                     const SizedBox(height: 12),
-                    SegmentedButton<ThemeMode>(
+                    Wrap(
                       key: const ValueKey('theme-mode-selector'),
-                      segments: const [
-                        ButtonSegment(
-                          value: ThemeMode.light,
-                          label: Text('Terang'),
-                        ),
-                        ButtonSegment(
-                          value: ThemeMode.dark,
-                          label: Text('Gelap'),
-                        ),
-                        ButtonSegment(
-                          value: ThemeMode.system,
-                          label: Text('Sistem'),
-                        ),
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final entry in const [
+                          (ThemeMode.light, 'Terang'),
+                          (ThemeMode.dark, 'Gelap'),
+                          (ThemeMode.system, 'Sistem'),
+                        ])
+                          ChoiceChip(
+                            label: Text(entry.$2),
+                            selected: controller.themeMode == entry.$1,
+                            onSelected: (_) =>
+                                controller.setThemeMode(entry.$1),
+                          ),
                       ],
-                      selected: {controller.themeMode},
-                      onSelectionChanged: (set) =>
-                          controller.setThemeMode(set.first),
                     ),
                     const SizedBox(height: 14),
                     SwitchListTile.adaptive(

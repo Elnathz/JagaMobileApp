@@ -15,6 +15,67 @@ String helpCategoryLabel(String category) => switch (category.toLowerCase()) {
   _ => 'Kebutuhan pendampingan',
 };
 
+/// Extracts a human-friendly house number from a household local code, e.g.
+/// `RT01-HH03` or `RT01-003` -> `No. 03`.
+String? extractHouseNumber(String localCode) {
+  final match = RegExp(r'(\d+)\s*$').firstMatch(localCode.trim());
+  if (match == null) return null;
+  final raw = match.group(1)!;
+  final parsed = int.tryParse(raw);
+  if (parsed == null) return null;
+  return 'Rumah No. ${parsed.toString().padLeft(2, '0')}';
+}
+
+/// Formats a household title using the first active member's name when available
+/// instead of a monotonous generic code.
+String householdDisplayTitle(
+  HouseholdView household,
+  List<ResidentView> members,
+) {
+  final firstNamed = members
+      .map((m) => m.displayName.trim())
+      .where((name) => name.isNotEmpty)
+      .firstOrNull;
+  if (firstNamed != null) {
+    return 'Keluarga $firstNamed';
+  }
+  return displayHouseholdCode(household.localCode);
+}
+
+/// Resolves a subject (resident or household) into a human-friendly name using
+/// the currently loaded roster instead of raw local codes.
+String resolveSubjectDisplayName(
+  AppController controller,
+  String subjectKind,
+  String subjectId,
+  String fallbackLabel,
+) {
+  if (subjectKind.toLowerCase() == 'household') {
+    final hh = controller.households
+        .where((h) => h.id == subjectId)
+        .firstOrNull;
+    final members = controller.scopedResidents
+        .where((r) => r.householdId == subjectId && r.active)
+        .toList(growable: false);
+    if (hh != null) {
+      final title = householdDisplayTitle(hh, members);
+      final houseNo = extractHouseNumber(hh.localCode);
+      return houseNo != null ? '$title · $houseNo' : title;
+    }
+    if (members.isNotEmpty) {
+      return 'Keluarga ${members.first.displayName}';
+    }
+    return displayHouseholdCode(fallbackLabel);
+  }
+  final resident = controller.scopedResidents
+      .where((r) => r.id == subjectId)
+      .firstOrNull;
+  if (resident != null && resident.displayName.trim().isNotEmpty) {
+    return '${resident.displayName} (${resident.areaLabel})';
+  }
+  return displaySubjectName(subjectKind, fallbackLabel);
+}
+
 /// Formats subject labels cleanly for lay users without leaking internal codes.
 String displaySubjectName(String subjectKind, String subjectLabel) {
   if (subjectKind.toLowerCase() == 'household') {
@@ -128,95 +189,155 @@ class _CoordinatorHouseholdsSectionState
           )
         else
           for (final hh in filtered)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: JagaSectionCard(
-                padding: const EdgeInsets.all(16),
-                radius: 20,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Builder(
+              builder: (context) {
+                final members = controller.scopedResidents
+                    .where((r) => r.householdId == hh.id && r.active)
+                    .toList(growable: false);
+                final title = householdDisplayTitle(hh, members);
+                final houseNo = extractHouseNumber(hh.localCode);
+                final subtitleParts = <String>[
+                  hh.areaLabel,
+                  ?houseNo,
+                  '${hh.memberCount} anggota',
+                ];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: JagaSectionCard(
+                    padding: const EdgeInsets.all(16),
+                    radius: 20,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: JagaStatusDot(
-                            label: hh.acknowledgedCurrentCycle
-                                ? 'Sudah terima informasi'
-                                : hh.hasPendingLocalAck
-                                ? 'Menunggu terkirim'
-                                : 'Belum konfirmasi',
-                            color: hh.acknowledgedCurrentCycle
-                                ? c.successText
-                                : hh.hasPendingLocalAck
-                                ? c.warningText
-                                : c.neutralText,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text('${hh.memberCount} anggota', style: tt.bodySmall),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      displayHouseholdCode(hh.localCode),
-                      style: tt.titleMedium,
-                    ),
-                    Text(hh.areaLabel, style: tt.bodySmall),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton(
-                          key: ValueKey('hh-detail-${hh.id}'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                          ),
-                          onPressed: () => showHouseholdDetailSheet(
-                            context,
-                            controller: controller,
-                            household: hh,
-                            onManageResident: widget.onManageResident,
-                            onFeedback: widget.onFeedback,
-                          ),
-                          child: const Text('Detail keluarga'),
-                        ),
-                        if (controller.canManageRoster &&
-                            !hh.acknowledgedCurrentCycle &&
-                            !hh.hasPendingLocalAck)
-                          FilledButton.tonal(
-                            key: ValueKey('hh-outreach-${hh.id}'),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(48, 48),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: JagaStatusDot(
+                                label: hh.acknowledgedCurrentCycle
+                                    ? 'Sudah terima informasi'
+                                    : hh.hasPendingLocalAck
+                                    ? 'Menunggu terkirim'
+                                    : 'Belum konfirmasi',
+                                color: hh.acknowledgedCurrentCycle
+                                    ? c.successText
+                                    : hh.hasPendingLocalAck
+                                    ? c.warningText
+                                    : c.neutralText,
+                              ),
                             ),
-                            onPressed: controller.isBusy
-                                ? null
-                                : () async {
-                                    final res = await showCoordinatorAssignSheet(
-                                      context,
-                                      controller: controller,
-                                      kind: 'OUTREACH',
-                                      subjectKind: 'household',
-                                      subjectId: hh.id,
-                                      subjectLabel: hh.localCode,
-                                      purposeLabel: 'Penyampaian informasi',
-                                      defaultReason:
-                                          'Belum terkonfirmasi pada siklus aktif',
-                                    );
-                                    if (res != null && mounted) {
-                                      widget.onFeedback(
-                                        'Penugasan kunjungan untuk ${displayHouseholdCode(hh.localCode)} tersimpan.',
-                                      );
-                                    }
-                                  },
-                            child: const Text('Tugaskan kunjungan'),
+                            if (houseNo != null) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.brandTint,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  houseNo,
+                                  style: tt.labelSmall?.copyWith(
+                                    color: c.primary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(title, style: tt.titleMedium),
+                        const SizedBox(height: 2),
+                        Text(subtitleParts.join(' · '), style: tt.bodySmall),
+                        if (members.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final member in members)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.neutralTint,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: c.borderHairline),
+                                  ),
+                                  child: Text(
+                                    member.displayName,
+                                    style: tt.labelSmall?.copyWith(
+                                      color: c.textPrimary,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton(
+                              key: ValueKey('hh-detail-${hh.id}'),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                              ),
+                              onPressed: () => showHouseholdDetailSheet(
+                                context,
+                                controller: controller,
+                                household: hh,
+                                onManageResident: widget.onManageResident,
+                                onFeedback: widget.onFeedback,
+                              ),
+                              child: const Text('Detail keluarga'),
+                            ),
+                            if (controller.canManageRoster &&
+                                !hh.acknowledgedCurrentCycle &&
+                                !hh.hasPendingLocalAck)
+                              FilledButton.tonal(
+                                key: ValueKey('hh-outreach-${hh.id}'),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                ),
+                                onPressed: controller.isBusy
+                                    ? null
+                                    : () async {
+                                        final res =
+                                            await showCoordinatorAssignSheet(
+                                              context,
+                                              controller: controller,
+                                              kind: 'OUTREACH',
+                                              subjectKind: 'household',
+                                              subjectId: hh.id,
+                                              subjectLabel: title,
+                                              purposeLabel:
+                                                  'Penyampaian informasi',
+                                              defaultReason:
+                                                  'Belum terkonfirmasi pada siklus aktif',
+                                            );
+                                        if (res != null && mounted) {
+                                          widget.onFeedback(
+                                            'Penugasan kunjungan untuk $title tersimpan.',
+                                          );
+                                        }
+                                      },
+                                child: const Text('Tugaskan kunjungan'),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
       ],
     );
@@ -264,6 +385,9 @@ Future<void> showHouseholdDetailSheet(
   final members = controller.scopedResidents
       .where((r) => r.householdId == household.id)
       .toList();
+  final familyRequests = controller.loadFamilyNameRequests(
+    householdId: household.id,
+  );
 
   return showModalBottomSheet<void>(
     context: context,
@@ -283,18 +407,24 @@ Future<void> showHouseholdDetailSheet(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                displayHouseholdCode(household.localCode),
+                householdDisplayTitle(household, members),
                 style: tt.titleLarge,
               ),
               const SizedBox(height: 4),
-              Text(household.areaLabel, style: tt.bodySmall),
+              Text(
+                [
+                  household.areaLabel,
+                  ?extractHouseNumber(household.localCode),
+                ].join(' · '),
+                style: tt.bodySmall,
+              ),
               const SizedBox(height: 10),
               JagaStatusDot(
                 label: household.acknowledgedCurrentCycle
-                    ? 'Sudah terima informasi siklus aktif'
+                    ? 'Sudah menerima informasi terbaru'
                     : household.hasPendingLocalAck
-                    ? 'Konfirmasi menunggu terkirim dari perangkat warga'
-                    : 'Belum mengonfirmasi informasi siklus aktif',
+                    ? 'Konfirmasi menunggu dikirim'
+                    : 'Belum mengonfirmasi penerimaan informasi',
                 color: household.acknowledgedCurrentCycle
                     ? c.successText
                     : household.hasPendingLocalAck
@@ -303,13 +433,174 @@ Future<void> showHouseholdDetailSheet(
               ),
               const SizedBox(height: 8),
               Text(
-                'Keberadaan dicatat terpisah per individu, tidak pernah disatukan untuk satu keluarga.',
-                style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                'Keberadaan anggota dicatat satu per satu.',
+                style: tt.bodySmall,
               ),
+              if (!household.acknowledgedCurrentCycle &&
+                  !household.hasPendingLocalAck)
+                Text(
+                  'Catat setelah keluarga menyatakan sudah menerima informasi terbaru.',
+                  style: tt.bodySmall?.copyWith(color: c.textSecondary),
+                ),
+              if (controller.activeCycle case final cycle?
+                  when controller.canManageRoster &&
+                      !household.acknowledgedCurrentCycle &&
+                      !household.hasPendingLocalAck)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    key: ValueKey('hh-record-confirmation-${household.id}'),
+                    onPressed: () async {
+                      final channel = await showDialog<String>(
+                        context: sheetContext,
+                        builder: (dialogContext) => SimpleDialog(
+                          title: const Text(
+                            'Bagaimana keluarga mengonfirmasi?',
+                          ),
+                          children: [
+                            for (final (value, label) in const [
+                              ('phone', 'Lewat telepon'),
+                              ('wa_reply', 'Lewat balasan WhatsApp'),
+                              ('visit', 'Saat kunjungan'),
+                              ('radio_reply', 'Lewat radio'),
+                            ])
+                              SimpleDialogOption(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, value),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
+                                  ),
+                                  child: Text(label),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                      if (channel == null || !sheetContext.mounted) return;
+                      final saved = await controller.confirmInformationReceipt(
+                        householdId: household.id,
+                        confirmationMethod: 'assisted',
+                        channel: channel,
+                        expectedCycleId: cycle.id,
+                      );
+                      if (!sheetContext.mounted) return;
+                      if (saved) {
+                        Navigator.pop(sheetContext);
+                        onFeedback(
+                          'Konfirmasi tersimpan dan menunggu dikirim.',
+                        );
+                      } else {
+                        ScaffoldMessenger.of(sheetContext).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              controller.lastError ??
+                                  'Konfirmasi belum tersimpan. Coba lagi.',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    child: const Text('Catat konfirmasi'),
+                  ),
+                ),
               const SizedBox(height: 14),
               Text(
                 'Anggota keluarga (${members.length})',
                 style: tt.titleMedium,
+              ),
+              FutureBuilder<List<FamilyNameChangeRequest>?>(
+                future: familyRequests,
+                builder: (context, snapshot) {
+                  final requests = snapshot.data ?? const [];
+                  if (requests.isEmpty) return const SizedBox.shrink();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 8),
+                      Text('Pengajuan perubahan', style: tt.titleMedium),
+                      for (final request in requests)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(request.proposedName),
+                          subtitle: Text(
+                            request.isAddNew
+                                ? 'Tambah anggota keluarga'
+                                : 'Koreksi nama anggota',
+                          ),
+                          trailing: request.status != 'PENDING'
+                              ? Text(
+                                  request.status == 'ACCEPTED'
+                                      ? 'Disetujui'
+                                      : 'Ditolak',
+                                )
+                              : TextButton(
+                                  child: const Text('Periksa'),
+                                  onPressed: () async {
+                                    final decision = await showDialog<bool>(
+                                      context: sheetContext,
+                                      builder: (dialogContext) => AlertDialog(
+                                        title: Text(
+                                          'Pengajuan untuk ${request.proposedName}',
+                                        ),
+                                        content: Text(
+                                          request.reason ??
+                                              (request.isAddNew
+                                                  ? 'Keluarga mengajukan penambahan anggota.'
+                                                  : 'Keluarga mengajukan koreksi nama.'),
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () => Navigator.pop(
+                                              dialogContext,
+                                              false,
+                                            ),
+                                            child: const Text('Tolak'),
+                                          ),
+                                          FilledButton(
+                                            onPressed: () => Navigator.pop(
+                                              dialogContext,
+                                              true,
+                                            ),
+                                            child: const Text('Setujui'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (decision == null ||
+                                        !sheetContext.mounted) {
+                                      return;
+                                    }
+                                    final saved = await controller
+                                        .reviewFamilyNameRequest(
+                                          request.id,
+                                          decision,
+                                        );
+                                    if (!sheetContext.mounted) return;
+                                    if (saved) {
+                                      Navigator.pop(sheetContext);
+                                      onFeedback(
+                                        decision
+                                            ? 'Pengajuan disetujui.'
+                                            : 'Pengajuan ditolak.',
+                                      );
+                                    } else {
+                                      ScaffoldMessenger.of(
+                                        sheetContext,
+                                      ).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Keputusan belum tersimpan. Coba lagi.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                        ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 8),
               if (members.isEmpty)
@@ -338,7 +629,7 @@ Future<void> showHouseholdDetailSheet(
                                 ),
                               ),
                               Text(
-                                person.ageBand ?? 'Usia belum dicatat',
+                                displayAgeBandLabel(person.ageBand),
                                 style: tt.bodySmall,
                               ),
                             ],
@@ -819,10 +1110,88 @@ class _CoordinatorHelpAndTasksScreenState
       body: AnimatedBuilder(
         animation: controller,
         builder: (context, _) {
-          final requests = controller.scopedHelpRequests;
-          final tasks = controller.scopedTasks;
+          final rawRequests = controller.scopedHelpRequests;
+          final rawTasks = controller.scopedTasks;
           final lockedOrGuest =
               controller.isPrivateScopeLocked || !controller.isAuthenticated;
+
+          PriorityBand priorityForSubject(
+            String subjectKind,
+            String subjectId,
+          ) {
+            if (subjectKind.toLowerCase() == 'resident') {
+              return controller.scopedResidents
+                      .where((r) => r.id == subjectId)
+                      .firstOrNull
+                      ?.priorityBand ??
+                  PriorityBand.unassessed;
+            }
+            final hhMembers = controller.scopedResidents
+                .where((r) => r.householdId == subjectId && r.active)
+                .toList(growable: false);
+            if (hhMembers.isEmpty) return PriorityBand.unassessed;
+            var best = PriorityBand.routine;
+            for (final m in hhMembers) {
+              if (_bandOrder(m.priorityBand) < _bandOrder(best)) {
+                best = m.priorityBand;
+              }
+            }
+            return best;
+          }
+
+          int requestSortRank(HelpRequestView r) {
+            final closedOffset =
+                (r.status == 'RESOLVED' || r.status == 'CANCELLED') ? 100 : 0;
+            final statusOffset = switch (r.status) {
+              'OPEN' => 0,
+              'ASSIGNED' => 10,
+              'IN_PROGRESS' => 20,
+              _ => 30,
+            };
+            final pRank = _bandOrder(
+              priorityForSubject(r.subjectKind, r.subjectId),
+            );
+            return closedOffset + pRank * 3 + statusOffset;
+          }
+
+          int taskSortRank(TaskView t) => switch (t.status) {
+            'OUTCOME_RECORDED' => 0,
+            'IN_PROGRESS' => 1,
+            'ASSIGNED' => 2,
+            'REVIEWED' => 3,
+            _ => 4,
+          };
+
+          final requests = List<HelpRequestView>.of(rawRequests)
+            ..sort((a, b) => requestSortRank(a).compareTo(requestSortRank(b)));
+          final tasks = List<TaskView>.of(rawTasks)
+            ..sort((a, b) => taskSortRank(a).compareTo(taskSortRank(b)));
+
+          TaskView? linkedTaskFor(HelpRequestView request) {
+            for (final t in tasks) {
+              if (t.requestId == request.id) return t;
+            }
+            for (final t in tasks) {
+              if (t.subjectId == request.subjectId &&
+                  t.status != 'REVIEWED' &&
+                  t.status != 'CANCELLED') {
+                return t;
+              }
+            }
+            return null;
+          }
+
+          String volunteerNameForTask(TaskView task) {
+            final direct = task.assigneeLabel?.trim();
+            if (direct != null && direct.isNotEmpty) return direct;
+            final resolved = controller.volunteerNameForMembership(
+              task.assigneeMembershipId,
+            );
+            if (resolved != null && resolved.isNotEmpty) return resolved;
+            return task.assignedToMe
+                ? 'Anda (${controller.roleDisplayName})'
+                : 'Belum ada nama relawan';
+          }
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
@@ -858,10 +1227,10 @@ class _CoordinatorHelpAndTasksScreenState
               if (lockedOrGuest)
                 const Text('Daftar bantuan belum tersedia untuk akun ini.')
               else ...[
-                Text('Permintaan bantuan warga', style: tt.titleLarge),
+                Text('Antrean Permintaan Bantuan', style: tt.titleLarge),
                 const SizedBox(height: 4),
                 Text(
-                  'Penugasan atau penyelesaian permintaan dilakukan online dengan catatan alasan.',
+                  'Diurutkan dari prioritas pendampingan tertinggi. Penugasan atau penyelesaian dilakukan online dengan catatan alasan.',
                   style: tt.bodySmall?.copyWith(color: c.textSecondary),
                 ),
                 const SizedBox(height: 10),
@@ -873,105 +1242,183 @@ class _CoordinatorHelpAndTasksScreenState
                     ),
                   )
                 else
-                  for (final request in requests)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: JagaSectionCard(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              displaySubjectName(
-                                request.subjectKind,
-                                request.subjectLabel,
-                              ),
-                              style: tt.titleMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              helpCategoryLabel(request.category),
-                              style: tt.bodySmall,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              helpRequestStatusLabel(
-                                request.status,
-                                isLocalPending: request.isLocalPending,
-                              ),
-                              style: tt.bodyMedium,
-                            ),
-                            if (controller.canManageRoster &&
-                                !request.isLocalPending &&
-                                request.status != 'RESOLVED' &&
-                                request.status != 'CANCELLED') ...[
-                              const SizedBox(height: 12),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  if (request.status == 'OPEN')
-                                    FilledButton.tonal(
-                                      key: ValueKey(
-                                        'help-assign-${request.id}',
+                  for (var idx = 0; idx < requests.length; idx++)
+                    Builder(
+                      builder: (context) {
+                        final request = requests[idx];
+                        final priority = priorityForSubject(
+                          request.subjectKind,
+                          request.subjectId,
+                        );
+                        final isClosed =
+                            request.status == 'RESOLVED' ||
+                            request.status == 'CANCELLED';
+                        final subjectName = resolveSubjectDisplayName(
+                          controller,
+                          request.subjectKind,
+                          request.subjectId,
+                          request.subjectLabel,
+                        );
+                        final linkedTask = linkedTaskFor(request);
+                        final statusStyle = _helpStatusVisual(
+                          context,
+                          request.status,
+                          isLocalPending: request.isLocalPending,
+                        );
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: JagaSectionCard(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (!isClosed)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: priorityColor(
+                                            context,
+                                            priority,
+                                          ).withValues(alpha: 0.14),
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          border: Border.all(
+                                            color: priorityColor(
+                                              context,
+                                              priority,
+                                            ).withValues(alpha: 0.4),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          'Urutan #${idx + 1} · ${priorityLabel(priority)}',
+                                          style: tt.labelSmall?.copyWith(
+                                            color: priorityColor(
+                                              context,
+                                              priority,
+                                            ),
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
                                       ),
-                                      style: FilledButton.styleFrom(
-                                        minimumSize: const Size(48, 48),
-                                      ),
-                                      onPressed: controller.isBusy
-                                          ? null
-                                          : () async {
-                                              final res =
-                                                  await showCoordinatorAssignSheet(
-                                                    context,
-                                                    controller: controller,
-                                                    kind: 'ASSISTANCE',
-                                                    subjectKind:
-                                                        request.subjectKind,
-                                                    subjectId:
-                                                        request.subjectId,
-                                                    subjectLabel:
-                                                        request.subjectLabel,
-                                                    requestId: request.id,
-                                                    purposeLabel:
-                                                        helpCategoryLabel(
-                                                          request.category,
-                                                        ),
-                                                    expectedVersion:
-                                                        request.version,
-                                                  );
-                                              if (res != null && mounted) {
-                                                setState(() {
-                                                  _feedback =
-                                                      'Relawan berhasil ditugaskan untuk ${displaySubjectName(request.subjectKind, request.subjectLabel)}.';
-                                                  _error = null;
-                                                });
-                                              }
-                                            },
-                                      child: const Text('Tugaskan relawan'),
+                                    _StatusPill(
+                                      label: statusStyle.label,
+                                      icon: statusStyle.icon,
+                                      foreground: statusStyle.foreground,
+                                      background: statusStyle.background,
                                     ),
-                                  OutlinedButton(
-                                    key: ValueKey('help-resolve-${request.id}'),
-                                    style: OutlinedButton.styleFrom(
-                                      minimumSize: const Size(48, 48),
-                                    ),
-                                    onPressed: controller.isBusy
-                                        ? null
-                                        : () => _openResolveSheet(request),
-                                    child: const Text('Selesaikan / Batalkan'),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                _ActorInfoRow(
+                                  icon: Icons.person_outline,
+                                  roleTag: 'Warga dibantu',
+                                  name: subjectName,
+                                  highlight: true,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Kebutuhan: ${helpCategoryLabel(request.category)}',
+                                  style: tt.bodySmall?.copyWith(
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                                if (linkedTask != null) ...[
+                                  const SizedBox(height: 6),
+                                  _ActorInfoRow(
+                                    icon: Icons.volunteer_activism_outlined,
+                                    roleTag: 'Relawan ditugaskan',
+                                    name: volunteerNameForTask(linkedTask),
+                                    highlight: false,
                                   ),
                                 ],
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
+                                if (controller.canManageRoster &&
+                                    !request.isLocalPending &&
+                                    !isClosed) ...[
+                                  const SizedBox(height: 12),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      if (request.status == 'OPEN')
+                                        FilledButton.tonal(
+                                          key: ValueKey(
+                                            'help-assign-${request.id}',
+                                          ),
+                                          style: FilledButton.styleFrom(
+                                            minimumSize: const Size(48, 48),
+                                          ),
+                                          onPressed: controller.isBusy
+                                              ? null
+                                              : () async {
+                                                  final res =
+                                                      await showCoordinatorAssignSheet(
+                                                        context,
+                                                        controller: controller,
+                                                        kind: 'ASSISTANCE',
+                                                        subjectKind:
+                                                            request.subjectKind,
+                                                        subjectId:
+                                                            request.subjectId,
+                                                        subjectLabel:
+                                                            subjectName,
+                                                        requestId: request.id,
+                                                        purposeLabel:
+                                                            helpCategoryLabel(
+                                                              request.category,
+                                                            ),
+                                                        expectedVersion:
+                                                            request.version,
+                                                      );
+                                                  if (res != null && mounted) {
+                                                    setState(() {
+                                                      _feedback =
+                                                          'Relawan berhasil ditugaskan untuk $subjectName.';
+                                                      _error = null;
+                                                    });
+                                                  }
+                                                },
+                                          child: const Text('Tugaskan relawan'),
+                                        ),
+                                      OutlinedButton(
+                                        key: ValueKey(
+                                          'help-resolve-${request.id}',
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          minimumSize: const Size(48, 48),
+                                        ),
+                                        onPressed: controller.isBusy
+                                            ? null
+                                            : () => _openResolveSheet(request),
+                                        child: const Text(
+                                          'Selesaikan / Batalkan',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
                 const SizedBox(height: 14),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
-                      child: Text('Tugas lapangan', style: tt.titleLarge),
+                      child: Text(
+                        'Penugasan Relawan di Lapangan',
+                        style: tt.titleLarge,
+                      ),
                     ),
                     if (controller.canManageRoster)
                       TextButton.icon(
@@ -1002,88 +1449,136 @@ class _CoordinatorHelpAndTasksScreenState
                   )
                 else
                   for (final task in tasks)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: JagaSectionCard(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              taskKindLabel(task.kind),
-                              style: tt.titleMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${subjectKindLabel(task.subjectKind)}: ${displaySubjectName(task.subjectKind, task.subjectLabel)}',
-                              style: tt.bodyMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              taskStatusLabel(
-                                task.status,
-                                hasPendingLocal: task.hasPendingLocalUpdate,
-                              ),
-                              style: tt.bodySmall?.copyWith(
-                                color: c.textSecondary,
-                              ),
-                            ),
-                            if (controller.canManageRoster) ...[
-                              const SizedBox(height: 12),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  if (task.status == 'OUTCOME_RECORDED')
-                                    FilledButton.tonal(
-                                      key: ValueKey('task-review-${task.id}'),
-                                      style: FilledButton.styleFrom(
-                                        minimumSize: const Size(48, 48),
+                    Builder(
+                      builder: (context) {
+                        final subjectName = resolveSubjectDisplayName(
+                          controller,
+                          task.subjectKind,
+                          task.subjectId,
+                          task.subjectLabel,
+                        );
+                        final volunteerName = volunteerNameForTask(task);
+                        final statusStyle = _taskStatusVisual(
+                          context,
+                          task.status,
+                          hasPendingLocal: task.hasPendingLocalUpdate,
+                        );
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: JagaSectionCard(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
                                       ),
-                                      onPressed: controller.isBusy
-                                          ? null
-                                          : () => _openReviewSheet(task),
-                                      child: const Text('Tinjau hasil'),
-                                    ),
-                                  if (controller.supportsTaskReassignment &&
-                                      (task.status == 'ASSIGNED' ||
-                                          task.status == 'IN_PROGRESS'))
-                                    OutlinedButton(
-                                      key: ValueKey('task-reassign-${task.id}'),
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(48, 48),
+                                      decoration: BoxDecoration(
+                                        color: c.neutralTint,
+                                        borderRadius: BorderRadius.circular(8),
                                       ),
-                                      onPressed: controller.isBusy
-                                          ? null
-                                          : () async {
-                                              final res =
-                                                  await showCoordinatorAssignSheet(
-                                                    context,
-                                                    controller: controller,
-                                                    kind: task.kind,
-                                                    subjectKind:
-                                                        task.subjectKind,
-                                                    subjectId: task.subjectId,
-                                                    subjectLabel:
-                                                        task.subjectLabel,
-                                                    requestId: task.requestId,
-                                                    existingTask: task,
-                                                  );
-                                              if (res != null && mounted) {
-                                                setState(() {
-                                                  _feedback =
-                                                      'Petugas untuk ${displaySubjectName(task.subjectKind, task.subjectLabel)} diperbarui.';
-                                                  _error = null;
-                                                });
-                                              }
-                                            },
-                                      child: const Text('Ubah petugas'),
+                                      child: Text(
+                                        taskKindLabel(task.kind),
+                                        style: tt.labelSmall?.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
                                     ),
+                                    _StatusPill(
+                                      label: statusStyle.label,
+                                      icon: statusStyle.icon,
+                                      foreground: statusStyle.foreground,
+                                      background: statusStyle.background,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                _ActorInfoRow(
+                                  icon: Icons.volunteer_activism_outlined,
+                                  roleTag: 'Relawan bertugas',
+                                  name: volunteerName,
+                                  highlight: true,
+                                ),
+                                const SizedBox(height: 6),
+                                _ActorInfoRow(
+                                  icon: Icons.home_outlined,
+                                  roleTag: task.subjectKind == 'household'
+                                      ? 'Keluarga dibantu'
+                                      : 'Warga dibantu',
+                                  name: subjectName,
+                                  highlight: false,
+                                ),
+                                if (controller.canManageRoster) ...[
+                                  const SizedBox(height: 12),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      if (task.status == 'OUTCOME_RECORDED')
+                                        FilledButton.tonal(
+                                          key: ValueKey(
+                                            'task-review-${task.id}',
+                                          ),
+                                          style: FilledButton.styleFrom(
+                                            minimumSize: const Size(48, 48),
+                                          ),
+                                          onPressed: controller.isBusy
+                                              ? null
+                                              : () => _openReviewSheet(task),
+                                          child: const Text('Tinjau hasil'),
+                                        ),
+                                      if (controller.supportsTaskReassignment &&
+                                          (task.status == 'ASSIGNED' ||
+                                              task.status == 'IN_PROGRESS'))
+                                        OutlinedButton(
+                                          key: ValueKey(
+                                            'task-reassign-${task.id}',
+                                          ),
+                                          style: OutlinedButton.styleFrom(
+                                            minimumSize: const Size(48, 48),
+                                          ),
+                                          onPressed: controller.isBusy
+                                              ? null
+                                              : () async {
+                                                  final res =
+                                                      await showCoordinatorAssignSheet(
+                                                        context,
+                                                        controller: controller,
+                                                        kind: task.kind,
+                                                        subjectKind:
+                                                            task.subjectKind,
+                                                        subjectId:
+                                                            task.subjectId,
+                                                        subjectLabel:
+                                                            subjectName,
+                                                        requestId:
+                                                            task.requestId,
+                                                        existingTask: task,
+                                                      );
+                                                  if (res != null && mounted) {
+                                                    setState(() {
+                                                      _feedback =
+                                                          'Petugas untuk $subjectName diperbarui.';
+                                                      _error = null;
+                                                    });
+                                                  }
+                                                },
+                                          child: const Text('Ubah petugas'),
+                                        ),
+                                    ],
+                                  ),
                                 ],
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
               ],
             ],
@@ -1376,6 +1871,217 @@ class _CoordinatorNotice extends StatelessWidget {
           fontWeight: FontWeight.w600,
         ),
       ),
+    );
+  }
+}
+
+int _bandOrder(PriorityBand band) => switch (band) {
+  PriorityBand.urgentReview => 0,
+  PriorityBand.assistancePriority => 1,
+  PriorityBand.unassessed => 2,
+  PriorityBand.followUp => 3,
+  PriorityBand.routine => 4,
+};
+
+({String label, IconData icon, Color foreground, Color background})
+_helpStatusVisual(
+  BuildContext context,
+  String status, {
+  required bool isLocalPending,
+}) {
+  final c = context.jaga;
+  if (isLocalPending) {
+    return (
+      label: 'Menunggu terkirim',
+      icon: Icons.schedule,
+      foreground: c.warningText,
+      background: c.warningTint,
+    );
+  }
+  return switch (status.toUpperCase()) {
+    'OPEN' => (
+      label: 'Menunggu penugasan',
+      icon: Icons.error_outline,
+      foreground: c.warningText,
+      background: c.warningTint,
+    ),
+    'ASSIGNED' => (
+      label: 'Sudah ditugaskan',
+      icon: Icons.assignment_ind_outlined,
+      foreground: c.primary,
+      background: c.brandTint,
+    ),
+    'IN_PROGRESS' => (
+      label: 'Sedang ditangani',
+      icon: Icons.directions_run,
+      foreground: c.primaryOnColor,
+      background: c.primary,
+    ),
+    'RESOLVED' => (
+      label: 'Selesai ditangani',
+      icon: Icons.check_circle_outline,
+      foreground: c.successText,
+      background: c.successTint,
+    ),
+    'CANCELLED' => (
+      label: 'Dibatalkan',
+      icon: Icons.cancel_outlined,
+      foreground: c.textSecondary,
+      background: c.neutralTint,
+    ),
+    _ => (
+      label: helpRequestStatusLabel(status, isLocalPending: false),
+      icon: Icons.info_outline,
+      foreground: c.textSecondary,
+      background: c.neutralTint,
+    ),
+  };
+}
+
+({String label, IconData icon, Color foreground, Color background})
+_taskStatusVisual(
+  BuildContext context,
+  String status, {
+  required bool hasPendingLocal,
+}) {
+  final c = context.jaga;
+  if (hasPendingLocal) {
+    return (
+      label: 'Pembaruan menunggu terkirim',
+      icon: Icons.schedule,
+      foreground: c.warningText,
+      background: c.warningTint,
+    );
+  }
+  return switch (status.toUpperCase()) {
+    'ASSIGNED' => (
+      label: 'Menunggu relawan mulai',
+      icon: Icons.assignment_turned_in_outlined,
+      foreground: c.primary,
+      background: c.brandTint,
+    ),
+    'IN_PROGRESS' => (
+      label: 'Sedang dikerjakan di lapangan',
+      icon: Icons.directions_walk,
+      foreground: c.primaryOnColor,
+      background: c.primary,
+    ),
+    'OUTCOME_RECORDED' => (
+      label: 'Hasil masuk · Perlu ditinjau',
+      icon: Icons.rate_review_outlined,
+      foreground: c.warningText,
+      background: c.warningTint,
+    ),
+    'REVIEWED' => (
+      label: 'Sudah ditinjau koordinator',
+      icon: Icons.verified_outlined,
+      foreground: c.successText,
+      background: c.successTint,
+    ),
+    'CANCELLED' => (
+      label: 'Dibatalkan',
+      icon: Icons.cancel_outlined,
+      foreground: c.textSecondary,
+      background: c.neutralTint,
+    ),
+    _ => (
+      label: taskStatusLabel(status, hasPendingLocal: false),
+      icon: Icons.info_outline,
+      foreground: c.textSecondary,
+      background: c.neutralTint,
+    ),
+  };
+}
+
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({
+    required this.label,
+    required this.icon,
+    required this.foreground,
+    required this.background,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color foreground;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: foreground),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              style: tt.labelSmall?.copyWith(
+                color: foreground,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActorInfoRow extends StatelessWidget {
+  const _ActorInfoRow({
+    required this.icon,
+    required this.roleTag,
+    required this.name,
+    required this.highlight,
+  });
+
+  final IconData icon;
+  final String roleTag;
+  final String name;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.jaga;
+    final tt = Theme.of(context).textTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(
+            icon,
+            size: 16,
+            color: highlight ? c.primary : c.textSecondary,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                roleTag,
+                style: tt.labelSmall?.copyWith(color: c.textSecondary),
+              ),
+              Text(
+                name,
+                style: highlight
+                    ? tt.titleMedium
+                    : tt.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

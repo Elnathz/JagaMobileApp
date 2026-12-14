@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/state/app_controller.dart';
 import '../../app/theme/jaga_tokens.dart';
+import '../../core/models/models.dart';
 import '../../shared/widgets/jaga_motion.dart';
 import '../../shared/widgets/jaga_widgets.dart';
 import '../guides/guides_screen.dart';
@@ -89,14 +90,108 @@ class _GuestHomeTab extends StatefulWidget {
 class _GuestHomeTabState extends State<_GuestHomeTab> {
   int _filter = 0;
   static const _filters = ['Terdekat', 'Relevan', 'Terbaru'];
+  bool _isLocating = false;
+  String? _gpsNotice;
+
+  static int _levelRank(String? raw) {
+    final lower = (raw ?? '').toLowerCase();
+    if (lower.contains('awas') || lower.contains('level iv')) return 4;
+    if (lower.contains('siaga') || lower.contains('level iii')) return 3;
+    if (lower.contains('waspada') || lower.contains('level ii')) return 2;
+    if (lower.contains('normal') || lower.contains('level i')) return 1;
+    return 0;
+  }
+
+  Future<void> _detectNearestVolcanoes() async {
+    if (_isLocating) return;
+    setState(() {
+      _isLocating = true;
+      _gpsNotice = null;
+    });
+    try {
+      final result = await widget.controller.requestOneShotLocation();
+      if (!mounted) return;
+      if (widget.controller.selectNearestVolcano(result) == null) {
+        setState(() {
+          _gpsNotice =
+              'Lokasi perangkat belum tersedia. Menampilkan gunung berdasarkan status resmi.';
+        });
+        return;
+      }
+      setState(() {
+        _gpsNotice =
+            'Jarak garis lurus dihitung sekali dari lokasi Anda (tidak disimpan dan bukan radius aman).';
+      });
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
+  }
+
+  ReportVersionView? _featuredReportForFilter({
+    required List<VolcanoView> volcanoes,
+    required List<ReportVersionView> currentReports,
+    required Map<String, double> distances,
+  }) {
+    if (currentReports.isEmpty) return widget.controller.latestReport;
+    if (_filter == 0) {
+      if (distances.isNotEmpty) {
+        String? nearestId;
+        double bestKm = double.infinity;
+        for (final entry in distances.entries) {
+          if (entry.value < bestKm) {
+            bestKm = entry.value;
+            nearestId = entry.key;
+          }
+        }
+        if (nearestId != null) {
+          for (final r in currentReports) {
+            if (r.volcanoId == nearestId) return r;
+          }
+        }
+      }
+    } else if (_filter == 1) {
+      final sorted = List<ReportVersionView>.of(currentReports)
+        ..sort((a, b) {
+          final cmp = _levelRank(b.levelRaw).compareTo(_levelRank(a.levelRaw));
+          if (cmp != 0) return cmp;
+          return a.volcanoName.compareTo(b.volcanoName);
+        });
+      return sorted.first;
+    } else if (_filter == 2) {
+      final sorted = List<ReportVersionView>.of(currentReports)
+        ..sort((a, b) {
+          final ta = a.issuedAtUtc ?? a.fetchedAtUtc;
+          final tb = b.issuedAtUtc ?? b.fetchedAtUtc;
+          if (ta != null && tb != null) return tb.compareTo(ta);
+          if (tb != null) return 1;
+          if (ta != null) return -1;
+          return b.versionSeq.compareTo(a.versionSeq);
+        });
+      return sorted.first;
+    }
+    return widget.controller.latestReport ?? currentReports.first;
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.jaga;
     final tt = Theme.of(context).textTheme;
-    final report = widget.controller.latestReport;
     final volcanoes = widget.controller.publicVolcanoes;
-    final primaryVolcano = volcanoes.isNotEmpty ? volcanoes.first : null;
+    final currentReports = widget.controller.currentReports;
+    final distances = widget.controller.volcanoDistancesKm;
+    final report = _featuredReportForFilter(
+      volcanoes: volcanoes,
+      currentReports: currentReports,
+      distances: distances,
+    );
+    final featuredDistance = report != null
+        ? distances[report.volcanoId]
+        : null;
+    final sortMode = switch (_filter) {
+      0 => VolcanoConditionSortMode.nearest,
+      1 => VolcanoConditionSortMode.relevant,
+      _ => VolcanoConditionSortMode.latest,
+    };
 
     return SafeArea(
       bottom: false,
@@ -185,7 +280,7 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
               child: JagaVolcanoCard(
                 key: ValueKey('${report.id}-$_filter'),
                 report: report,
-                distanceKm: primaryVolcano?.distanceKm,
+                distanceKm: featuredDistance,
                 onOpenDetail: () {
                   Navigator.of(context).push(
                     jagaPageRoute<void>(
@@ -213,7 +308,44 @@ class _GuestHomeTabState extends State<_GuestHomeTab> {
                 ],
               ),
             ),
+          if (_gpsNotice != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _gpsNotice!,
+              style: tt.bodySmall?.copyWith(color: c.textSecondary),
+            ),
+          ],
           const SizedBox(height: 16),
+          if (volcanoes.isNotEmpty) ...[
+            JagaVolcanoConditionSection(
+              volcanoes: volcanoes,
+              reports: currentReports,
+              sortMode: sortMode,
+              distancesKmByVolcanoId: distances,
+              onRequestNearestGps: _detectNearestVolcanoes,
+              isLocatingNearest: _isLocating,
+              preferredVolcanoId:
+                  widget.controller.preferredVolcanoId ?? report?.volcanoId,
+              onOpenMap: () => widget.onSwitchTab(1),
+              onSelectVolcano: (volcano, selectedReport) {
+                widget.controller.selectVolcano(volcano.id);
+                if (selectedReport != null) {
+                  Navigator.of(context).push(
+                    jagaPageRoute<void>(
+                      context,
+                      ReportDetailScreen(
+                        controller: widget.controller,
+                        report: selectedReport,
+                      ),
+                    ),
+                  );
+                } else {
+                  widget.onSwitchTab(1);
+                }
+              },
+            ),
+            const SizedBox(height: 16),
+          ],
           JagaSectionCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             radius: 22,
