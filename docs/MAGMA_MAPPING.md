@@ -1,5 +1,11 @@
 # MAGMA Mapping — Live Integration Gate (G01 / G06)
 
+### Supplemental mapping checked 15 December 2026
+
+The published PVMBG Postman examples were inspected without making requests to the live MAGMA data service. The catalogue supplies `ga_status` and optional `since.date`; JAGA stores the effective date and the catalogue fetch time separately from VAR dates. VAR supplies `laporan_terakhir.visual.deskripsi` and `laporan_terakhir.gempa.deskripsi[]`. The public point check accepts `lat` and `lng` and uses `data.provinsi`, `data.kab_kota`, and the optional `data.volcano.namobj` and `remark`. JAGA sends coordinates only for the requested check and does not store them.
+
+`GET /api/v2/volcano/ven` supplies a paginated `data[]` with `code_ga`, `iso_datetime`, `deskripsi`, and optional `share.url`. `GET /api/v2/press-release` supplies `data[]` with `title`, `date`, `detail_url`, and an optional `volcano.code`. The supplemental worker normalizes these fields, uses the existing bearer and quota, and caches results for 30 minutes. `MAGMA_SUPPLEMENTAL_VERIFIED` remains off by default. Live enablement requires the source and contract review described in `docs/CONTENT_SOURCES.md`.
+
 **Status: VERIFIED (2026-12-11).**
 Official source: PVMBG MAGMA Open API v2 Postman Documentation (`https://documenter.getpostman.com/view/8106830/2sBY4Mu1rW`) & panitia MAGMA API Hackathon 2026 briefing (official GeoServer WMS workspace `pmbgi`).
 

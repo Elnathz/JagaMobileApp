@@ -103,9 +103,18 @@ struct MagmaVolcanoListItem {
     ga_code: String,
     ga_nama_gapi: String,
     #[serde(default)]
+    ga_status: Option<i32>,
+    #[serde(default)]
+    since: Option<MagmaCatalogueDate>,
+    #[serde(default)]
     ga_lat_gapi: Option<f64>,
     #[serde(default)]
     ga_lon_gapi: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MagmaCatalogueDate {
+    date: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +151,20 @@ struct MagmaVarReport {
     tanggal: Option<String>,
     #[serde(default)]
     rekomendasi: Option<String>,
+    #[serde(default)]
+    visual: Option<MagmaVisualObservation>,
+    #[serde(default)]
+    gempa: Option<MagmaSeismicObservation>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MagmaVisualObservation {
+    deskripsi: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MagmaSeismicObservation {
+    deskripsi: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +173,32 @@ struct MagmaVarShare {
     url: Option<String>,
     #[serde(default)]
     description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MagmaPage<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct MagmaEruptionNotice {
+    code_ga: String,
+    iso_datetime: Option<String>,
+    deskripsi: Option<String>,
+    share: Option<MagmaVarShare>,
+}
+
+#[derive(Deserialize)]
+struct MagmaSpecialReport {
+    title: String,
+    date: Option<String>,
+    detail_url: Option<String>,
+    volcano: Option<MagmaSpecialVolcano>,
+}
+
+#[derive(Deserialize)]
+struct MagmaSpecialVolcano {
+    code: String,
 }
 
 #[derive(Clone)]
@@ -291,7 +340,18 @@ impl LiveMagmaClient {
                 continue;
             }
             let (lat, lon, verified) = normalize_coords(item.ga_lat_gapi, item.ga_lon_gapi);
-            let id = upsert_live_volcano(pool, &code, name, lat, lon, verified).await?;
+            let id = upsert_live_volcano(
+                pool,
+                &code,
+                name,
+                (lat, lon, verified),
+                item.ga_status,
+                item.since
+                    .as_ref()
+                    .and_then(|since| since.date.as_deref())
+                    .and_then(parse_catalogue_date),
+            )
+            .await?;
             volcano_ids.insert(code, id);
         }
 
@@ -341,17 +401,35 @@ impl LiveMagmaClient {
                         item.gunung_api.koordinat.as_ref().and_then(|c| c.latitude),
                         item.gunung_api.koordinat.as_ref().and_then(|c| c.longitude),
                     );
-                    let id = upsert_live_volcano(pool, &code, name, lat, lon, verified).await?;
+                    let id =
+                        upsert_live_volcano(pool, &code, name, (lat, lon, verified), None, None)
+                            .await?;
                     volcano_ids.insert(code.clone(), id);
                     id
                 }
             };
 
             let normalized = normalize_var_item(item, &code);
-            let (_, _, created) =
+            let (report_id, _, created) =
                 record_report_version_if_changed(pool, volcano_id, MagmaMode::Live, &normalized)
                     .await
                     .map_err(|e| LiveSyncError::Normalize(e.to_string()))?;
+
+            let visual = item
+                .laporan_terakhir
+                .visual
+                .as_ref()
+                .and_then(|v| v.deskripsi.as_deref());
+            let seismic = item
+                .laporan_terakhir
+                .gempa
+                .as_ref()
+                .and_then(|g| g.deskripsi.as_deref());
+            if visual.is_some() || seismic.is_some() {
+                sqlx::query("UPDATE report_versions SET visual_observation = COALESCE(visual_observation, $1),
+                    seismic_observations = COALESCE(seismic_observations, $2) WHERE id = $3 AND mode = 'live'")
+                    .bind(visual).bind(seismic).bind(report_id).execute(pool).await?;
+            }
 
             reports_processed += 1;
             if created {
@@ -819,6 +897,74 @@ impl LiveMagmaClient {
             .map_err(|e| LiveSyncError::UpstreamParse(format!("JSON decode failed: {e}")))
     }
 
+    async fn refresh_volcano_notices(&self, pool: &PgPool) -> Result<(), LiveSyncError> {
+        const KEY: &str = "volcano_notices:live";
+        let now = OffsetDateTime::now_utc();
+        let expires: Option<OffsetDateTime> =
+            sqlx::query_scalar("SELECT expires_at FROM upstream_cache WHERE cache_key = $1")
+                .bind(KEY)
+                .fetch_optional(pool)
+                .await?
+                .flatten();
+        if expires.is_some_and(|until| until > now) {
+            return Ok(());
+        }
+        let token = self.ensure_bearer_token(pool, now).await?;
+        let expires_at = now + time::Duration::minutes(30);
+        // Reserve both requests against the same PVMBG quota as catalogue and VAR.
+        if !reserve_official_quota(
+            pool,
+            &self.credential_fp,
+            "api_v2",
+            now,
+            self.cfg.quota_per_minute,
+            self.cfg.quota_per_day,
+        )
+        .await?
+        {
+            return Err(LiveSyncError::QuotaExceeded);
+        }
+        let eruptions: MagmaPage<MagmaEruptionNotice> = self
+            .fetch_bearer_json(pool, &self.endpoint_url("/api/v2/volcano/ven"), &token, now)
+            .await?;
+        if !reserve_official_quota(
+            pool,
+            &self.credential_fp,
+            "api_v2",
+            now,
+            self.cfg.quota_per_minute,
+            self.cfg.quota_per_day,
+        )
+        .await?
+        {
+            return Err(LiveSyncError::QuotaExceeded);
+        }
+        let specials: MagmaPage<MagmaSpecialReport> = self
+            .fetch_bearer_json(
+                pool,
+                &self.endpoint_url("/api/v2/press-release"),
+                &token,
+                now,
+            )
+            .await?;
+        let records = eruptions.data.into_iter().take(30).map(|notice| serde_json::json!({
+            "code": notice.code_ga.trim().to_ascii_uppercase(), "kind": "eruption",
+            "date": notice.iso_datetime, "text": notice.deskripsi,
+            "url": notice.share.and_then(|share| share.url),
+        })).chain(specials.data.into_iter().take(30).filter_map(|notice| {
+            let volcano = notice.volcano?;
+            Some(serde_json::json!({"code": volcano.code.trim().to_ascii_uppercase(), "kind": "special",
+                "date": notice.date, "text": notice.title, "url": notice.detail_url}))
+        })).collect::<Vec<_>>();
+        sqlx::query("INSERT INTO upstream_cache (cache_key, classification, payload_ref, fetched_at, last_success_at, expires_at, last_attempt_at)
+            VALUES ($1, 'live', $2, $3, $3, $4, $3)
+            ON CONFLICT (cache_key) DO UPDATE SET classification = 'live', payload_ref = EXCLUDED.payload_ref,
+                fetched_at = EXCLUDED.fetched_at, last_success_at = EXCLUDED.last_success_at,
+                expires_at = EXCLUDED.expires_at, last_attempt_at = EXCLUDED.last_attempt_at")
+            .bind(KEY).bind(serde_json::json!(records)).bind(now).bind(expires_at).execute(pool).await?;
+        Ok(())
+    }
+
     async fn handle_fetch_error(
         &self,
         pool: &PgPool,
@@ -893,6 +1039,7 @@ impl LiveMagmaClient {
 pub fn spawn_live_magma_poller(
     client: LiveMagmaClient,
     pool: PgPool,
+    supplemental_verified: bool,
 ) -> tokio::task::JoinHandle<()> {
     let interval = client.poll_interval();
     tokio::spawn(async move {
@@ -909,6 +1056,16 @@ pub fn spawn_live_magma_poller(
                         reports_created = report.reports_created,
                         "magma live sync cycle completed"
                     );
+                    if supplemental_verified && !report.skipped_fresh_cache {
+                        if let Err(err) = client.refresh_volcano_notices(&pool).await {
+                            if matches!(err, LiveSyncError::RateLimited { .. }) {
+                                let _ = client
+                                    .handle_fetch_error(&pool, OffsetDateTime::now_utc(), &err)
+                                    .await;
+                            }
+                            tracing::warn!("magma supplemental notices unavailable");
+                        }
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "magma live sync cycle degraded/failed");
@@ -1042,6 +1199,12 @@ fn normalize_coords(lat: Option<f64>, lon: Option<f64>) -> (Option<f64>, Option<
     }
 }
 
+fn parse_catalogue_date(raw: &str) -> Option<time::Date> {
+    let value = raw.trim().get(..10)?;
+    let fmt = format_description::parse_borrowed::<2>("[year]-[month]-[day]").ok()?;
+    time::Date::parse(value, &fmt).ok()
+}
+
 fn normalize_var_item(item: &MagmaVarItem, code: &str) -> NormalizedReport {
     let noticenumber = item
         .laporan_terakhir
@@ -1117,20 +1280,23 @@ async fn upsert_live_volcano(
     pool: &PgPool,
     source_key: &str,
     name: &str,
-    lat: Option<f64>,
-    lon: Option<f64>,
-    coords_verified: bool,
+    coordinates: (Option<f64>, Option<f64>, bool),
+    activity_level: Option<i32>,
+    activity_since: Option<time::Date>,
 ) -> Result<Uuid, sqlx::Error> {
+    let (lat, lon, coords_verified) = coordinates;
     let new_id = Uuid::new_v4();
     let id: Uuid = sqlx::query_scalar(
         r#"
-        INSERT INTO public_volcanoes (id, source_key, mode, name, latitude, longitude, coords_verified)
-        VALUES ($1, $2, 'live', $3, $4, $5, $6)
+        INSERT INTO public_volcanoes (id, source_key, mode, name, latitude, longitude, coords_verified, activity_level, activity_since)
+        VALUES ($1, $2, 'live', $3, $4, $5, $6, $7, $8)
         ON CONFLICT (source_key, mode) DO UPDATE SET
             name = EXCLUDED.name,
             latitude = EXCLUDED.latitude,
             longitude = EXCLUDED.longitude,
             coords_verified = EXCLUDED.coords_verified,
+            activity_level = EXCLUDED.activity_level,
+            activity_since = EXCLUDED.activity_since,
             received_at = NOW()
         RETURNING id
         "#,
@@ -1141,6 +1307,8 @@ async fn upsert_live_volcano(
     .bind(lat)
     .bind(lon)
     .bind(coords_verified)
+    .bind(activity_level.filter(|level| (1..=4).contains(level)).map(|level| level as i16))
+    .bind(activity_since.filter(|_| activity_level.is_some_and(|level| (1..=4).contains(&level))))
     .fetch_one(pool)
     .await?;
     Ok(id)
