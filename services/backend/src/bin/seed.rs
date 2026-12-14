@@ -62,11 +62,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vol_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000072")?;
     let res_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000073")?;
     let first_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000074")?;
+    let posko_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000075")?;
+    let coord_clean_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000076")?;
+    let vol_clean_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000077")?;
+    let res_clean_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000078")?;
+    let rt01_clean_acc = Uuid::parse_str("10000000-0000-4000-8000-000000000079")?;
 
     let coord_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000081")?;
     let vol_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000082")?;
     let res_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000083")?;
     let first_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000084")?;
+    let posko_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000085")?;
+    let coord_clean_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000086")?;
+    let vol_clean_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000087")?;
+    let res_clean_mem = Uuid::parse_str("10000000-0000-4000-8000-000000000088")?;
+    let rt01_clean_mem = Uuid::parse_str("10000000-0000-4000-8000-00000000008a")?;
 
     let mut tx = db.begin().await?;
 
@@ -86,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
-    // 2. Demo accounts & memberships (Argon2id hashed)
+    // 2. Accounts & memberships (Argon2id hashed; clean aliases + test-compat usernames)
     for (acc_id, uname, mem_id, role, area_id, must_change) in [
         (
             coord_acc,
@@ -120,6 +130,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(rt01_id),
             true,
         ),
+        (posko_acc, "posko", posko_mem, "volunteer", None, false),
+        (
+            coord_clean_acc,
+            "koordinator",
+            coord_clean_mem,
+            "coordinator",
+            None,
+            false,
+        ),
+        (
+            vol_clean_acc,
+            "relawan",
+            vol_clean_mem,
+            "volunteer",
+            Some(rt01_id),
+            false,
+        ),
+        (
+            res_clean_acc,
+            "warga",
+            res_clean_mem,
+            "resident",
+            Some(rt01_id),
+            false,
+        ),
+        (
+            rt01_clean_acc,
+            "koor_rt01",
+            rt01_clean_mem,
+            "coordinator",
+            Some(rt01_id),
+            false,
+        ),
     ] {
         sqlx::query(
             r#"
@@ -149,7 +192,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     }
 
-    // 3. 12 households + 24 residents (2 per household)
+    // 3. 12 households + 24 residents (2 per household) with realistic Indonesian names
+    const RESIDENT_NAMES: [&str; 24] = [
+        "Budi", "Sari", "Dimas", "Nisa", "Raka", "Lina", "Agus", "Maya", "Bayu", "Dewi", "Fajar",
+        "Rani", "Ari", "Wulan", "Teguh", "Fitri", "Hadi", "Ratna", "Yoga", "Nanda", "Rizki",
+        "Intan", "Bima", "Ayu",
+    ];
     let mut hh_ids = Vec::with_capacity(12);
     let mut res_ids = Vec::with_capacity(24);
     for i in 1..=12usize {
@@ -186,13 +234,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let r_id = fixture_uuid("0200", r_idx)?;
             res_ids.push((r_id, hh_id, area_id));
             let age_band = if r_idx % 4 == 0 { "ELDERLY" } else { "ADULT" };
+            let r_name = RESIDENT_NAMES[(r_idx - 1) % RESIDENT_NAMES.len()];
             sqlx::query(
                 "INSERT INTO residents (id, community_id, household_id, display_name, age_band, active, assessed_source) VALUES ($1, $2, $3, $4, $5, TRUE, 'synthetic_fixture') ON CONFLICT (id) DO NOTHING",
             )
             .bind(r_id)
             .bind(community_id)
             .bind(hh_id)
-            .bind(format!("Warga Simulasi {r_idx:02}"))
+            .bind(r_name)
             .bind(age_band)
             .execute(&mut *tx)
             .await?;
@@ -407,13 +456,101 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for idx in 1..=3usize {
         let hh_id = hh_ids[idx + 7].0; // gap households RT03
         sqlx::query(
-            "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, household_id, cycle_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'household', $3, $4, $5, 'ASSIGNED', $6) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, household_id, cycle_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'household', $3, $4, $5, 'ASSIGNED', $6) ON CONFLICT DO NOTHING",
         )
         .bind(fixture_uuid("0900", idx)?)
         .bind(community_id)
         .bind(hh_id)
         .bind(cycle_id)
         .bind(vol_mem)
+        .bind(coord_acc)
+        .execute(&mut *tx)
+        .await?;
+
+        let clean_hh_id = hh_ids[idx + 3].0;
+        sqlx::query(
+            "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, household_id, cycle_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'OUTREACH', 'household', $3, $4, $5, 'ASSIGNED', $6) ON CONFLICT DO NOTHING",
+        )
+        .bind(fixture_uuid("0910", idx)?)
+        .bind(community_id)
+        .bind(clean_hh_id)
+        .bind(cycle_id)
+        .bind(vol_clean_mem)
+        .bind(coord_acc)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // Extra volunteer EVAC_SUPPORT outreach/escort task in RT01
+    sqlx::query(
+        "INSERT INTO tasks (id, community_id, mode, kind, subject_kind, resident_id, operation_id, assignee_membership_id, status, created_by) VALUES ($1, $2, 'operational', 'EVAC_SUPPORT', 'resident', $3, $4, $5, 'ASSIGNED', $6) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(fixture_uuid("0900", 10)?)
+    .bind(community_id)
+    .bind(res_ids[1].0)
+    .bind(op_id)
+    .bind(vol_clean_mem)
+    .bind(coord_acc)
+    .execute(&mut *tx)
+    .await?;
+
+    // Grants for posko & relawan (including contingency_record so offline field alerts work cleanly)
+    for (gid, mem_id, cap, area_opt, site_opt, op_opt) in [
+        (
+            fixture_uuid("0b00", 1)?,
+            posko_mem,
+            "verify_whereabouts",
+            None,
+            Some(site_a_id),
+            Some(op_id),
+        ),
+        (
+            fixture_uuid("0b00", 2)?,
+            posko_mem,
+            "contingency_record",
+            None,
+            Some(site_a_id),
+            Some(op_id),
+        ),
+        (
+            fixture_uuid("0b00", 3)?,
+            posko_mem,
+            "review_conflict",
+            None,
+            Some(site_a_id),
+            Some(op_id),
+        ),
+        (
+            fixture_uuid("0b00", 4)?,
+            vol_mem,
+            "contingency_record",
+            Some(rt01_id),
+            None,
+            Some(op_id),
+        ),
+        (
+            fixture_uuid("0b00", 5)?,
+            vol_clean_mem,
+            "contingency_record",
+            Some(rt01_id),
+            None,
+            Some(op_id),
+        ),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO staff_grants (id, community_id, membership_id, capability, area_id, site_id, operation_id, mode, granted_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'operational', $8)
+            ON CONFLICT (id) DO NOTHING
+            "#,
+        )
+        .bind(gid)
+        .bind(community_id)
+        .bind(mem_id)
+        .bind(cap)
+        .bind(area_opt)
+        .bind(site_opt)
+        .bind(op_opt)
         .bind(coord_acc)
         .execute(&mut *tx)
         .await?;
@@ -428,27 +565,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
-    // Link warga_demo to RT01-001 household and subject grant
+    // Link resident demo + clean alias to RT01-001 household and subject grant
     let demo_hh_id = hh_ids[0].0;
-    sqlx::query("UPDATE memberships SET household_id = $2 WHERE id = $1 AND household_id IS NULL")
-        .bind(res_mem)
+    for (mem_id, subj_id) in [
+        (res_mem, "10000000-0000-4000-8000-000000000089"),
+        (res_clean_mem, "10000000-0000-4000-8000-00000000008b"),
+    ] {
+        sqlx::query(
+            "UPDATE memberships SET household_id = $2 WHERE id = $1 AND household_id IS NULL",
+        )
+        .bind(mem_id)
         .bind(demo_hh_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        r#"
-        INSERT INTO account_subjects (id, community_id, membership_id, household_id, granted_by)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (id) DO NOTHING
-        "#,
-    )
-    .bind(Uuid::parse_str("10000000-0000-4000-8000-000000000089")?)
-    .bind(community_id)
-    .bind(res_mem)
-    .bind(demo_hh_id)
-    .bind(coord_acc)
-    .execute(&mut *tx)
-    .await?;
+        sqlx::query(
+            r#"
+            INSERT INTO account_subjects (id, community_id, membership_id, household_id, granted_by)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (id) DO NOTHING
+            "#,
+        )
+        .bind(Uuid::parse_str(subj_id)?)
+        .bind(community_id)
+        .bind(mem_id)
+        .bind(demo_hh_id)
+        .bind(coord_acc)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     // 9. Synthetic corridor routing graph (SIMULASI) — operational & drill isolated
     // Topology: A -> B (250m) -> D (250m) [500m primary] and A -> C (400m) -> D (400m) [800m alternate]

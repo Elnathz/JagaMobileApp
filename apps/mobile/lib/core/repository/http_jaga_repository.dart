@@ -155,6 +155,7 @@ class HttpJagaRepository implements JagaRepository {
   final _inboxCtrl = StreamController<List<InboxItemView>>.broadcast();
   final _roadGraphCtrl = StreamController<AppMode>.broadcast();
   final _roadReportsCtrl = StreamController<AppMode>.broadcast();
+  final _communityRoadReportsCtrl = StreamController<AppMode>.broadcast();
   final _governanceCtrl = StreamController<AppMode>.broadcast();
   final _handoverCtrl = StreamController<AppMode>.broadcast();
   final _recoveryCtrl = StreamController<AppMode>.broadcast();
@@ -164,6 +165,8 @@ class HttpJagaRepository implements JagaRepository {
   final Map<AppMode, RoadGraphSnapshotView> _roadGraphs =
       <AppMode, RoadGraphSnapshotView>{};
   final Map<AppMode, List<RoadReportView>> _roadReports =
+      <AppMode, List<RoadReportView>>{};
+  final Map<AppMode, List<RoadReportView>> _communityRoadReports =
       <AppMode, List<RoadReportView>>{};
   final Set<AppMode> _roadGraphRefreshStarted = <AppMode>{};
   final Map<AppMode, List<ReviewCaseView>> _reviews =
@@ -553,6 +556,35 @@ class HttpJagaRepository implements JagaRepository {
     }
   }
 
+  Future<void> _refreshCommunityRoadReportsFor(AppMode mode) async {
+    final labels = <String, String>{
+      if (_roadGraphs[mode] != null)
+        for (final s in _roadGraphs[mode]!.segments) s.segmentId: s.label,
+    };
+    try {
+      final items = await _withBearerRetry(
+        (token) => _roadReportsApi.fetchCommunityRoadReports(
+          mode: mode,
+          accessToken: token,
+          expectedDataMode: _session.dataMode,
+          expectedScopeEpoch: _session.scopeEpoch,
+          segmentLabels: labels,
+        ),
+      );
+      if (!_disposed) {
+        _communityRoadReports[mode] = List<RoadReportView>.unmodifiable(items);
+        _communityRoadReportsCtrl.add(mode);
+      }
+    } on AppFailure catch (failure) {
+      if (failure.kind == AppFailureKind.forbidden ||
+          failure.kind == AppFailureKind.unavailable ||
+          failure.kind == AppFailureKind.notFound) {
+        return;
+      }
+      rethrow;
+    }
+  }
+
   @override
   Stream<List<GuideItemView>> watchPublicGuides() {
     _ensurePublicRefresh();
@@ -807,6 +839,7 @@ class HttpJagaRepository implements JagaRepository {
       _inbox = const <InboxItemView>[];
       if (!_disposed) _inboxCtrl.add(_inbox);
       _roadReports.clear();
+      _communityRoadReports.clear();
       _roadGraphRefreshStarted.clear();
       _clearGovernanceAndHandoverMemory();
       _emitSession(state);
@@ -830,11 +863,14 @@ class HttpJagaRepository implements JagaRepository {
         _inbox = const <InboxItemView>[];
         if (!_disposed) _inboxCtrl.add(_inbox);
         _roadReports.clear();
+        _communityRoadReports.clear();
         _roadGraphs.remove(AppMode.drill);
         _clearGovernanceAndHandoverMemory();
         if (!_disposed) {
           _roadReportsCtrl.add(AppMode.operational);
           _roadReportsCtrl.add(AppMode.drill);
+          _communityRoadReportsCtrl.add(AppMode.operational);
+          _communityRoadReportsCtrl.add(AppMode.drill);
         }
         _emitSession(SessionState.guest(dataMode: previous.dataMode));
         try {
@@ -995,6 +1031,8 @@ class HttpJagaRepository implements JagaRepository {
         await _flushRoadReportDrafts(session);
         assertActive();
         await _refreshRoadReportsFor(session.appMode);
+        assertActive();
+        await _refreshCommunityRoadReportsFor(session.appMode);
         assertActive();
         if (_canRelayQr(session.role)) {
           await _ignoreNotRouted(
@@ -1565,6 +1603,16 @@ class HttpJagaRepository implements JagaRepository {
   }
 
   @override
+  Stream<List<RoadReportView>> watchCommunityRoadReports(AppMode mode) async* {
+    yield _communityRoadReports[mode] ?? const <RoadReportView>[];
+    await for (final updatedMode in _communityRoadReportsCtrl.stream) {
+      if (updatedMode == mode) {
+        yield _communityRoadReports[mode] ?? const <RoadReportView>[];
+      }
+    }
+  }
+
+  @override
   Future<AppResult<RoadReportView>> submitRoadReport(
     CreateRoadReportCommand command,
   ) => guardIo(() async {
@@ -1591,6 +1639,16 @@ class HttpJagaRepository implements JagaRepository {
       current.insert(0, created);
       _roadReports[command.mode] = List<RoadReportView>.unmodifiable(current);
       if (!_disposed) _roadReportsCtrl.add(command.mode);
+
+      final community = List<RoadReportView>.from(
+        _communityRoadReports[command.mode] ?? const <RoadReportView>[],
+      );
+      community.removeWhere((r) => r.reportId == created.reportId);
+      community.insert(0, created);
+      _communityRoadReports[command.mode] = List<RoadReportView>.unmodifiable(
+        community,
+      );
+      if (!_disposed) _communityRoadReportsCtrl.add(command.mode);
       return created;
     } on AppFailure catch (failure) {
       if ((failure.kind == AppFailureKind.offline ||
@@ -1611,6 +1669,74 @@ class HttpJagaRepository implements JagaRepository {
       }
       rethrow;
     }
+  });
+
+  @override
+  Future<AppResult<EndorseRoadReportResult>> endorseRoadReport({
+    required String reportId,
+    required AppMode mode,
+  }) => guardIo(() async {
+    final labels = <String, String>{
+      if (_roadGraphs[mode] != null)
+        for (final s in _roadGraphs[mode]!.segments) s.segmentId: s.label,
+    };
+    final result = await _withBearerRetry(
+      (token) => _roadReportsApi.endorseRoadReport(
+        reportId: reportId,
+        mode: mode,
+        accessToken: token,
+        expectedDataMode: _session.dataMode,
+        expectedScopeEpoch: _session.scopeEpoch,
+        segmentLabels: labels,
+      ),
+    );
+    void upsertInto(
+      Map<AppMode, List<RoadReportView>> store,
+      StreamController<AppMode> ctrl,
+    ) {
+      final list = List<RoadReportView>.from(
+        store[mode] ?? const <RoadReportView>[],
+      );
+      final idx = list.indexWhere((r) => r.reportId == reportId);
+      if (idx != -1) {
+        list[idx] = result.report;
+      } else {
+        list.insert(0, result.report);
+      }
+      store[mode] = List<RoadReportView>.unmodifiable(list);
+      if (!_disposed) ctrl.add(mode);
+    }
+
+    upsertInto(_communityRoadReports, _communityRoadReportsCtrl);
+    if ((_roadReports[mode] ?? const <RoadReportView>[]).isNotEmpty) {
+      upsertInto(_roadReports, _roadReportsCtrl);
+    }
+
+    final existingGraph = _roadGraphs[mode];
+    if (existingGraph != null && result.restrictionStatus != null) {
+      final nextSegments = existingGraph.segments
+          .map(
+            (seg) => seg.segmentId == result.report.segmentId
+                ? seg.copyWith(
+                    status: () => result.restrictionStatus,
+                    restrictionReason: () =>
+                        result.reason ?? seg.restrictionReason,
+                  )
+                : seg,
+          )
+          .toList(growable: false);
+      final updatedGraph = existingGraph.copyWith(
+        routingRevision: result.routingRevision,
+        asOfUtc: DateTime.now().toUtc(),
+        segments: nextSegments,
+      );
+      _roadGraphs[mode] = updatedGraph;
+      if (!_disposed) _roadGraphCtrl.add(mode);
+    }
+    unawaited(
+      _refreshRoadGraphFor(mode, dataMode: _session.dataMode).catchError((_) {}),
+    );
+    return result;
   });
 
   @override
@@ -2105,6 +2231,26 @@ class HttpJagaRepository implements JagaRepository {
         refreshKey: 'handover:${mode.wireName}',
         refresh: () => _refreshHandoversFor(mode),
       );
+
+  @override
+  Future<AppResult<List<HandoverRecipientView>>> fetchHandoverRecipients() =>
+      guardIo(() async {
+        final revision = _sessionRevision;
+        final session = _session;
+        _requirePrivateScope(session, revision);
+        if (session.role == UserRole.warga) {
+          return const <HandoverRecipientView>[];
+        }
+        final rows = await _withBearerRetry(
+          (token) => _handoversApi.fetchHandoverRecipients(
+            accessToken: token,
+            expectedDataMode: session.dataMode,
+            expectedScopeEpoch: session.scopeEpoch,
+          ),
+        );
+        _requireRevision(revision);
+        return rows;
+      });
 
   @override
   Future<AppResult<HandoverRecordView>> createHandover(
@@ -2888,6 +3034,7 @@ class HttpJagaRepository implements JagaRepository {
     _inboxCtrl.close();
     _roadGraphCtrl.close();
     _roadReportsCtrl.close();
+    _communityRoadReportsCtrl.close();
     _governanceCtrl.close();
     _handoverCtrl.close();
     _recoveryCtrl.close();

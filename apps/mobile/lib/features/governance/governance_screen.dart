@@ -247,109 +247,118 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
         return Scaffold(
           appBar: AppBar(title: const Text('Tata Kelola & Darurat')),
           body: SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (controller.isFixtureMode) ...[
-                  const JagaSimulationBanner(compact: true),
-                  const SizedBox(height: 10),
-                ],
-                if (controller.isDrillMode) ...[
-                  const JagaDrillBanner(compact: true),
-                  const SizedBox(height: 10),
-                ],
-                if (controller.isPrivateScopeLocked) ...[
-                  JagaPrivateScopeLockedBanner(
-                    leaseStatus: controller.session.leaseStatus,
-                    onReverify: () => controller.refreshBootstrap(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        key: const ValueKey('governance-tab-reconciliation'),
+                        label: const Text('Rekonsiliasi & Tamu'),
+                        selected: _section == GovernanceSection.reconciliation,
+                        onSelected: (_) => setState(() {
+                          _section = GovernanceSection.reconciliation;
+                        }),
+                      ),
+                      ChoiceChip(
+                        key: const ValueKey('governance-tab-followup'),
+                        label: const Text('Tindak Lanjut'),
+                        selected: _section == GovernanceSection.followup,
+                        onSelected: (_) => setState(() {
+                          _section = GovernanceSection.followup;
+                        }),
+                      ),
+                      ChoiceChip(
+                        key: const ValueKey('governance-tab-contingency'),
+                        label: const Text('Darurat Sementara'),
+                        selected: _section == GovernanceSection.contingency,
+                        onSelected: (_) => setState(() {
+                          _section = GovernanceSection.contingency;
+                        }),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 10),
-                ],
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ChoiceChip(
-                      key: const ValueKey('governance-tab-reconciliation'),
-                      label: const Text('Rekonsiliasi & Tamu'),
-                      selected: _section == GovernanceSection.reconciliation,
-                      onSelected: (_) => setState(() {
-                        _section = GovernanceSection.reconciliation;
-                      }),
-                    ),
-                    ChoiceChip(
-                      key: const ValueKey('governance-tab-followup'),
-                      label: const Text('Tindak Lanjut'),
-                      selected: _section == GovernanceSection.followup,
-                      onSelected: (_) => setState(() {
-                        _section = GovernanceSection.followup;
-                      }),
-                    ),
-                    ChoiceChip(
-                      key: const ValueKey('governance-tab-contingency'),
-                      label: const Text('Darurat Sementara'),
-                      selected: _section == GovernanceSection.contingency,
-                      onSelected: (_) => setState(() {
-                        _section = GovernanceSection.contingency;
-                      }),
-                    ),
-                  ],
                 ),
-                if (_errorMessage != null) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    key: const ValueKey('governance-error-banner'),
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: c.dangerTint,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: c.dangerText.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: JagaStatusDot(
-                      label: _errorMessage!,
-                      color: c.dangerText,
-                    ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                    children: [
+                      if (controller.isFixtureMode) ...[
+                        const JagaSimulationBanner(compact: true),
+                        const SizedBox(height: 10),
+                      ],
+                      if (controller.isDrillMode) ...[
+                        const JagaDrillBanner(compact: true),
+                        const SizedBox(height: 10),
+                      ],
+                      if (controller.isPrivateScopeLocked) ...[
+                        JagaPrivateScopeLockedBanner(
+                          leaseStatus: controller.session.leaseStatus,
+                          onReverify: () => controller.refreshBootstrap(),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (_errorMessage != null) ...[
+                        Container(
+                          key: const ValueKey('governance-error-banner'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: c.dangerTint,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: c.dangerText.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: JagaStatusDot(
+                            label: _errorMessage!,
+                            color: c.dangerText,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_receiptMessage != null) ...[
+                        Container(
+                          key: const ValueKey('governance-receipt-banner'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: c.successTint,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: c.successText.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: JagaStatusDot(
+                            label: _receiptMessage!,
+                            color: c.successText,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_section == GovernanceSection.reconciliation)
+                        ..._buildReconciliationSection(
+                          context,
+                          controller,
+                          reviews,
+                          visitors,
+                        )
+                      else if (_section == GovernanceSection.followup)
+                        ..._buildFollowupSection(context, followups)
+                      else
+                        ..._buildContingencySection(
+                          context,
+                          controller,
+                          journals,
+                          localContingencyReceipts,
+                        ),
+                    ],
                   ),
-                ],
-                if (_receiptMessage != null) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    key: const ValueKey('governance-receipt-banner'),
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: c.successTint,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: c.successText.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: JagaStatusDot(
-                      label: _receiptMessage!,
-                      color: c.successText,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                if (_section == GovernanceSection.reconciliation)
-                  ..._buildReconciliationSection(
-                    context,
-                    controller,
-                    reviews,
-                    visitors,
-                  )
-                else if (_section == GovernanceSection.followup)
-                  ..._buildFollowupSection(context, followups)
-                else
-                  ..._buildContingencySection(
-                    context,
-                    controller,
-                    journals,
-                    localContingencyReceipts,
-                  ),
+                ),
               ],
             ),
           ),
@@ -520,6 +529,30 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
           ),
           const SizedBox(height: 12),
         ],
+      const SizedBox(height: 6),
+      Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: c.infoTint,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: c.infoText.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            JagaStatusDot(
+              label: 'Fungsi Rekonsiliasi & Tamu Posko',
+              color: c.infoText,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Gunakan halaman ini untuk menyamakan catatan petugas yang berbeda dan mencocokkan tamu yang datang tanpa identitas ke daftar warga desa agar tidak terjadi data ganda.',
+              style: tt.bodySmall?.copyWith(color: c.textPrimary),
+            ),
+          ],
+        ),
+      ),
     ];
   }
 
@@ -537,6 +570,30 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
         .toList(growable: false);
 
     return [
+      Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: c.infoTint,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: c.infoText.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            JagaStatusDot(
+              label: 'Fungsi Antrean Tindak Lanjut',
+              color: c.infoText,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Menampilkan daftar warga atau keluarga yang belum sempat ditemui saat kunjungan lapangan atau memerlukan bantuan lanjutan oleh relawan dan koordinator.',
+              style: tt.bodySmall?.copyWith(color: c.textPrimary),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
       Text('Antrean Tindak Lanjut Warga', style: tt.titleMedium),
       const SizedBox(height: 4),
       Text(
@@ -636,12 +693,29 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Catatan ini bersifat sementara saat darurat dan bukan pengesahan operasi resmi. Pemetaan ke operasi dilakukan koordinator setelah terhubung ke server.',
+              'Dipakai saat situasi darurat atau jaringan pusat terputus untuk mencatat kebutuhan evakuasi, logistik, atau wilayah terisolasi. Catatan tersimpan di HP lalu dipetakan oleh koordinator ke operasi resmi setelah online.',
               style: tt.bodySmall?.copyWith(color: c.textPrimary),
             ),
           ],
         ),
       ),
+      if (!controller.canRecordContingencyObservation) ...[
+        const SizedBox(height: 12),
+        JagaSectionCard(
+          key: const ValueKey('contingency-permission-info-card'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Hak Akses Pencatatan', style: tt.titleSmall),
+              const SizedBox(height: 4),
+              Text(
+                'Pencatatan darurat sementara hanya dapat dibuat oleh Koordinator Wilayah atau Relawan/Petugas yang sudah diberi wewenang pencatatan oleh Koordinator.',
+                style: tt.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ],
       if (controller.canRecordContingencyObservation) ...[
         const SizedBox(height: 12),
         SizedBox(

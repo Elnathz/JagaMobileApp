@@ -51,7 +51,9 @@ class _StoredRoadReport {
     this.direction,
     this.profile,
     this.note,
-  });
+    this.photoDataUrl,
+    Set<String>? endorserAccountIds,
+  }) : endorserAccountIds = endorserAccountIds ?? <String>{};
 
   final String reportId;
   final int graphVersion;
@@ -65,6 +67,8 @@ class _StoredRoadReport {
   RoadReportState state;
   int version;
   final String? note;
+  final String? photoDataUrl;
+  final Set<String> endorserAccountIds;
   final AppMode mode;
   final String reporterAccountId;
   String? verifyReason;
@@ -180,6 +184,21 @@ class FakeJagaRepository implements JagaRepository {
   int _evaluationSeq = 0;
   final Map<String, AdminResult> _adminReceiptCache = <String, AdminResult>{};
   DateTime? _lastServerContactUtc;
+
+  static String _cleanHumanName(String raw, String fallback) {
+    final cleaned = raw
+        .trim()
+        .replaceAll(RegExp(r'_?demo\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'^synthetic_', caseSensitive: false), '')
+        .replaceAll(RegExp(r'[_-]+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return fallback;
+    return cleaned
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .map((w) => w[0].toUpperCase() + w.substring(1).toLowerCase())
+        .join(' ');
+  }
 
   /// Test helper to simulate expired/revoked/clock-uncertain offline lease lock.
   void setLeaseStatusForTesting(LeaseStatus status) {
@@ -867,7 +886,11 @@ class FakeJagaRepository implements JagaRepository {
             .toList(growable: false),
       UserRole.relawan =>
         _residents
-            .where((r) => r.householdId == _relawanAssignedHouseholdId)
+            .where(
+              (r) =>
+                  r.householdId == _relawanAssignedHouseholdId ||
+                  _operationTargetResidentIds.contains(r.id),
+            )
             .toList(growable: false),
       UserRole.petugasPosko =>
         _residents
@@ -1076,6 +1099,12 @@ class FakeJagaRepository implements JagaRepository {
     return filtered.map(_toRoadReportView).toList(growable: false);
   }
 
+  List<RoadReportView> _visibleCommunityRoadReports(AppMode mode) {
+    if (!_canReadPrivateScope) return const <RoadReportView>[];
+    final items = _roadReports[mode] ?? const <_StoredRoadReport>[];
+    return items.map(_toRoadReportView).toList(growable: false);
+  }
+
   RoadReportView _toRoadReportView(_StoredRoadReport r) => RoadReportView(
     reportId: r.reportId,
     graphVersion: r.graphVersion,
@@ -1089,6 +1118,12 @@ class FakeJagaRepository implements JagaRepository {
     state: r.state,
     version: r.version,
     note: r.note,
+    photoDataUrl: r.photoDataUrl,
+    endorsementCount: r.endorserAccountIds.length,
+    requiredEndorsements: 2,
+    hasOwnEndorsement:
+        _session.accountId != null &&
+        r.endorserAccountIds.contains(_session.accountId),
     mode: r.mode,
     isOwnReport:
         _session.accountId != null && r.reporterAccountId == _session.accountId,
@@ -1139,7 +1174,7 @@ class FakeJagaRepository implements JagaRepository {
     if (capability != null && !_session.capabilities.contains(capability)) {
       throw AppFailure.forbidden(
         code: 'CAPABILITY_REQUIRED',
-        userMessage: 'Izin khusus ($capability) diperlukan untuk tindakan ini.',
+        userMessage: friendlyCapabilityMessage(capability),
       );
     }
   }
@@ -3481,6 +3516,115 @@ class FakeJagaRepository implements JagaRepository {
   );
 
   @override
+  Stream<List<RoadReportView>> watchCommunityRoadReports(AppMode mode) =>
+      _seeded(
+        () => _visibleCommunityRoadReports(mode),
+        _roadChangesCtrl.stream.map((_) => _visibleCommunityRoadReports(mode)),
+      );
+
+  @override
+  Future<AppResult<EndorseRoadReportResult>> endorseRoadReport({
+    required String reportId,
+    required AppMode mode,
+  }) => guardIo(() async {
+    _assertCanMutateLocally();
+    if (simulateOffline) {
+      throw AppFailure.offline(
+        message: 'Persetujuan laporan jalan memerlukan koneksi aktif.',
+      );
+    }
+    final list = _roadReports[mode] ?? const <_StoredRoadReport>[];
+    final report = list.where((r) => r.reportId == reportId).firstOrNull;
+    if (report == null) {
+      throw AppFailure.notFound();
+    }
+    final actorId = _session.accountId!;
+    if (report.reporterAccountId == actorId) {
+      throw const AppFailure(
+        kind: AppFailureKind.forbidden,
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        userMessage: 'Pelapor tidak dapat menyetujui laporannya sendiri.',
+      );
+    }
+    if (report.state == RoadReportState.rejected) {
+      throw const AppFailure(
+        kind: AppFailureKind.conflict,
+        code: 'ROAD_REPORT_ALREADY_RESOLVED',
+        userMessage: 'Laporan ini sudah ditolak oleh koordinator.',
+      );
+    }
+    final graph = _roadGraphs[mode];
+    if (graph == null) {
+      throw AppFailure.notFound();
+    }
+    if (report.state == RoadReportState.pending) {
+      final added = report.endorserAccountIds.add(actorId);
+      final now = DateTime.now().toUtc();
+      if (added) {
+        report.version += 1;
+      }
+      if (report.endorserAccountIds.length >= 2) {
+        report.state = RoadReportState.verified;
+        final restrictionState = report.category == RoadReportCategory.closed
+            ? RoadRestrictionStatus.closed
+            : RoadRestrictionStatus.limited;
+        final reasonText =
+            'Terverifikasi kolektif oleh 2 persetujuan warga/relawan (${report.category.label}).';
+        report.verifyReason = reasonText;
+        report.verifyDecision =
+            report.category == RoadReportCategory.closed
+            ? RoadVerifyDecision.closed
+            : RoadVerifyDecision.limited;
+        final newRevision = graph.routingRevision + 1;
+        final updatedSegments = graph.segments
+            .map(
+              (s) => s.segmentId == report.segmentId
+                  ? s.copyWith(
+                      status: () => restrictionState,
+                      restrictionReason: () => reasonText,
+                    )
+                  : s,
+            )
+            .toList(growable: false);
+        _roadGraphs[mode] = graph.copyWith(
+          routingRevision: newRevision,
+          asOfUtc: now,
+          segments: updatedSegments,
+        );
+        _inbox.insert(
+          0,
+          InboxItemView(
+            id: 'road-restriction:${report.segmentId}:$newRevision',
+            kind: 'road_restriction',
+            title: 'Status akses jalan terverifikasi kolektif',
+            body: '${report.segmentLabel}: $reasonText',
+            createdAtUtc: now,
+            isRead: false,
+          ),
+        );
+        _lastServerContactUtc = now;
+        _emitAll();
+        return EndorseRoadReportResult(
+          report: _toRoadReportView(report),
+          routingRevision: newRevision,
+          restrictionStatus: restrictionState,
+          reason: reasonText,
+        );
+      }
+      _lastServerContactUtc = now;
+      _emitAll();
+      return EndorseRoadReportResult(
+        report: _toRoadReportView(report),
+        routingRevision: graph.routingRevision,
+      );
+    }
+    return EndorseRoadReportResult(
+      report: _toRoadReportView(report),
+      routingRevision: graph.routingRevision,
+    );
+  });
+
+  @override
   Future<AppResult<RoadReportView>> submitRoadReport(
     CreateRoadReportCommand command,
   ) => guardIo(() async {
@@ -3584,6 +3728,9 @@ class FakeJagaRepository implements JagaRepository {
       state: RoadReportState.pending,
       version: 1,
       note: noteClean?.isEmpty == true ? null : noteClean,
+      photoDataUrl: command.photoDataUrl?.trim().isEmpty == true
+          ? null
+          : command.photoDataUrl?.trim(),
       mode: command.mode,
       reporterAccountId: _session.accountId!,
     );
@@ -3989,6 +4136,42 @@ class FakeJagaRepository implements JagaRepository {
   );
 
   @override
+  Future<AppResult<List<HandoverRecipientView>>> fetchHandoverRecipients() =>
+      guardIo(() async {
+        if (!_canReadPrivateScope || _session.role == UserRole.warga) {
+          return const <HandoverRecipientView>[];
+        }
+        final selfId = _session.accountId;
+        final isDesa = _session.role == UserRole.koordinatorDesa;
+        final isRt = _session.role == UserRole.koordinatorRt;
+        return _managedAccounts
+            .where((a) {
+              if (a.disabled || a.accountId == selfId) return false;
+              if (a.role == UserRole.warga || a.role == UserRole.guest) {
+                return false;
+              }
+              if (!isDesa && a.role == UserRole.koordinatorDesa) return false;
+              if (isRt &&
+                  _session.areaId != null &&
+                  a.areaId != null &&
+                  a.areaId != _session.areaId) {
+                return false;
+              }
+              return true;
+            })
+            .map(
+              (a) => HandoverRecipientView(
+                accountId: a.accountId,
+                username: a.username,
+                role: a.role,
+                areaId: a.areaId,
+                areaLabel: a.areaLabel ?? 'Posko / Lintas RT',
+              ),
+            )
+            .toList(growable: false);
+      });
+
+  @override
   Future<AppResult<HandoverRecordView>> createHandover(
     CreateHandoverCommand command,
   ) => guardIo(() async {
@@ -4022,6 +4205,24 @@ class FakeJagaRepository implements JagaRepository {
         kind: AppFailureKind.validation,
         code: 'INVALID_INPUT',
         userMessage: 'Lokasi dan peran penerima serah terima wajib diisi.',
+      );
+    }
+    if (_session.role != UserRole.koordinatorDesa &&
+        roleClean.toLowerCase().contains('koordinator desa')) {
+      throw AppFailure.forbidden(
+        code: 'ROLE_FORBIDDEN',
+        userMessage:
+            'Hanya Koordinator Desa yang dapat menyerahkan wewenang Koordinator Desa.',
+      );
+    }
+    if ((_session.role == UserRole.relawan ||
+            _session.role == UserRole.petugasPosko) &&
+        roleClean.toLowerCase().contains('koordinator rt') &&
+        _session.role == UserRole.relawan) {
+      throw AppFailure.forbidden(
+        code: 'ROLE_FORBIDDEN',
+        userMessage:
+            'Relawan hanya dapat melakukan serah terima ke sesama relawan atau petugas posko.',
       );
     }
     if (command.kind == HandoverKind.lostDevice &&
@@ -4061,13 +4262,19 @@ class FakeJagaRepository implements JagaRepository {
       );
     }
 
-    final outgoingLabel = switch (_session.role) {
+    final accountMatch = _managedAccounts
+        .where((a) => a.accountId == _session.accountId)
+        .firstOrNull;
+    final outgoingRole = switch (_session.role) {
       UserRole.koordinatorDesa => 'Koordinator Desa',
       UserRole.koordinatorRt => 'Koordinator RT',
       UserRole.petugasPosko => 'Petugas Posko',
       UserRole.relawan => 'Relawan Lapangan',
       _ => 'Petugas Jaga',
     };
+    final outgoingLabel = accountMatch != null
+        ? '${_cleanHumanName(accountMatch.username, outgoingRole)} ($outgoingRole)'
+        : outgoingRole;
     final now = DateTime.now().toUtc();
     final created = HandoverRecordView(
       id: _uuid.v4(),
@@ -4083,6 +4290,9 @@ class FakeJagaRepository implements JagaRepository {
       createdAtUtc: now,
       status: HandoverStatus.waitingAck,
       note: noteClean?.isEmpty == true ? null : noteClean,
+      operationId: command.operationId,
+      siteId: command.siteId,
+      incomingActorId: command.incomingActorId,
     );
     _handovers.insert(0, created);
     _handoverReceipts[receiptKey] = (payloadHash: payloadHash, data: created);

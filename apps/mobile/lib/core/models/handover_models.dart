@@ -25,6 +25,22 @@ enum LocalNotificationPermission {
   final String label;
 }
 
+class HandoverRecipientView {
+  const HandoverRecipientView({
+    required this.accountId,
+    required this.username,
+    required this.role,
+    this.areaId,
+    required this.areaLabel,
+  });
+
+  final String accountId;
+  final String username;
+  final UserRole role;
+  final String? areaId;
+  final String areaLabel;
+}
+
 class HandoverManifestItem {
   const HandoverManifestItem({required this.kind, required this.id, this.note});
 

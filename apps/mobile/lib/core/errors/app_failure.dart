@@ -157,6 +157,76 @@ class AppFailure implements Exception {
   String toString() => 'AppFailure(kind: $kind, code: $code)';
 }
 
+/// Maps an internal capability identifier into plain, non-technical Indonesian.
+String friendlyCapabilityMessage(String? capability) => switch (capability) {
+  'verify_whereabouts' =>
+    'Verifikasi resmi di posko hanya dapat dilakukan oleh Petugas Posko atau Koordinator yang bertugas. Gunakan pencatatan kehadiran awal atau hubungi petugas posko.',
+  'contingency_record' =>
+    'Pencatatan darurat sementara memerlukan izin tugas dari Koordinator Desa atau Koordinator RT.',
+  'manage_recovery' =>
+    'Pembaruan tindak lanjut kasus ini hanya dapat dilakukan oleh koordinator atau relawan yang sedang ditugaskan.',
+  'manage_operation' =>
+    'Pengelolaan operasi evakuasi hanya tersedia untuk Koordinator yang berwenang.',
+  'manage_sites' =>
+    'Pengaturan data dan kapasitas posko hanya tersedia untuk Koordinator atau petugas pengelola posko.',
+  'manage_roster' =>
+    'Pengelolaan daftar warga dan keluarga hanya tersedia untuk Koordinator wilayah.',
+  'issue_grants' =>
+    'Pemberian atau pencabutan wewenang petugas hanya dapat dilakukan oleh Koordinator Desa.',
+  'review_conflict' =>
+    'Peninjauan perbedaan catatan warga hanya dapat diputuskan oleh Koordinator.',
+  'review_priority' =>
+    'Penilaian prioritas pendampingan warga hanya dapat dilakukan oleh Koordinator atau petugas yang ditugaskan.',
+  'verify_road_report' =>
+    'Keputusan status ruas jalan resmi dilakukan oleh Koordinator Desa atau melalui persetujuan bersama warga dan relawan.',
+  'transcribe_paper' =>
+    'Penyalinan catatan kertas ke sistem memerlukan wewenang pencatat dari Koordinator.',
+  _ =>
+    'Akun Anda belum memiliki wewenang untuk melakukan tindakan ini. Hubungi koordinator wilayah bila perlu bantuan akses.',
+};
+
+/// Sanitizes technical server/internal error wording into plain Indonesian.
+String humanizeErrorMessage(String? code, String? rawMessage) {
+  final msg = rawMessage?.trim() ?? '';
+  if (msg.isNotEmpty) {
+    final capMatch = RegExp(
+      r'izin khusus\s*\(([^)]+)\)',
+      caseSensitive: false,
+    ).firstMatch(msg);
+    if (capMatch != null) {
+      return friendlyCapabilityMessage(capMatch.group(1)?.trim());
+    }
+    final lower = msg.toLowerCase();
+    final hasTechTerms =
+        lower.contains('contingency') ||
+        lower.contains('verify_whereabouts') ||
+        lower.contains('manage_') ||
+        lower.contains('issue_grants') ||
+        lower.contains('forbidden') ||
+        lower.contains('sqlx') ||
+        lower.contains('uuid') ||
+        lower.contains('payload');
+    if (!hasTechTerms) {
+      return msg;
+    }
+  }
+  return switch (code) {
+    'CAPABILITY_REQUIRED' => friendlyCapabilityMessage(null),
+    'ROLE_FORBIDDEN' || 'FORBIDDEN' =>
+      'Tindakan ini belum tersedia untuk peran akun Anda pada wilayah ini.',
+    'LEASE_LOCKED' || 'SCOPE_REVERIFICATION_REQUIRED' =>
+      'Akses offline terkunci sementara karena masa izin perangkat habis. Hubungkan internet lalu muat ulang sesi.',
+    'PASSWORD_CHANGE_REQUIRED' =>
+      'Silakan ganti kata sandi sementara Anda terlebih dahulu sebelum melanjutkan.',
+    'INVALID_INPUT' =>
+      'Isian belum lengkap atau formatnya belum sesuai. Periksa kembali data yang dimasukkan.',
+    'VERSION_CONFLICT' =>
+      'Data sudah lebih dulu diperbarui oleh petugas lain. Muat ulang halaman lalu coba kembali.',
+    _ =>
+      'Tindakan belum bisa diproses saat ini. Periksa kembali wewenang atau muat ulang data.',
+  };
+}
+
 /// Maps low-level Dart I/O exceptions into sanitized [AppFailure] values.
 AppFailure mapExceptionToAppFailure(Object error) {
   if (error is AppFailure) return error;

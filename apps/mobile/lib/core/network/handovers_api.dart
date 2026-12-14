@@ -8,6 +8,58 @@ class HandoversApi {
 
   final ApiClient _client;
 
+  Future<List<HandoverRecipientView>> fetchHandoverRecipients({
+    required String accessToken,
+    required DataMode expectedDataMode,
+    int? expectedScopeEpoch,
+  }) async {
+    final envelope = await _client.get(
+      '/api/v1/handovers/recipients',
+      accessToken: accessToken,
+    );
+    WireJson.assertEnvelopeScope(
+      envelope,
+      expectedDataMode: expectedDataMode,
+      expectedScopeEpoch: expectedScopeEpoch,
+    );
+    final reqId = envelope.requestId;
+    final rows = WireJson.asMapList(envelope.data, requestId: reqId);
+    return rows
+        .map((row) {
+          final roleKind = WireJson.requiredString(
+            row,
+            'role_kind',
+            requestId: reqId,
+          );
+          final role = switch (roleKind) {
+            'koordinator_desa' => UserRole.koordinatorDesa,
+            'koordinator_rt' => UserRole.koordinatorRt,
+            'petugas_posko' => UserRole.petugasPosko,
+            _ => UserRole.relawan,
+          };
+          return HandoverRecipientView(
+            accountId: WireJson.requiredUuid(
+              row,
+              'account_id',
+              requestId: reqId,
+            ),
+            username: WireJson.requiredString(
+              row,
+              'username',
+              requestId: reqId,
+            ),
+            role: role,
+            areaId: WireJson.optionalUuid(row, 'area_id', requestId: reqId),
+            areaLabel: WireJson.requiredString(
+              row,
+              'area_label',
+              requestId: reqId,
+            ),
+          );
+        })
+        .toList(growable: false);
+  }
+
   Future<List<HandoverRecordView>> fetchHandovers({
     required AppMode mode,
     String? status,
@@ -178,18 +230,16 @@ class HandoversApi {
         .whereType<String>()
         .where((n) => n.isNotEmpty)
         .firstOrNull;
-    final shortOut = outgoingActorId.substring(0, 8);
-    final shortIn = incomingActorId.substring(0, 8);
     return HandoverRecordView(
       id: id,
       mode: mode,
       kind: kindOverride ?? HandoverKind.shiftChange,
       outgoingAccountId: outgoingActorId,
-      outgoingActorLabel: 'Petugas ($shortOut)',
-      incomingRoleLabel: incomingRoleLabelOverride ?? 'Penerima ($shortIn)',
+      outgoingActorLabel: 'Petugas yang diganti',
+      incomingRoleLabel: incomingRoleLabelOverride ?? 'Petugas pengganti',
       siteOrAreaLabel:
           siteOrAreaLabelOverride ??
-          (siteId != null ? 'Posko (${siteId.substring(0, 8)})' : 'Operasi'),
+          (siteId != null ? 'Posko terdaftar' : 'Operasi aktif'),
       outgoingPendingCount: manifestItems.length,
       unresolvedCaseCount: unresolvedCaseIds.length,
       requiresDeviceRevoke: requiresDeviceRevokeOverride ?? false,
@@ -206,7 +256,7 @@ class HandoversApi {
         requestId: requestId,
       ),
       acknowledgedByLabel: status == HandoverStatus.acknowledged
-          ? 'Penerima ($shortIn)'
+          ? 'Petugas penerima jaga'
           : null,
       operationId: operationId,
       siteId: siteId,
