@@ -313,6 +313,40 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (!confirmed) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.dangerTint,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: c.dangerText.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.notification_important_outlined,
+                                size: 15,
+                                color: c.dangerText,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'PERLU KONFIRMASI SEGERA',
+                                style: tt.labelSmall?.copyWith(
+                                  color: c.dangerText,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       Text(
                         'Konfirmasi penerimaan informasi',
                         style: tt.titleMedium,

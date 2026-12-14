@@ -41,6 +41,7 @@ dependencies:
   # Native share & dialer links
   share_plus: ^10.1.4
   url_launcher: ^6.3.3
+  image_picker: ^1.2.4
 
 dev_dependencies:
   flutter_test:

@@ -273,10 +273,67 @@ class FakeJagaRepository implements JagaRepository {
       GuideItemView(
         id: '10000000-0000-4000-8000-000000000201',
         title: 'Panduan Kesiapsiagaan Erupsi',
-        summary: 'Langkah dasar sebelum dan saat hujan abu.',
+        summary:
+            'Tas Siaga 72 jam & daftar barang wajib agar keluarga siap bergerak cepat saat ada arahan evakuasi.',
         body:
-            'Siapkan tas siaga, masker, air minum, dan pantau kanal resmi PVMBG/BPBD.',
-        sourceLabel: 'SIMULASI. Panduan contoh.',
+            'Siapkan satu tas tahan air di tempat yang mudah dijangkau semua anggota keluarga:\n'
+            '• Air minum kemasan minimal 3 liter per orang untuk kebutuhan 3 hari.\n'
+            '• Makanan tahan lama (biskuit, makanan kaleng, susu kotak, makanan bayi/lansia).\n'
+            '• Obat rutin pribadi untuk minimal 7 hari, kotak P3K, dan resep dokter.\n'
+            '• Masker N95/KN95 atau masker medis berlapis serta kacamata pelindung debu.\n'
+            '• Dokumen penting dalam plastik kedap air (KTP, KK, akta, buku tabungan).\n'
+            '• Senter, baterai cadangan, powerbank terisi penuh, peluit, dan uang tunai secukupnya.\n'
+            '• Pakaian ganti hangat, selimut tipis, jas hujan, dan perlengkapan bayi/lansia.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
+        verifiedAtUtc: now,
+        dataMode: DataMode.fixture,
+      ),
+      GuideItemView(
+        id: '10000000-0000-4000-8000-000000000202',
+        title: 'Perlindungan Saat Hujan Abu Vulkanik',
+        summary:
+            'Cara menjaga pernapasan, mata, air bersih, dan atap rumah ketika abu mulai turun.',
+        body:
+            'Abu vulkanik bersifat tajam dan dapat mengiritasi saluran napas maupun mata:\n'
+            '• Kurangi aktivitas di luar rumah. Tutup rapat pintu, jendela, dan celah ventilasi dengan kain basah.\n'
+            '• Pakai masker N95/KN95 dan kacamata pelindung jika terpaksa keluar rumah; jangan pakai lensa kontak.\n'
+            '• Tutup bak penampungan air, sumur terbuka, dan makanan agar tidak tercemar abu.\n'
+            '• Gunakan pakaian lengan panjang dan celana panjang untuk mencegah iritasi kulit.\n'
+            '• Jika berkendara di jalan berabu, nyalakan lampu utama, jaga jarak aman, dan hindari menyalakan wiper kaca dalam kondisi kering agar kaca tidak tergores.\n'
+            '• Bersihkan abu di atap rumah secara berkala jika aman dilakukan agar atap tidak ambruk.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
+        verifiedAtUtc: now,
+        dataMode: DataMode.fixture,
+      ),
+      GuideItemView(
+        id: '10000000-0000-4000-8000-000000000203',
+        title: 'Evakuasi Lansia, Anak & Warga Rentan',
+        summary:
+            'Langkah praktis mendampingi anggota keluarga yang butuh bantuan mobilitas saat berangkat ke posko.',
+        body:
+            'Pastikan rencana evakuasi disepakati bersama sebelum situasi darurat:\n'
+            '• Tentukan satu titik kumpul keluarga yang disepakati bersama dan catat nomor keluarga di luar zona rawan.\n'
+            '• Siapkan alat bantu (kursi roda, tongkat, kacamata, alat bantu dengar) di dekat pintu keluar.\n'
+            '• Jika membutuhkan kendaraan atau pendamping relawan, segera ajukan lewat menu Ajukan Pendampingan di JAGA.\n'
+            '• Pasangkan catatan identitas dan daftar alergi/obat rutin di saku lansia atau anak kecil.\n'
+            '• Matikan kompor, cabut regulator gas, dan matikan saklar listrik utama sebelum meninggalkan rumah.\n'
+            '• Pantau kondisi jalan di menu Kondisi & Laporan Jalan sebelum berangkat dan ikuti arahan petugas.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
+        verifiedAtUtc: now,
+        dataMode: DataMode.fixture,
+      ),
+      GuideItemView(
+        id: '10000000-0000-4000-8000-000000000204',
+        title: 'Kesehatan & Kontak Darurat di Posko',
+        summary:
+            'Hal yang perlu diperhatikan setibanya di posko serta kanal resmi yang wajib dirujuk.',
+        body:
+            'Setelah tiba di titik kumpul atau posko pengungsian:\n'
+            '• Laporkan kedatangan seluruh anggota keluarga ke petugas posko agar tercatat rapi dan tidak terjadi pencarian ganda.\n'
+            '• Segera sampaikan ke petugas bila ada anggota keluarga yang sesak napas, luka, demam, atau kehabisan obat rutin.\n'
+            '• Gunakan air bersih kemasan atau air yang sudah dimasak mendidih untuk minum dan menyiapkan susu.\n'
+            '• Hubungi 112 untuk keadaan gawat darurat jiwa, dan selalu pantau status resmi PVMBG (MAGMA Indonesia) serta BPBD setempat.',
+        sourceLabel: 'SIMULASI. Panduan latihan.',
         verifiedAtUtc: now,
         dataMode: DataMode.fixture,
       ),
