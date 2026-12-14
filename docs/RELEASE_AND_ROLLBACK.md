@@ -13,6 +13,10 @@ Audit memakai `cargo audit` dan `cargo deny --locked check`. Pengecualian RustSe
 
 ## Otomatisasi fixture dari main
 
+Push ke `main` tetap menguji dan membangun image. Selama variabel repository `JAGA_FIXTURE_AUTO_ENABLED` belum bernilai `true`, GitHub Actions melewati publish otomatis dan deploy VPS. Jalur `workflow_dispatch` tetap memakai environment `jaga-release` untuk publish manual. Atur variabel repository itu hanya setelah prasyarat di bawah terpenuhi dan bootstrap VPS lulus.
+
+Pada VPS publik saat ini, API dan web JAGA memakai alias khusus yang dipasang lewat `docker network connect`. Sebelum mengaktifkan deploy otomatis, pastikan pembuatan ulang container tidak mendaftarkan nama `api` atau `web` di `pulih_edge`, karena kedua nama itu digunakan Pulih.
+
 Workflow `backend-release` dapat menerbitkan image setelah push ke `main` dan meminta deploy fixture lewat SSH. Otomatisasi ini tidak aktif sampai environment `jaga-fixture-auto`, akses GHCR, host key, dan kunci SSH khusus dikonfigurasi dan diuji. Environment itu memerlukan variabel `JAGA_RELEASE_GATE_CONFIGURED=true`, `JAGA_VPS_HOST`, `JAGA_VPS_USER`, serta secret `JAGA_VPS_SSH_KEY` dan `JAGA_VPS_KNOWN_HOSTS`. Batasi environment ke `main`. Pastikan repository punya akses tulis package GHCR. Jangan menggunakan token pribadi sebagai secret workflow.
 
 Gunakan key Ed25519 terpisah dengan `restrict,command="/bin/bash /opt/jaga/scripts/ssh_release.sh"` pada entri `authorized_keys`. Verifikasi fingerprint host melalui kanal tepercaya sebelum mengisi known hosts. Jangan memberikan shell, forwarding, atau PTY pada key ini. Akun host yang memiliki akses Docker tetap berisiko setara root; pembatasan key tidak mengurangi hak akun operator itu sendiri. Key hanya boleh diaktifkan setelah pengujian fixture dan review keamanan.

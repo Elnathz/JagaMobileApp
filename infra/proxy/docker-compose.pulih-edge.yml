@@ -1,23 +1,8 @@
-# Compose override for shared VPS running `pulih-caddy-1` on external network `pulih_edge` (WBS 4.08).
-# Usage (coordinate with PR #41 `infra/docker-compose.prod.yml`):
-#   docker compose -f infra/docker-compose.prod.yml -f infra/proxy/docker-compose.pulih-edge.yml --env-file .env.prod up -d
-#
-# Security boundaries:
-# - ONLY `api` joins external `pulih_edge` under unique alias `jaga-api`.
-# - `db` stays strictly on `jaga_internal` (never attached to `pulih_edge`).
-# - Does NOT touch `pulih_pulih_internal`, Pulih containers, or host ports 80/443.
+# Used by scripts/deploy.sh and scripts/rollback.sh with JAGA_HTTPS_EXPOSURE=1.
+# Those scripts attach the API to pulih_edge with its own alias. A Compose
+# network attachment here would also register the service name `api`.
 
 services:
   api:
     environment:
       TRUSTED_PROXY_IP: ${JAGA_TRUSTED_PROXY_IP:?Set JAGA_TRUSTED_PROXY_IP to the current Pulih Caddy address}
-    networks:
-      jaga_internal: {}
-      pulih_edge:
-        aliases:
-          - jaga-api
-
-networks:
-  pulih_edge:
-    external: true
-    name: pulih_edge

@@ -1,5 +1,7 @@
 # AI & skill usage log
 
+- 14 Dec 2026: Codex assisted WBS 1.13 and 4.08 with an explicit opt-in for automatic fixture deployment and a regression check against Docker DNS alias collisions on `pulih_edge`. The regression failed on the previous Compose configuration and passed after the change. VPS automation credentials were not configured.
+
 - 13 Dec 2026: GPT-6 assisted WBS 1.13 fixture deployment, the Docker healthcheck preflight fix in PR #53, and the restricted SSH automation draft. Graphify, systematic debugging, TDD, verification and independent code review were used; a dedicated security-review skill was unavailable. The fixture passed VPS preflight, smoke and isolated restore. The automation was tested with simulated commands in a network-isolated container, but SSH end-to-end testing and activation remain pending. No live deployment or production readiness is claimed.
 Document tool/model/skill, version if known, date, purpose, files affected, human verification, output license/security checks. Superpowers, Graphify, UI UX Pro Max, Taste, Frontend Design, and Motion are checked per `AGENTS.md`; never claim unavailable skills are installed. Do not expose keys, actual resident data, restricted MAGMA payloads, or private repo secrets to unapproved tools. Keep logs redacted.
 
