@@ -2757,11 +2757,10 @@ pub async fn create_handover(
         ));
     }
     let incoming_is_desa = incoming_role == "coordinator" && incoming_area_id.is_none();
-    if (member.role == "volunteer" || member.is_rt_coordinator()) && incoming_is_desa {
+    if member.is_rt_coordinator() && incoming_is_desa {
         return Err(AppError::Forbidden(
             "FORBIDDEN",
-            "Relawan, petugas posko, dan Koordinator RT tidak dapat menyerahkan akses Koordinator Desa."
-                .to_string(),
+            "Koordinator RT tidak dapat menyerahkan akses Koordinator Desa.".to_string(),
         ));
     }
     if member.is_rt_coordinator()
